@@ -85,8 +85,6 @@ def get_connector_for_tool(func_name: str, args: dict = None) -> str:
         return "youtube_visual"
     if func_name.startswith("file_"):
         return "file_system"
-    if func_name.startswith("agy_"):
-        return "antigravity_work"
     return ""
 
 # ⚡ THE STATUS DICTIONARY (10 Organic Variations per Tool via status_tags.py)
@@ -297,7 +295,7 @@ def flush_console_buffer():
 async def async_input(prompt: str, sleep_event: threading.Event, stop_event: threading.Event):
     """
     Turn-Barrier input dispatcher waiting for either:
-    1. Proactive system turns from the Turn-Barrier Mailbox (e.g. Antigravity completion / card dismiss)
+    1. Proactive system turns from the Turn-Barrier Mailbox (e.g. File Explorer completion reports)
     2. User commands from the floating Chat Pill UI (via server.get_pending_ui_command())
     3. Interactive Windows console (without blocking asyncio)
     Exits immediately (< 30ms) if sleep_event or stop_event is set.
@@ -474,17 +472,7 @@ async def main_loop():
                     memory_manager.trigger_consolidation(session_history)
                     session_history.clear()
                 working_memory.clear()
-
-                # Preserve 'antigravity_work' connector across Sleep/Wake if a job is still active or unreported
-                keep_antigravity = False
-                try:
-                    import tools_antigravity
-                    keep_antigravity = tools_antigravity.has_active_or_unreported_job()
-                except Exception:
-                    keep_antigravity = False
                 active_connectors.clear()
-                if keep_antigravity:
-                    active_connectors.add("antigravity_work")
 
                 base_persona = config.get_assembled_persona()
                 fresh_memory = memory_manager.get_memory_context()
@@ -524,13 +512,6 @@ async def main_loop():
 
             command = clean_command or "Please inspect the attached image(s) and help me with what is shown."
 
-            if is_system_turn and proactive_kind == "agy_done" and proactive_job_id:
-                try:
-                    import tools_antigravity
-                    tools_antigravity.mark_job_reported(proactive_job_id)
-                except Exception:
-                    pass
-
             # Ensure fresh API key if updated from UI
             latest_key = get_api_key()
             if latest_key and latest_key != SECURE_API_KEY:
@@ -554,9 +535,9 @@ async def main_loop():
                 proactive_conn = (
                     "file_system"
                     if proactive_kind == "file_agent_done"
-                    else "antigravity_work"
+                    else ""
                 )
-                if proactive_kind in ("agy_done", "file_agent_done"):
+                if proactive_kind == "file_agent_done":
                     active_turn_connectors.add(proactive_conn)
                     active_connectors.add(proactive_conn)
                 await server.broadcast_event_async({
