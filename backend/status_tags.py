@@ -9,7 +9,7 @@ Design guarantees:
   any phrase repeats, and never repeats the previous phrase across bag boundaries.
 - Non-connector OS/core tools strictly avoid connector-detection keywords in ChatPill.tsx
   (`gmail`, `email`, `unread`, `inbox`, `draft`, `spotify`, `music`, `calendar`,
-  `notes`, `obsidian`, `youtube`, `file`, `explorer`).
+  `notes`, `obsidian`, `youtube`, `file`, `explorer`, `antigravity`, `agy`, `work mode`).
 - Turn-start "Thinking" / "Deep Reasoning" / "Inspecting image(s)" and frontend
   streaming polish tags remain untouched.
 """
@@ -645,6 +645,70 @@ TOOL_STATUS_VARIATIONS: Dict[str, List[str]] = {
         "Unhearting that song on Spotify now",
         "Taking that track out of your library",
         "Removing that song from your favorites",
+    ],
+
+    # =========================================================================
+    # ANTIGRAVITY WORK CONNECTOR
+    # =========================================================================
+    "agy_plan_task": [
+        "Planning your task with Antigravity",
+        "Mapping out an Antigravity execution plan",
+        "Inspecting your workspace with Antigravity",
+        "Drafting a safe Antigravity plan first",
+        "Reviewing the steps with Antigravity",
+        "Preparing your Antigravity action plan",
+        "Scoping out the work with Antigravity",
+        "Building a read-only Antigravity plan",
+        "Analyzing the task with Antigravity",
+        "Putting together your Antigravity plan",
+    ],
+    "agy_revise_plan": [
+        "Revising your Antigravity plan now",
+        "Updating the Antigravity plan for you",
+        "Refining the Antigravity steps for you",
+        "Adjusting the Antigravity plan scope",
+        "Reworking the plan with Antigravity",
+        "Incorporating your feedback in Antigravity",
+        "Polishing the Antigravity plan details",
+        "Updating the Antigravity execution plan",
+        "Tweaking the steps with Antigravity",
+        "Regenerating your revised Antigravity plan",
+    ],
+    "agy_execute_task": [
+        "Launching your Antigravity worker now",
+        "Handing the plan over to Antigravity",
+        "Kicking off Antigravity in Turbo mode",
+        "Spinning up the Antigravity background job",
+        "Starting execution inside Antigravity",
+        "Deploying your approved Antigravity plan",
+        "Sending Antigravity to work in background",
+        "Launching the Antigravity task runner",
+        "Putting Antigravity to work right now",
+        "Starting your Antigravity workflow",
+    ],
+    "agy_check_status": [
+        "Checking on your Antigravity progress",
+        "Seeing how Antigravity is getting along",
+        "Pulling the latest Antigravity status",
+        "Checking what step Antigravity is on",
+        "Reading live Antigravity worker updates",
+        "Checking in on your Antigravity job",
+        "Reviewing Antigravity's latest progress",
+        "Fetching a live Antigravity status check",
+        "Looking at Antigravity's current activity",
+        "Checking your running Antigravity task",
+    ],
+    "agy_cancel_task": [
+        "Stopping your Antigravity task now",
+        "Canceling the Antigravity job cleanly",
+        "Halting the Antigravity worker process",
+        "Aborting your Antigravity task right now",
+        "Shutting down the Antigravity job",
+        "Pulling the plug on that Antigravity run",
+        "Terminating the Antigravity task safely",
+        "Canceling your Antigravity workflow",
+        "Stopping Antigravity in its tracks",
+        "Clearing out that Antigravity task",
     ],
 
     # =========================================================================

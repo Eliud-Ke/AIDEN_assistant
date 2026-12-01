@@ -426,7 +426,7 @@ CORE_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "connect_service",
-            "description": "Connects to an external service integration (e.g. 'gmail', 'spotify', 'google_calendar', 'notes_vault', 'file_system') and mounts its specialized tools into your toolset. Call this ONLY IF the service's tools are not already mounted in your toolset or listed under [ACTIVE CONNECTORS].",
+            "description": "Connects to an external service integration (e.g. 'gmail', 'spotify', 'google_calendar', 'antigravity_work', 'notes_vault') and mounts its specialized tools into your toolset. Call this ONLY IF the service's tools are not already mounted in your toolset or listed under [ACTIVE CONNECTORS].",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -436,10 +436,11 @@ CORE_TOOLS_SCHEMA = [
                             "gmail",
                             "spotify",
                             "google_calendar",
+                            "antigravity_work",
                             "notes_vault",
                             "file_system",
                         ],
-                        "description": "External service connector to mount (e.g. 'gmail', 'notes_vault', 'file_system').",
+                        "description": "External service connector to mount (e.g. 'gmail', 'antigravity_work').",
                     },
                 },
                 "required": ["service_name"],
@@ -457,7 +458,8 @@ CORE_TOOLS_SCHEMA = [
                 "live reactive calculators/converters (with sliders & computed formulas), checklists with progress, "
                 "tabbed comparisons, quick mini-forms, quizzes/flashcards, editable action confirmations, or "
                 "visual PC/data snapshots give a better experience than plain text. NEVER use it to duplicate "
-                "existing dedicated cards (Weather, Gmail inbox, Calendar, Spotify, Location, or Volume/Brightness)."
+                "existing dedicated cards (Weather, Gmail inbox, Calendar, Spotify, Location, Volume/Brightness, "
+                "or live Antigravity execution progress)."
             ),
             "parameters": {
                 "type": "object",

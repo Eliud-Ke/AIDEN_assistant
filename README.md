@@ -2,7 +2,7 @@
 
 # AIDEN Assistant
 
-**A shortcut-summoned, living Windows desktop companion with instant Spotlight launching, rich interactive glass cards, a seamless single-view inbuilt browser, and privacy-first local file hunting.**
+**A shortcut-summoned, living Windows desktop companion with instant Spotlight launching, rich interactive glass cards, a seamless single-view inbuilt browser, privacy-first local file hunting, and background Antigravity Work delegation.**
 
 Built with **Tauri v2 + Rust**, **React 19 + TypeScript**, and an autonomous **Python AI engine**.
 
@@ -34,6 +34,7 @@ No build tools required for end users:
 3. Open **Authentication** in the Launcher and add your **OpenAI API Key** (stored encrypted in **Windows Credential Manager**, never in plaintext).
 4. *(Optional)* Connect **Gmail**, **Google Calendar**, and **Spotify** inside the **Integrations** tab.
 5. *(Optional)* Install [**Voidtools Everything**](https://www.voidtools.com/) + the `es.exe` CLI on your `PATH` to unlock sub-10ms local file & folder results inside the Spotlight tray.
+6. *(Optional)* Install Google **Antigravity CLI (`agy.exe`)** to unlock headless background **Antigravity Work** task delegation.
 
 ---
 
@@ -54,16 +55,24 @@ When asleep or minimized, AIDEN morphs smoothly into a draggable **68×68 Pictur
 * **45fps Expressive Eyes (`PipSquareEyes.tsx`)**: Smooth cursor-tracking eyes and eyebrows, headpats, idle animations, and a dizzy spin reaction when dragged rapidly.
 * **Battery Awareness (`pip_bubble`)**: Floating speech-bubble reactions when plugging in, unplugging, hitting low battery (≤ 20%), or reaching full charge.
 * **Spotify Groove Mode (`pip_headphones` + `audio_beat.rs`)**: Automatically detects Spotify playback via Windows GSMTC, equips an animated **AirPods Max headphones overlay**, and bops the cube in sync with your live bass beat via **WASAPI loopback audio analysis**.
+* **Antigravity Work Expression**: When an Antigravity CLI job runs in the background, AIDEN switches to a calm **breathing emerald-green rim glow**, focused working eyes, and a floating **rotating grey gear bubble**, followed by a celebratory **finished animation** (happy arched eyes, bounce, sparkle, and green `✓` bubble) when complete.
 
 <div align="center">
   <img src="docs/media/02-living-pip-cube.gif" alt="AIDEN 68x68 Living PiP Cube Eyes, Battery Bubble & Spotify AirPods Max" width="860" />
 </div>
 
+### ⚙️ Antigravity Work Mode (Headless CLI Agent Delegation)
+For complex multi-step coding, refactoring, file organization, or PC automation tasks, AIDEN delegates work asynchronously to the local **Google Antigravity CLI (`agy.exe`)** without blocking your chat:
+* **Human-in-the-Loop Plan Gate (`agy_plan_task` / `agy_revise_plan`)**: Runs `agy.exe --mode plan` first to inspect your workspace read-only, summarizes the execution plan, affected paths, and any serious risks, and waits for your explicit approval before modifying anything.
+* **Live Inline Chat Card (`AntigravityWorkCard.tsx`)**: Once approved, `agy_execute_task` launches Full Turbo mode asynchronously and streams real step-by-step CLI procedures right inside the chat stream with the official Google Antigravity icon, a rotating metallic grey gear, a bare monospace elapsed timer, and a direct **`■ Stop`** process-tree kill button (`taskkill /F /T /PID`).
+* **Hover-Minimize to Background**: Hover over the inline card to reveal its springy **Minimize** button — collapsing the card tells AIDEN you've seen it and want to keep chatting normally while Antigravity keeps working quietly in the background.
+* **Collision-Safe Turn-Barrier Mailbox (`server.py` + `main.py`)**: Background completions queue cleanly between active LLM turns (never clobbering an active stream or erasing your unsent draft in `Ask Aiden`), hold silently while minimized/asleep until you open AIDEN, and preserve the `antigravity_work` connector across `×` Sleep/Wake cycles.
+
 ### 🧩 Dynamic Google A2UI v0.9 Generative Surfaces (`A2UISurface.tsx`)
 Beyond static markdown and fixed cards, AIDEN runs a custom **Google A2UI v0.9** renderer (`tools_a2ui.py` + `A2UISurface.tsx`) backed by a zero-latency side-channel auto-mounter and safe zero-`eval` reactive formulas (`aiden.glass.v1` catalog):
 * **Live Checklists & Progress Tracking**: Packing lists, onboarding checklists, and multi-step routines with live checkable items, strikethrough completion, and automatic `pctTrue(...)` / `countTrue(...)` progress bars.
 * **60fps Interactive Calculators**: Dinner bill splitters, loan/budget sliders, and unit converters that recalculate locally in real time as you drag sliders — zero network round-trips or card flicker.
-* **Decision Matrices, Quizzes & Forms**: Switchable `Tabs` comparisons, `ChoiceChips` selectors, inline mini-forms, editable draft confirmations, and PC diagnostics dashboards.
+* **Decision Matrices, Quizzes & Plan Gates**: Switchable `Tabs` comparisons, `ChoiceChips` selectors, inline mini-forms, PC diagnostics dashboards, and interactive Antigravity **Plan Gate** cards (`Approve & Run` / `Revise` / `Cancel`).
 
 <div align="center">
   <img src="docs/media/03-a2ui-generative-surfaces.gif" alt="AIDEN Dynamic Google A2UI v0.9 Interactive Surfaces Demo" width="860" />
@@ -109,7 +118,7 @@ Everyday file hunting, inspecting, organizing, and cleanup without ever opening 
 ### 👁️ Screen Vision, Live Web Grounding & Hardware Awareness
 * **Screen Vision (`look_at_screen`)**: Inspects your full screen, active window, or a specific background window by name to read errors, explain code, or summarize what you're looking at.
 * **Live Grounded Web Search (`grounded_web_search`)**: Searches live web sources for current events, docs, and real-time facts with clean clickable citations.
-* **Autonomic Nervous System (`ans.py`)**: Feeds real-time system vitals (battery, CPU, RAM, active focus, open windows, currently playing media, notification counts) directly into AIDEN's context.
+* **Autonomic Nervous System (`ans.py`)**: Feeds real-time system vitals (battery, CPU, RAM, active focus, open windows, currently playing media, active Antigravity jobs, notification counts) directly into AIDEN's context.
 
 ### 🎛️ Control Launcher, Dual Theme & Long-Term Memory
 * **Dual-Theme Circular Wipe**: Instant origin-aware circular ripple transition between **Dark Velvet** and **Warm Biscuit Cream**.
@@ -132,12 +141,13 @@ AIDEN uses an MCP-style dynamic connector registry (`backend/connectors.py`) tha
 | **Core OS & Media** | ✅ Active | App launching, active window inspection & closing, Windows Settings deep-links, Recycle Bin, volume & brightness sliders, universal media playback (`play/pause/next/prev/restart`), power management, Bible passages |
 | **Aiden Browser (Core)** | ✅ Active | Single-view `960×600` inbuilt WebView2 browser (`open_in_browser`, `browser_navigate`, `browser_scroll`, `browser_close`) with Siri Aurora loading curtain, persistent profile, fullscreen video sync, and instant destruction on return |
 | **YouTube (Core)** | ✅ Active | Zero-config direct tools (`search_youtube` 4-dot Hero Carousel + selective `video_suggestion` Hero Walkthrough) with optional `YOUTUBE_API_KEY` override — opens directly into Aiden Browser |
-| **Dynamic UI (`A2UI v0.9`)** | ✅ Active | Generative interactive glass surfaces (`render_a2ui_surface`): live progress checklists, 60fps reactive calculators, tabbed comparisons, forms, quizzes, and visual diagnostics |
+| **Dynamic UI (`A2UI v0.9`)** | ✅ Active | Generative interactive glass surfaces (`render_a2ui_surface`): live progress checklists, 60fps reactive calculators, tabbed comparisons, forms, quizzes, and Antigravity Plan Gate cards |
 | **Vision & Web** | ✅ Active | Screen Vision (`look_at_screen`: whole screen / active / background window), Live Grounded Web Search, Weather Forecast, Live Location |
 | **Gmail** | ✅ Active | Persistent warm IMAP + SMTP: unread inbox, fast search, read, draft, send, reply, mark read, archive |
 | **Google Calendar** | ✅ Active | OAuth 2.0: daily/weekly agenda, availability & conflict detection, event creation, update, cancellation |
 | **Spotify** | ✅ Active | OAuth 2.0: search tracks/artists/albums/playlists, browse personal library playlists, play items/playlists, shuffle/repeat, like/unlike tracks, active device check |
 | **Notes Vault (Obsidian)** | ✅ Active | Auto-discover local Obsidian vaults, scan folders, full-text note search, read/create/edit Markdown notes (`overwrite`/`append`/`insert_after_text`/`replace_text`), `obsidian://` deep-link open, and `[[wikilink]]` graph mapping |
+| **Antigravity Work** | ✅ Active | Headless `agy.exe` delegation: read-only Plan Gate (`agy_plan_task` / `agy_revise_plan`), async Full Turbo execution (`agy_execute_task`) with live inline CLI streaming & hover-minimize, status checks (`agy_check_status`), and process-tree cancel (`agy_cancel_task`) |
 | **AI File Agent** | ✅ Active | Zero-read privacy connector (`file_system`): Tier 1 Everything (`es.exe`) search + Tier 2 async Hive-Mind Swarm (`file_agent_search` / `file_agent_stop`), directory listing, folder/file creation, smart moves/copies, native Explorer reveal (`SHOpenFolderAndSelectItems`), and Recycle-Bin-only trash |
 
 ---
@@ -167,8 +177,8 @@ flowchart TD
         WSServer["Async WebSocket Server & Turn-Barrier Mailbox (Port 8765)"]
         ANS["Autonomic Nervous System Telemetry (ans.py)"]
         Brain["OpenAI Responses API Core (gpt-5.6-luna / gpt-6-luna)"]
-        Connectors["Dynamic Connectors (Gmail, Calendar, Spotify, Obsidian, File Agent)"]
-        FileSwarm["Async Hive-Mind File Explorer Swarm (file_agent.py)"]
+        Connectors["Dynamic Connectors (Gmail, Calendar, Spotify, Obsidian, Antigravity Work, File Agent)"]
+        AgyWorker["Headless Antigravity CLI & Swarm Workers (agy.exe / file_agent.py)"]
         Memory["Semantic & Episodic Memory Manager"]
         SysTools["OS, Inbuilt Browser, Vision, Weather, Web, YouTube & A2UI Tools"]
     end
@@ -184,8 +194,8 @@ flowchart TD
     ANS --> |Live Context| Brain
     Brain --> SysTools
     Brain --> Connectors
-    Connectors --> FileSwarm
-    FileSwarm --> |Live Tree & Done Mailbox| WSServer
+    Connectors --> AgyWorker
+    AgyWorker --> |Live Steps & Done Mailbox| WSServer
     Brain --> Memory
 ```
 
@@ -198,7 +208,7 @@ AIDEN_assistant/
 ├── backend/
 │   ├── main.py                   # Master Sleep <-> Awake loop, Turn-Barrier & Responses API core
 │   ├── server.py                 # Async WebSocket server (port 8765) & proactive Turn-Barrier Mailbox
-│   ├── ans.py                    # Autonomic Nervous System hardware/window/media telemetry
+│   ├── ans.py                    # Autonomic Nervous System hardware/window/media/job telemetry
 │   ├── voice_engine.py           # Push-to-Talk speech capture & audio meter helpers
 │   ├── shortcut_detector.py      # Configurable keyboard shortcut fallback (Ctrl+Shift+Space)
 │   ├── connectors.py             # Dynamic on-demand connector registry
@@ -213,6 +223,7 @@ AIDEN_assistant/
 │   ├── file_agent.py             # Tier 2 async parallel Hive-Mind File Explorer swarm engine
 │   ├── tools_youtube.py          # Zero-config YouTube search & silent walkthrough side-channel tools
 │   ├── tools_a2ui.py             # Google A2UI v0.9 validator & side-channel surface queue
+│   ├── tools_antigravity.py      # Headless Antigravity CLI Plan Gate & async Turbo worker
 │   ├── status_tags.py            # Shuffled-bag organic tool status variations (10 phrases/tool)
 │   ├── memory_manager.py         # Semantic facts (memory.json) & episodic ledger
 │   ├── configuration.py          # Identity vibe, operational rules & preferences
@@ -225,9 +236,10 @@ AIDEN_assistant/
 │   │   │   ├── ChatPill.tsx             # Upper-third Liquid Glass pill, search tray & Aiden Browser top bar
 │   │   │   ├── A2UISurface.tsx          # Google A2UI v0.9 renderer & zero-eval reactive engine
 │   │   │   ├── YouTubeCard.tsx          # Headerless Hero Video Card & 4-dot morphing carousel
+│   │   │   ├── AntigravityWorkCard.tsx  # Live inline Antigravity card with hover-minimize & stop
 │   │   │   ├── FileAgentCard.tsx        # Live parallel File Explorer Hive-Mind swarm visualizer
-│   │   │   ├── PipSquareEyes.tsx        # 68x68 living cube eyes, battery reactions & Spotify state
-│   │   │   ├── PipCommentBubble.tsx     # Floating battery, music & status speech bubble
+│   │   │   ├── PipSquareEyes.tsx        # 68x68 living cube eyes, working green glow & Spotify state
+│   │   │   ├── PipCommentBubble.tsx     # Floating battery, spinning gear & status speech bubble
 │   │   │   ├── PipHeadphones.tsx        # Animated AirPods Max overlay window
 │   │   │   ├── MarkdownContent.tsx      # GFM + highlight.js + KaTeX renderer
 │   │   │   ├── WeatherCard.tsx          # Interactive glass weather forecast card
@@ -269,7 +281,7 @@ AIDEN_assistant/
 | **Open Link in Aiden / External** | Click / **`Shift + Click`** on chat card links | Normal clicks open inside **Aiden Browser** (`960×600`); `Shift + Click` or the `↗` bar button opens your OS default browser |
 | **Return from Aiden Browser** | `← Return to chat` or `Esc` | Destroys the child `aiden_browser` WebView completely and morphs smoothly back to chat |
 | **Minimize to PiP Cube** | `Ctrl + M` or top-right minimize button | Collapses the pill into the draggable 68×68 living companion cube while preserving chat history |
-| **Close / Sleep AIDEN** | `Esc`, top-left `×`, or sleep shortcut | Consolidates session memory and transitions AIDEN to her asleep 68×68 cube |
+| **Close / Sleep AIDEN** | `Esc`, top-left `×`, or sleep shortcut | Consolidates session memory and transitions AIDEN to her asleep 68×68 cube (preserving active Antigravity jobs) |
 | **Open Launcher** | Left-click System Tray icon | Opens Authentication, Integrations, Preferences, and Memory Manager |
 | **Engine Controls / Exit** | Right-click System Tray icon | Quick **Open**, **Boot up**, **Restart**, **Shutdown**, or complete **Exit** |
 
@@ -304,7 +316,7 @@ glazewm command wm-reload-config
 * **Node.js**: `v20+` and `npm`
 * **Rust**: `1.85+` (Rust Edition 2024) via [rustup.rs](https://rustup.rs/)
 * **C++ Build Tools**: Visual Studio C++ Build Tools (required for Rust and bundled `rusqlite`)
-* **Optional**: [Everything](https://www.voidtools.com/) + `es.exe` CLI for instant local file/folder search in the Spotlight tray and AI File Agent Tier 1 index
+* **Optional**: [Everything](https://www.voidtools.com/) + `es.exe` CLI for instant local file/folder search in the Spotlight tray, and Google **Antigravity CLI (`agy.exe`)** for background Work Mode delegation
 
 ### 1. Clone & Set Up Backend
 ```powershell

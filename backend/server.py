@@ -32,7 +32,7 @@ _ui_surface_state: Dict[str, Any] = {
     "pipMinimized": False,
 }
 
-# Turn-Barrier System Mailbox (proactive turns like File Explorer completion reports)
+# Turn-Barrier System Mailbox (proactive turns like Antigravity completion or inline card dismissal)
 _system_mailbox_lock = threading.Lock()
 _system_mailbox: list = []
 
@@ -131,12 +131,12 @@ def pop_ready_system_turn() -> Optional[Dict[str, Any]]:
 
 def clear_transient_system_turns_on_sleep() -> None:
     """
-    Clears transient system turns on sleep while preserving any
-    unreported File Explorer completion reports so AIDEN announces them upon waking.
+    Clears transient dismiss-acknowledgement turns on sleep while preserving any
+    unreported Antigravity or File Explorer completion reports so AIDEN announces them upon waking.
     """
     with _system_mailbox_lock:
         _system_mailbox[:] = [
-            item for item in _system_mailbox if item.get("kind") == "file_agent_done"
+            item for item in _system_mailbox if item.get("kind") in ("agy_done", "file_agent_done")
         ]
 
 
@@ -386,6 +386,16 @@ async def handle_connection(websocket: Any):
             "wakeSource": _current_state["wakeSource"],
             "mood": _current_state["mood"],
         }))
+        try:
+            try:
+                import tools_antigravity
+            except ImportError:
+                from backend import tools_antigravity  # type: ignore
+            work_snap = tools_antigravity.get_active_work_ui_snapshot()
+            if work_snap:
+                await websocket.send(json.dumps(work_snap))
+        except Exception:
+            pass
 
         async for raw_message in websocket:
             try:
@@ -492,6 +502,54 @@ async def handle_connection(websocket: Any):
             elif msg_type == "ui_surface":
                 set_ui_pip_minimized(bool(data.get("pipMinimized", False)))
 
+            elif msg_type == "agy_card_dismissed":
+                job_id = str(data.get("job_id", "")).strip()
+                try:
+                    try:
+                        import tools_antigravity
+                    except ImportError:
+                        from backend import tools_antigravity  # type: ignore
+                    dismissed = tools_antigravity.mark_job_dismissed(job_id)
+                except Exception as agy_err:
+                    print(f"⚠️ [WS BRIDGE] agy_card_dismissed error: {agy_err}")
+                    dismissed = None
+
+                if dismissed:
+                    dismiss_prompt = (
+                        f"[ANTIGRAVITY INLINE CARD MINIMIZED - {dismissed['job_id']}]: "
+                        f"The user has seen the live progress card for '{dismissed['task']}' and "
+                        f"minimized/dismissed it to continue chatting with you while Antigravity keeps "
+                        f"running in the background. Reply in ONE short, warm, natural sentence letting "
+                        f"them know you will notify them as soon as it is done and asking if there is "
+                        f"anything else they need right now. Do NOT call any tools."
+                    )
+                    print(f"🛠️ [WS BRIDGE] Inline Antigravity card dismissed for {dismissed['job_id']}; queuing acknowledgement.")
+                    enqueue_system_turn(
+                        kind="agy_dismissed",
+                        prompt=dismiss_prompt,
+                        job_id=dismissed["job_id"],
+                        require_maximized=True,
+                        ui_tag="Continuing in background",
+                    )
+
+            elif msg_type == "agy_stop_task":
+                job_id = str(data.get("job_id", "")).strip()
+                def _run_agy_stop(jid: str):
+                    try:
+                        try:
+                            import tools_antigravity
+                        except ImportError:
+                            from backend import tools_antigravity  # type: ignore
+                        res_msg = tools_antigravity.agy_cancel_task(jid)
+                        print(f"🛑 [WS BRIDGE] Direct inline stop for {jid or 'latest'}: {res_msg}")
+                    except Exception as stop_err:
+                        print(f"⚠️ [WS BRIDGE] Direct inline stop error: {stop_err}")
+                threading.Thread(
+                    target=_run_agy_stop,
+                    args=(job_id,),
+                    daemon=True,
+                ).start()
+
             elif msg_type == "file_agent_stop":
                 job_id = str(data.get("job_id", "")).strip()
                 def _run_file_stop(jid: str):
@@ -538,12 +596,27 @@ async def handle_connection(websocket: Any):
                 ctx = raw_action.get("context") if isinstance(raw_action.get("context"), dict) else {}
                 ctx_json = json.dumps(ctx, ensure_ascii=False)[:1800]
 
-                cmd_text = (
-                    f"[A2UI USER ACTION] surface={surface_id or 'unknown'} | "
-                    f"actionId={action_id or 'action'} | label={label} | "
-                    f"context={ctx_json}\n"
-                    "Process this interactive card action cleanly and respond concisely."
-                )
+                if action_id == "agy_approve_plan":
+                    jid = str(ctx.get("job_id") or "").strip()
+                    cmd_text = (
+                        f"[A2UI USER ACTION: agy_approve_plan] The user clicked 'Approve & Run' on the "
+                        f"Antigravity Plan Gate card{f' for job {jid}' if jid else ''}. "
+                        f"Call `agy_execute_task({json.dumps(jid) if jid else ''})` right now."
+                    )
+                elif action_id == "agy_cancel_plan":
+                    jid = str(ctx.get("job_id") or "").strip()
+                    cmd_text = (
+                        f"[A2UI USER ACTION: agy_cancel_plan] The user clicked 'Cancel' on the "
+                        f"Antigravity Plan Gate card{f' for job {jid}' if jid else ''}. "
+                        f"Call `agy_cancel_task({json.dumps(jid) if jid else ''})` right now."
+                    )
+                else:
+                    cmd_text = (
+                        f"[A2UI USER ACTION] surface={surface_id or 'unknown'} | "
+                        f"actionId={action_id or 'action'} | label={label} | "
+                        f"context={ctx_json}\n"
+                        "Process this interactive card action cleanly and respond concisely."
+                    )
 
                 print(f"🧩 [WS BRIDGE] A2UI userAction received: {action_id} (surface={surface_id})")
                 ui_command_queue.put({

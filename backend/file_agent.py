@@ -134,7 +134,7 @@ NODE_SYSTEM_PROMPT = (
     "Never guess or invent names not present in the provided listing."
 )
 
-# Active thread-safe job registry for parallel File Explorer hunts
+# Active job registry (mirrors tools_antigravity.py thread-safe job management)
 _HUNT_LOCK = threading.Lock()
 _HUNTS: Dict[str, Dict[str, Any]] = {}
 _HUNT_COUNTER = 0

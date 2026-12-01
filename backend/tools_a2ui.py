@@ -281,6 +281,159 @@ def render_a2ui_surface(
     )
 
 
+def build_antigravity_plan_a2ui_tag(job: Dict[str, Any]) -> str:
+    """
+    Deterministic Python builder for the Antigravity Work Plan Gate A2UI card.
+    Keeps `AntigravityWorkCard.tsx` untouched for execution while giving the user
+    one-click Approve & Run / Revise / Cancel buttons before Turbo execution starts.
+    """
+    job_id = str(job.get("job_id") or "agy-1")
+    plan = job.get("plan") or {}
+    summary = str(plan.get("summary") or "Execution plan prepared.").strip()
+    steps = [str(s).strip() for s in (plan.get("steps") or []) if str(s).strip()][:5]
+    paths = [str(p).strip() for p in (plan.get("paths_affected") or []) if str(p).strip()][:4]
+    risks = str(plan.get("serious_harm_or_risks") or "").strip()
+    risk_level = str(plan.get("risk_level") or "low").strip().lower()
+
+    risk_tone = "rose" if risk_level == "high" else ("amber" if risk_level == "medium" else "emerald")
+    risk_badge = f"{risk_level.upper()} RISK"
+
+    root_children: List[str] = ["hdr", "summary"]
+    components: List[Dict[str, Any]] = [
+        {"id": "root", "component": "Card", "children": root_children},
+        {"id": "hdr", "component": "Row", "props": {"spread": True, "gap": 8}, "children": ["title", "status_badge"]},
+        {
+            "id": "title",
+            "component": "Text",
+            "props": {
+                "text": f"Antigravity Plan · {max(1, len(steps))} Step{'s' if len(steps) != 1 else ''}",
+                "variant": "title",
+            },
+        },
+        {
+            "id": "status_badge",
+            "component": "Badge",
+            "props": {"text": {"path": "/statusLabel"}, "tone": {"path": "/statusTone"}},
+        },
+        {"id": "summary", "component": "Text", "props": {"text": summary[:320], "variant": "subtitle"}},
+    ]
+
+    if steps:
+        root_children.append("div_steps")
+        components.append({"id": "div_steps", "component": "Divider"})
+        step_ids: List[str] = []
+        for idx, step in enumerate(steps):
+            sid = f"step_{idx}"
+            step_ids.append(sid)
+            components.append(
+                {
+                    "id": sid,
+                    "component": "Text",
+                    "props": {"text": f"{idx + 1}. {step[:180]}", "variant": "body"},
+                }
+            )
+        root_children.append("steps_col")
+        components.append({"id": "steps_col", "component": "Column", "props": {"gap": 4}, "children": step_ids})
+
+    if paths:
+        root_children.append("div_paths")
+        components.append({"id": "div_paths", "component": "Divider"})
+        path_ids: List[str] = []
+        for idx, p in enumerate(paths):
+            pid = f"path_{idx}"
+            path_ids.append(pid)
+            short_p = p.replace("\\", "/")
+            if len(short_p) > 46:
+                short_p = "..." + short_p[-43:]
+            components.append(
+                {
+                    "id": pid,
+                    "component": "ListItem",
+                    "props": {"left": short_p, "right": "Scope", "tone": "sky"},
+                }
+            )
+        root_children.append("paths_col")
+        components.append({"id": "paths_col", "component": "Column", "props": {"gap": 5}, "children": path_ids})
+
+    if risks and risks.lower() not in ("none", "none stated", "no serious risks"):
+        root_children.append("risk_row")
+        components.append(
+            {
+                "id": "risk_row",
+                "component": "Row",
+                "props": {"gap": 7},
+                "children": ["risk_chip", "risk_note"],
+            }
+        )
+        components.append({"id": "risk_chip", "component": "Badge", "props": {"text": risk_badge, "tone": risk_tone}})
+        components.append({"id": "risk_note", "component": "Text", "props": {"text": risks[:200], "variant": "caption"}})
+
+    root_children.extend(["div_actions", "actions"])
+    components.extend(
+        [
+            {"id": "div_actions", "component": "Divider"},
+            {
+                "id": "actions",
+                "component": "Row",
+                "props": {"gap": 8, "stretch": True},
+                "children": ["btn_approve", "btn_revise", "btn_cancel"],
+            },
+            {
+                "id": "btn_approve",
+                "component": "Button",
+                "props": {
+                    "label": "Approve & Run",
+                    "variant": "emerald",
+                    "actionId": "agy_approve_plan",
+                    "disableWhen": "/locked",
+                    "lockOnClick": True,
+                    "resolvedLabel": "✓ Approved · Launching",
+                    "resolvedTone": "emerald",
+                },
+            },
+            {
+                "id": "btn_revise",
+                "component": "Button",
+                "props": {
+                    "label": "Revise",
+                    "variant": "ghost",
+                    "actionId": "agy_revise_plan",
+                    "disableWhen": "/locked",
+                    "clientPrefill": "Revise the Antigravity plan: ",
+                },
+            },
+            {
+                "id": "btn_cancel",
+                "component": "Button",
+                "props": {
+                    "label": "Cancel",
+                    "variant": "danger",
+                    "actionId": "agy_cancel_plan",
+                    "disableWhen": "/locked",
+                    "lockOnClick": True,
+                    "resolvedLabel": "Cancelled",
+                    "resolvedTone": "rose",
+                },
+            },
+        ]
+    )
+
+    envelope = normalize_a2ui_payload(
+        components=components,
+        data_model={
+            "job_id": job_id,
+            "task": str(job.get("task") or "")[:200],
+            "statusLabel": "Awaiting Approval",
+            "statusTone": risk_tone if risk_level == "high" else "amber",
+            "locked": False,
+        },
+        surface_id=f"s_agy_plan_{job_id}",
+        root_id="root",
+    )
+    enqueue_pending_surface(envelope)
+    return serialize_a2ui_card_tag(envelope)
+
+
 A2UI_TOOLS = {
     "render_a2ui_surface": render_a2ui_surface,
 }

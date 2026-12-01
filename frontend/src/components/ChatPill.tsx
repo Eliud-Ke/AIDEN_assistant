@@ -15,6 +15,7 @@ import { SpotifyLibraryPlaylistsCard, SpotifyLibraryPlaylistsCardData } from "./
 import { MarkdownContent } from "./MarkdownContent";
 import { PipSquareEyes } from "./PipSquareEyes";
 import { ConjoinedSearchTray, SearchItem } from "./SearchDrawer";
+import { AntigravityWorkCard, AgyWorkJobState } from "./AntigravityWorkCard";
 import { FileAgentCard, FileAgentJobState, FileAgentTreeEdge, FileAgentTreeNode } from "./FileAgentCard";
 import { A2UISurface, A2UISurfacePayload, A2UIActionEvent } from "./A2UISurface";
 import { YouTubeCard, YouTubeCardData, YouTubeVideoItem, YouTubeLoadingSkeleton } from "./YouTubeCard";
@@ -169,6 +170,9 @@ export const CONNECTOR_METAS: Record<string, { name: string; icon: string }> = {
   youtube: { name: "YouTube", icon: "/icons/youtube.png" },
   file_system: { name: "Files", icon: "/icons/explorer.png" },
   files: { name: "Files", icon: "/icons/explorer.png" },
+  antigravity_work: { name: "Antigravity Work", icon: "/icons/antigravity.png" },
+  antigravity: { name: "Antigravity Work", icon: "/icons/antigravity.png" },
+  agy: { name: "Antigravity Work", icon: "/icons/antigravity.png" },
 };
 
 export const resolveConnectorMeta = (
@@ -207,6 +211,9 @@ export const resolveConnectorMeta = (
   if (lower.includes("file") || lower.includes("explorer")) {
     return { key: "file_system", ...CONNECTOR_METAS.file_system };
   }
+  if (lower.includes("antigravity") || lower.includes("agy") || lower.includes("work mode")) {
+    return { key: "antigravity_work", ...CONNECTOR_METAS.antigravity_work };
+  }
   return null;
 };
 
@@ -242,7 +249,12 @@ interface ChatPillProps {
   onMinimizeToPip?: (restoreH: number) => void;
   onMaximizeFromPip?: () => void;
   winMinimizeRef?: React.MutableRefObject<(() => void) | null>;
+  agyWorkJob?: AgyWorkJobState | null;
+  agyDoneSeq?: number;
+  agyFailedSeq?: number;
   proactiveTurnKind?: string | null;
+  onDismissAgyCard?: (jobId: string) => void;
+  onStopAgyTask?: (jobId: string) => void;
   fileAgentJob?: FileAgentJobState | null;
   onStopFileAgent?: (jobId: string) => void;
   onOpenFilePath?: (path: string, mode: "open" | "reveal") => void;
@@ -1246,7 +1258,12 @@ export const ChatPill: React.FC<ChatPillProps> = ({
   onMinimizeToPip,
   onMaximizeFromPip,
   winMinimizeRef,
+  agyWorkJob = null,
+  agyDoneSeq = 0,
+  agyFailedSeq = 0,
   proactiveTurnKind = null,
+  onDismissAgyCard,
+  onStopAgyTask,
   fileAgentJob = null,
   onStopFileAgent,
   onOpenFilePath,
@@ -1388,7 +1405,7 @@ export const ChatPill: React.FC<ChatPillProps> = ({
   const [isInputFocused, setIsInputFocused] = useState(false);
   const [isPipDragging, setIsPipDragging] = useState(false);
   const [isPipDimmed, setIsPipDimmed] = useState(false);
-  const [pipRimTone, setPipRimTone] = useState<"none" | "green" | "red" | "amber" | "music">("none");
+  const [pipRimTone, setPipRimTone] = useState<"none" | "green" | "red" | "amber" | "music" | "work_green">("none");
   const [announcementBlockPulse, setAnnouncementBlockPulse] = useState(false);
   const announcementBlockTimerRef = useRef<number | null>(null);
   const [attachedImages, setAttachedImages] = useState<AttachedImageItem[]>([]);
@@ -1620,7 +1637,9 @@ export const ChatPill: React.FC<ChatPillProps> = ({
     ? [{ id: "single-turn", userPrompt: null, assistantReply: responseMessage, isStreaming }]
     : [];
 
-  const isProactiveAnnouncementActive = proactiveTurnKind === "file_agent_done";
+  const isAgyRunning = Boolean(agyWorkJob && agyWorkJob.status === "running");
+  const showInlineAgyCard = Boolean(agyWorkJob && !agyWorkJob.cardDismissed);
+  const isProactiveAnnouncementActive = proactiveTurnKind === "agy_done";
 
   const hasTurns = activeTurns.some((t) =>
     Boolean((t.assistantReply && t.assistantReply.trim().length > 0) || t.userPrompt || (t.userImages && t.userImages.length > 0))
@@ -1628,6 +1647,7 @@ export const ChatPill: React.FC<ChatPillProps> = ({
   const hasReplyText =
     hasTurns ||
     Boolean((responseMessage && responseMessage.length > 0) || hasFollowupPending) ||
+    Boolean(showInlineAgyCard && isAgyRunning) ||
     Boolean(fileAgentJob && fileAgentJob.status === "scan");
   const isThinking = Boolean(!hasReplyText && (activeUiTag || isSubmitting));
   const isProactiveThinkingInStream = Boolean(
@@ -1950,7 +1970,7 @@ export const ChatPill: React.FC<ChatPillProps> = ({
         observer.disconnect();
       }
     };
-  }, [browserSession, pillMode, pipPhase, isMultiTurnMode, isControlsVisible, hasActiveImages, activeUiTag, followupThinkingPrompt, followupThinkingImages, activeTurns, isStreaming, fileAgentJob, proactiveTurnKind, onHeightChange, updateScrollMask]);
+  }, [browserSession, pillMode, pipPhase, isMultiTurnMode, isControlsVisible, hasActiveImages, activeUiTag, followupThinkingPrompt, followupThinkingImages, activeTurns, isStreaming, agyWorkJob, proactiveTurnKind, onHeightChange, updateScrollMask]);
 
   const clampedSelectionIndex = Math.max(0, Math.min(selectionIndex, inputText.length));
   const cursorPrefix = inputText.slice(0, clampedSelectionIndex);
@@ -2913,7 +2933,7 @@ export const ChatPill: React.FC<ChatPillProps> = ({
     }
   }, [pillMode, pipPhase, voiceActive, hideScrollBottomPill]);
 
-  // Auto-scroll smoothly ONLY when a proactive system turn (e.g. File Explorer completion)
+  // Auto-scroll smoothly ONLY when a proactive system turn (e.g. Antigravity completion)
   // starts or lands in multi-turn chat — never hijack scroll on normal user turns.
   const prevTurnCountForProactiveRef = useRef<number>(activeTurns.length);
   useEffect(() => {
@@ -2955,7 +2975,8 @@ export const ChatPill: React.FC<ChatPillProps> = ({
       .replace(/\bgoogle calendar\b/gi, "Google Calendar")
       .replace(/\bgps\b/gi, "GPS")
       .replace(/\bobsidian\b/gi, "Obsidian")
-      .replace(/\bnotion\b/gi, "Notion");
+      .replace(/\bnotion\b/gi, "Notion")
+      .replace(/\bantigravity\b/gi, "Antigravity");
   };
 
   const triggerMinimizeToPip = useCallback(() => {
@@ -3164,7 +3185,9 @@ export const ChatPill: React.FC<ChatPillProps> = ({
           } ${pipPhase === "pip" && isPipDimmed ? "is-dimmed" : ""} ${
             pipPhase === "pip" && isAwake ? "pip-paused" : ""
           } ${pipPhase === "pip" && isStreaming ? "pip-streaming" : ""} ${
-            pipPhase === "pip" && pipRimTone === "green"
+            pipPhase === "pip" && pipRimTone === "work_green"
+              ? "pip-rim-work-green"
+              : pipPhase === "pip" && pipRimTone === "green"
               ? "pip-rim-green"
               : pipPhase === "pip" && pipRimTone === "red"
               ? "pip-rim-red"
@@ -3273,6 +3296,9 @@ export const ChatPill: React.FC<ChatPillProps> = ({
               isAwake={isAwake}
               isStreaming={isStreaming}
               isDarkMode={isDarkMode}
+              isAntigravityWorking={isAgyRunning}
+              antigravityDoneSeq={agyDoneSeq}
+              antigravityFailedSeq={agyFailedSeq}
               onMaximize={onMaximizeFromPip}
               onDragVisualChange={handleDragVisualChange}
               onRimToneChange={setPipRimTone}
@@ -4121,6 +4147,19 @@ export const ChatPill: React.FC<ChatPillProps> = ({
                       </div>
                     )}
 
+                    {/* Live Inline Antigravity Task Card anchored inside the turn that launched it */}
+                    {showInlineAgyCard &&
+                      agyWorkJob &&
+                      agyWorkJob.anchorTurnId === turn.id &&
+                      onDismissAgyCard &&
+                      onStopAgyTask && (
+                        <AntigravityWorkCard
+                          job={agyWorkJob}
+                          onDismiss={onDismissAgyCard}
+                          onStop={onStopAgyTask}
+                        />
+                      )}
+
                     {/* Live Inline File Explorer Swarm Card anchored inside the turn that launched it */}
                     {fileAgentJob &&
                       fileAgentJob.anchorTurnId === turn.id &&
@@ -4137,8 +4176,8 @@ export const ChatPill: React.FC<ChatPillProps> = ({
                   );
                 })}
 
-                {/* Unanchored Live Inline File Explorer Card when no follow-up turn is in-flight
-                    (e.g. Turn 1 fresh launch or waking AIDEN while a background hunt is still running) */}
+                {/* Unanchored Live Inline Antigravity & File Explorer Cards when no follow-up turn is in-flight
+                    (e.g. Turn 1 fresh launch or waking AIDEN while a background job is still running) */}
                 {!hasFollowupPending &&
                   !isProactiveThinkingInStream &&
                   activeUiTag &&
@@ -4172,11 +4211,26 @@ export const ChatPill: React.FC<ChatPillProps> = ({
                   )}
 
                 {!hasFollowupPending &&
+                  showInlineAgyCard &&
+                  agyWorkJob &&
+                  (!agyWorkJob.anchorTurnId || !activeTurns.some((t) => t.id === agyWorkJob.anchorTurnId)) &&
+                  onDismissAgyCard &&
+                  onStopAgyTask && (
+                    <div className="siri-turn-item agy-inline-orphan-turn">
+                      <AntigravityWorkCard
+                        job={agyWorkJob}
+                        onDismiss={onDismissAgyCard}
+                        onStop={onStopAgyTask}
+                      />
+                    </div>
+                  )}
+
+                {!hasFollowupPending &&
                   fileAgentJob &&
                   (!fileAgentJob.anchorTurnId || !activeTurns.some((t) => t.id === fileAgentJob.anchorTurnId)) &&
                   onStopFileAgent &&
                   onOpenFilePath && (
-                    <div className="siri-turn-item inline-agent-orphan-turn">
+                    <div className="siri-turn-item agy-inline-orphan-turn">
                       <FileAgentCard
                         job={fileAgentJob}
                         onStop={onStopFileAgent}
@@ -4186,7 +4240,7 @@ export const ChatPill: React.FC<ChatPillProps> = ({
                     </div>
                   )}
 
-                {/* Proactive In-Stream Status (e.g. File Explorer finished announcement) */}
+                {/* Proactive In-Stream Status (e.g. Antigravity finished announcement or card-dismiss reply) */}
                 {isProactiveThinkingInStream && (
                   <div className="siri-turn-item proactive-pending-turn">
                     <div className="siri-instream-thinking">
@@ -4208,7 +4262,7 @@ export const ChatPill: React.FC<ChatPillProps> = ({
                         )}
                       </div>
                       <MorphingStatusText
-                        text={formatStatusTag(activeUiTag || "File Explorer finished")}
+                        text={formatStatusTag(activeUiTag || "Antigravity finished")}
                         className="siri-instream-thinking-text"
                       />
                     </div>
@@ -4263,7 +4317,19 @@ export const ChatPill: React.FC<ChatPillProps> = ({
                       />
                     </div>
 
-                    {/* Mid-launch File Agent panel lives inside the active pending turn right below the tool status */}
+                    {/* Mid-launch Agy / File Agent panels live inside the active pending turn right below the tool status */}
+                    {showInlineAgyCard &&
+                      agyWorkJob &&
+                      (!agyWorkJob.anchorTurnId || !activeTurns.some((t) => t.id === agyWorkJob.anchorTurnId)) &&
+                      onDismissAgyCard &&
+                      onStopAgyTask && (
+                        <AntigravityWorkCard
+                          job={agyWorkJob}
+                          onDismiss={onDismissAgyCard}
+                          onStop={onStopAgyTask}
+                        />
+                      )}
+
                     {fileAgentJob &&
                       (!fileAgentJob.anchorTurnId || !activeTurns.some((t) => t.id === fileAgentJob.anchorTurnId)) &&
                       onStopFileAgent &&
@@ -4847,7 +4913,11 @@ export const ChatPillWindow: React.FC = () => {
 
   const contentRef = useRef<HTMLDivElement>(null);
   const hideTimerRef = useRef<number | null>(null);
+  const [agyWorkJob, setAgyWorkJob] = useState<AgyWorkJobState | null>(null);
+  const [agyDoneSeq, setAgyDoneSeq] = useState(0);
+  const [agyFailedSeq, setAgyFailedSeq] = useState(0);
   const [proactiveTurnKind, setProactiveTurnKind] = useState<string | null>(null);
+  const pendingAgyAnchorJobIdRef = useRef<string | null>(null);
   const [fileAgentJob, setFileAgentJob] = useState<FileAgentJobState | null>(null);
   const pendingFileAgentAnchorJobIdRef = useRef<string | null>(null);
   const [browserSession, setBrowserSession] = useState<{
@@ -4898,6 +4968,13 @@ export const ChatPillWindow: React.FC = () => {
     setProactiveTurnKind(null);
     setIsStreaming(false);
     setIsMaxHeight(false);
+    setAgyWorkJob((prev) => {
+      if (!prev) return null;
+      if (prev.status === "running") {
+        return { ...prev, anchorTurnId: null };
+      }
+      return null;
+    });
     setFileAgentJob((prev) => {
       if (!prev) return null;
       if (prev.status === "scan") {
@@ -4990,6 +5067,7 @@ export const ChatPillWindow: React.FC = () => {
     ) ||
     Boolean(followupThinkingPrompt) ||
     Boolean(followupThinkingImages && followupThinkingImages.length > 0) ||
+    Boolean(agyWorkJob && !agyWorkJob.cardDismissed && agyWorkJob.status === "running") ||
     Boolean(fileAgentJob && fileAgentJob.status === "scan");
   const isThinking = Boolean(!hasReplyText && activeUiTag);
   const currentMode: "idle" | "listening" | "thinking" | "responding" = hasReplyText
@@ -5655,6 +5733,10 @@ export const ChatPillWindow: React.FC = () => {
                 Boolean(pendingImages && pendingImages.length > 0 && turnsRef.current.length > 0) ||
                 turnsRef.current.length > 0;
               const proactiveKind = typeof data.proactiveKind === "string" ? data.proactiveKind : null;
+              const anchorPendingJobId = pendingAgyAnchorJobIdRef.current;
+              if (anchorPendingJobId) {
+                pendingAgyAnchorJobIdRef.current = null;
+              }
               const anchorPendingFileJobId = pendingFileAgentAnchorJobIdRef.current;
               if (anchorPendingFileJobId) {
                 pendingFileAgentAnchorJobIdRef.current = null;
@@ -5689,6 +5771,13 @@ export const ChatPillWindow: React.FC = () => {
                   setIsMaxHeight(true);
                 }
                 finalizeChatTurn(newTurn, appendToExisting, null);
+                if (anchorPendingJobId) {
+                  setAgyWorkJob((prev) =>
+                    prev && prev.jobId === anchorPendingJobId
+                      ? { ...prev, anchorTurnId: newTurnId }
+                      : prev
+                  );
+                }
                 if (anchorPendingFileJobId) {
                   setFileAgentJob((prev) =>
                     prev && prev.jobId === anchorPendingFileJobId
@@ -5705,7 +5794,7 @@ export const ChatPillWindow: React.FC = () => {
                   ? data.connector
                   : kind === "file_agent_done"
                   ? "file_system"
-                  : null;
+                  : "antigravity_work";
               setProactiveTurnKind(kind);
               setActiveUiTag(tag);
               setActiveConnector(conn);
@@ -5755,6 +5844,76 @@ export const ChatPillWindow: React.FC = () => {
                       : null,
                 }));
               }
+            } else if (msgType === "agy_work_start") {
+              const jid = String(data.job_id || "");
+              if (jid) {
+                pendingAgyAnchorJobIdRef.current = jid;
+                const rawSteps = Array.isArray(data.steps) ? data.steps : [];
+                setAgyWorkJob({
+                  jobId: jid,
+                  task: String(data.task || ""),
+                  workingDir: typeof data.working_dir === "string" ? data.working_dir : undefined,
+                  status: "running",
+                  steps: rawSteps.map((s: { text?: string; status?: string }) => ({
+                    text: String(s?.text || ""),
+                    status: s?.status === "done" ? "done" : "active",
+                  })),
+                  elapsedSec: Number(data.elapsed_sec || 0),
+                  cardDismissed: Boolean(data.card_dismissed),
+                  anchorTurnId: null,
+                });
+              }
+            } else if (msgType === "agy_work_step") {
+              const jid = String(data.job_id || "");
+              const rawSteps = Array.isArray(data.steps) ? data.steps : [];
+              setAgyWorkJob((prev) => {
+                if (!prev || (jid && prev.jobId !== jid)) return prev;
+                return {
+                  ...prev,
+                  steps: rawSteps.map((s: { text?: string; status?: string }) => ({
+                    text: String(s?.text || ""),
+                    status: s?.status === "done" ? "done" : "active",
+                  })),
+                  elapsedSec: Number(data.elapsed_sec ?? prev.elapsedSec),
+                };
+              });
+            } else if (msgType === "agy_work_done") {
+              const jid = String(data.job_id || "");
+              const nextStatus: "completed" | "failed" =
+                data.status === "failed" ? "failed" : "completed";
+              const rawSteps = Array.isArray(data.steps) ? data.steps : [];
+              setAgyWorkJob((prev) => {
+                if (!prev && !jid) return null;
+                return {
+                  jobId: jid || prev?.jobId || "",
+                  task: prev?.task || "",
+                  workingDir: prev?.workingDir,
+                  status: nextStatus,
+                  steps:
+                    rawSteps.length > 0
+                      ? rawSteps.map((s: { text?: string; status?: string }) => ({
+                          text: String(s?.text || ""),
+                          status: "done" as const,
+                        }))
+                      : (prev?.steps || []).map((s) => ({ ...s, status: "done" as const })),
+                  elapsedSec: Number(data.elapsed_sec ?? prev?.elapsedSec ?? 0),
+                  summary: typeof data.summary === "string" ? data.summary : prev?.summary,
+                  cardDismissed:
+                    typeof data.card_dismissed === "boolean"
+                      ? data.card_dismissed
+                      : Boolean(prev?.cardDismissed),
+                  anchorTurnId: prev?.anchorTurnId ?? null,
+                };
+              });
+              if (nextStatus === "completed") {
+                setAgyDoneSeq((seq) => seq + 1);
+              } else {
+                setAgyFailedSeq((seq) => seq + 1);
+              }
+            } else if (msgType === "agy_work_hide") {
+              const jid = String(data.job_id || "");
+              pendingAgyAnchorJobIdRef.current = null;
+              setAgyWorkJob((prev) => (!jid || !prev || prev.jobId === jid ? null : prev));
             } else if (msgType === "browser_open") {
               const targetUrl = String(data.url || "").trim();
               if (targetUrl) {
@@ -5935,6 +6094,31 @@ export const ChatPillWindow: React.FC = () => {
     }
   }, []);
 
+  const handleDismissAgyCard = useCallback((jobId: string) => {
+    setAgyWorkJob((prev) =>
+      prev && prev.jobId === jobId ? { ...prev, cardDismissed: true } : prev
+    );
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: "agy_card_dismissed",
+          job_id: jobId,
+        })
+      );
+    }
+  }, []);
+
+  const handleStopAgyTask = useCallback((jobId: string) => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: "agy_stop_task",
+          job_id: jobId,
+        })
+      );
+    }
+  }, []);
+
   const handleStopFileAgent = useCallback((jobId: string) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(
@@ -6020,7 +6204,12 @@ export const ChatPillWindow: React.FC = () => {
         onMinimizeToPip={handleMinimizeToPip}
         onMaximizeFromPip={handleSquareActivate}
         winMinimizeRef={winMinimizeActionRef}
+        agyWorkJob={agyWorkJob}
+        agyDoneSeq={agyDoneSeq}
+        agyFailedSeq={agyFailedSeq}
         proactiveTurnKind={proactiveTurnKind}
+        onDismissAgyCard={handleDismissAgyCard}
+        onStopAgyTask={handleStopAgyTask}
         fileAgentJob={fileAgentJob}
         onStopFileAgent={handleStopFileAgent}
         onOpenFilePath={handleOpenFilePath}
