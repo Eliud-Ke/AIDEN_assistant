@@ -6,7 +6,7 @@ Async Recursive Fork-Join directory explorer with 2-layer memory:
     dead-ends), Wave-2 standby backtracking (0 extra LLM calls), instant found_event kill-switch,
     and a shared near_misses basket.
   - Long-term Spatial Memory: Lightweight folder-role landmarks persisted in
-    %LOCALAPPDATA%\AidenAssistant\file_landmarks.json (folder categories ONLY — never
+    %LOCALAPPDATA%\AIDEN\data\file_landmarks.json (folder categories ONLY — never
     filenames, never file contents, never secrets).
   - STRICT ZERO-READ PRIVACY: Only reads os.scandir metadata (name, is_dir, mtime).
     Never opens or reads any file contents.

@@ -1,6 +1,7 @@
 {
   "productName": "AIDEN Assistant",
-  "version": "3.0.4",
+  "mainBinaryName": "AIDEN Assistant",
+  "version": "3.0.5",
   "identifier": "com.aiden.assistant",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -9,6 +10,13 @@
     "frontendDist": "../dist"
   },
   "app": {
+    "appDirectoriesOverride": {
+      "config": "$LOCALDATA/AIDEN/data",
+      "data": "$LOCALDATA/AIDEN/data",
+      "localData": "$LOCALDATA/AIDEN/webview",
+      "cache": "$LOCALDATA/AIDEN/cache",
+      "log": "$LOCALDATA/AIDEN/logs"
+    },
     "windows": [
       {
         "title": "AIDEN",
@@ -78,7 +86,10 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
+    "publisher": "AIDEN",
+    "homepage": "https://github.com/Eliud-Ke/AIDEN_assistant",
+    "copyright": "AIDEN Assistant",
     "resources": {
       "../../backend/dist/aiden-engine": "aiden-engine"
     },
@@ -88,6 +99,21 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "template": "nsis/installer.nsi",
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "sidebarImage": "nsis/sidebar.bmp",
+        "headerImage": "nsis/header.bmp",
+        "uninstallerHeaderImage": "nsis/header.bmp",
+        "languages": ["English"],
+        "customLanguageFiles": {
+          "English": "nsis/English.nsh"
+        }
+      }
+    }
   }
 }

@@ -5,7 +5,7 @@
 //!   with automatic noise filtering and graceful fallback when Everything IPC is offline.
 //! - Extracts crisp native 48x48 Windows 11 icons via Win32 Shell (`IShellItemImageFactory` +
 //!   `SHGetFileInfoW`) with an in-memory + on-disk PNG cache.
-//! - Tracks frecency & recent launches in `%LOCALAPPDATA%\AidenAssistant\recent_searches.json`.
+//! - Tracks frecency & recent launches in `%LOCALAPPDATA%\AIDEN\data\recent_searches.json`.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -72,8 +72,9 @@ pub struct SearchIndexManager {
 }
 
 impl SearchIndexManager {
-    pub fn new(data_dir: PathBuf) -> Arc<Self> {
-        let icon_cache_dir = data_dir.join("icon_cache");
+    pub fn new(data_dir: PathBuf, cache_dir: PathBuf) -> Arc<Self> {
+        let icon_cache_dir = cache_dir.join("icon_cache");
+        let _ = std::fs::create_dir_all(&data_dir);
         let _ = std::fs::create_dir_all(&icon_cache_dir);
         let persisted = load_recents(&data_dir);
 

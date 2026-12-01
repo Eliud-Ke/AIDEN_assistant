@@ -1,4 +1,5 @@
 import json
+import shutil
 import sys
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -7,13 +8,71 @@ from platformdirs import PlatformDirs
 # ---------------------------------------------------------
 # 1. PATH RESOLUTION (Cross-Platform / PyInstaller Safe)
 # ---------------------------------------------------------
-# PlatformDirs ensures this goes to %APPDATA%\Local\AidenAssistant on Windows,
-# isolating your app data entirely from PyInstaller's temporary _MEIPASS folders.
-dirs = PlatformDirs("AidenAssistant", appauthor=False)
-USER_DATA_DIR = dirs.user_data_path
+# Consolidated single user-data root: %LOCALAPPDATA%\AIDEN on Windows,
+# isolating all AIDEN data, caches, and WebView profiles from PyInstaller's
+# temporary _MEIPASS folders and keeping %LOCALAPPDATA% tidy.
+_app_dirs = PlatformDirs("AIDEN", appauthor=False)
+APP_ROOT_DIR = _app_dirs.user_data_path
+USER_DATA_DIR = APP_ROOT_DIR / "data"
+USER_CACHE_DIR = APP_ROOT_DIR / "cache"
+USER_WEBVIEW_DIR = APP_ROOT_DIR / "webview"
+LEGACY_USER_DATA_DIR = PlatformDirs("AidenAssistant", appauthor=False).user_data_path
 
-# Create the directory immediately if it doesn't exist on the user's machine
-USER_DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+def migrate_legacy_user_data(
+    legacy_dir: Path = LEGACY_USER_DATA_DIR,
+    app_root: Path = APP_ROOT_DIR,
+) -> bool:
+    """Safely migrates files from legacy %LOCALAPPDATA%\\AidenAssistant into %LOCALAPPDATA%\\AIDEN."""
+    data_dir = app_root / "data"
+    cache_dir = app_root / "cache"
+    webview_dir = app_root / "webview"
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    webview_dir.mkdir(parents=True, exist_ok=True)
+
+    if not legacy_dir.exists() or not legacy_dir.is_dir():
+        return False
+
+    migrated_any = False
+    try:
+        entries = list(legacy_dir.iterdir())
+    except OSError as e:
+        print(f"[CONFIG] Could not list legacy data directory {legacy_dir}: {e}")
+        return False
+
+    for entry in entries:
+        name = entry.name
+        if name == "browser_profile":
+            target = webview_dir / name
+        elif name == "icon_cache":
+            target = cache_dir / name
+        else:
+            target = data_dir / name
+
+        if target.exists():
+            continue
+
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(entry), str(target))
+            migrated_any = True
+        except OSError as e:
+            print(f"[CONFIG] Skipped migrating {entry} -> {target}: {e}")
+
+    # Remove the legacy folder only if it is now completely empty
+    try:
+        if not any(legacy_dir.iterdir()):
+            legacy_dir.rmdir()
+    except OSError:
+        pass
+
+    return migrated_any
+
+
+# Run one-time migration before reading or creating any default files
+migrate_legacy_user_data()
 USER_PREFS_FILE = USER_DATA_DIR / "user_preferences.json"
 
 # ---------------------------------------------------------

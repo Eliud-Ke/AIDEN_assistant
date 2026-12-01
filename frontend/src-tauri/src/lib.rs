@@ -1,6 +1,6 @@
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
@@ -921,17 +921,135 @@ async fn delete_spotify_client_credentials() -> Result<String, String> {
     .map_err(|e| format!("Delete Spotify credentials background task error: {}", e))?
 }
 
-fn get_user_data_dir() -> PathBuf {
+fn get_local_app_data_base() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-            return PathBuf::from(local_app_data).join("AidenAssistant");
+            return PathBuf::from(local_app_data);
         }
     }
     if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
-        return PathBuf::from(home).join("AppData").join("Local").join("AidenAssistant");
+        return PathBuf::from(home).join("AppData").join("Local");
     }
     PathBuf::from(".")
+}
+
+fn get_app_root_dir() -> PathBuf {
+    get_local_app_data_base().join("AIDEN")
+}
+
+fn get_user_data_dir() -> PathBuf {
+    get_app_root_dir().join("data")
+}
+
+fn get_user_cache_dir() -> PathBuf {
+    get_app_root_dir().join("cache")
+}
+
+fn get_user_webview_dir() -> PathBuf {
+    get_app_root_dir().join("webview")
+}
+
+fn get_legacy_user_data_dir() -> PathBuf {
+    get_local_app_data_base().join("AidenAssistant")
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if src_path.is_dir() {
+            copy_dir_recursive(&src_path, &dst_path)?;
+        } else {
+            std::fs::copy(&src_path, &dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn move_entry_safely(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            if src.is_dir() {
+                copy_dir_recursive(src, dst)?;
+                std::fs::remove_dir_all(src)
+            } else {
+                std::fs::copy(src, dst)?;
+                std::fs::remove_file(src)
+            }
+        }
+    }
+}
+
+fn migrate_legacy_data_between(legacy_dir: &Path, app_root: &Path) -> bool {
+    let data_dir = app_root.join("data");
+    let cache_dir = app_root.join("cache");
+    let webview_dir = app_root.join("webview");
+
+    let _ = std::fs::create_dir_all(&data_dir);
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let _ = std::fs::create_dir_all(&webview_dir);
+
+    if !legacy_dir.is_dir() {
+        return false;
+    }
+
+    let Ok(entries) = std::fs::read_dir(legacy_dir) else {
+        return false;
+    };
+
+    let mut migrated_any = false;
+    for entry in entries.flatten() {
+        let src = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+
+        let target = if name_str.eq_ignore_ascii_case("browser_profile") {
+            webview_dir.join(&name)
+        } else if name_str.eq_ignore_ascii_case("icon_cache") {
+            cache_dir.join(&name)
+        } else {
+            data_dir.join(&name)
+        };
+
+        if target.exists() {
+            continue;
+        }
+
+        match move_entry_safely(&src, &target) {
+            Ok(()) => migrated_any = true,
+            Err(e) => eprintln!(
+                "[MIGRATION] Skipped moving {:?} -> {:?}: {}",
+                src, target, e
+            ),
+        }
+    }
+
+    // Remove legacy folder only if it is now completely empty
+    if let Ok(mut remaining) = std::fs::read_dir(legacy_dir) {
+        if remaining.next().is_none() {
+            let _ = std::fs::remove_dir(legacy_dir);
+        }
+    }
+
+    migrated_any
+}
+
+fn migrate_legacy_data_if_needed() {
+    let legacy = get_legacy_user_data_dir();
+    let app_root = get_app_root_dir();
+    if migrate_legacy_data_between(&legacy, &app_root) {
+        println!(
+            "[MIGRATION] Migrated legacy AIDEN user data from {:?} to {:?}",
+            legacy, app_root
+        );
+    }
 }
 
 #[tauri::command]
@@ -1320,7 +1438,7 @@ fn open_inbuilt_browser(
             return;
         }
 
-        let profile_dir = get_user_data_dir().join("browser_profile");
+        let profile_dir = get_user_webview_dir().join("browser_profile");
         let _ = std::fs::create_dir_all(&profile_dir);
 
         let initial_dark = state.is_dark_mode.load(Ordering::SeqCst);
@@ -3426,10 +3544,61 @@ mod dropped_image_tests {
         assert_eq!(res[0].name, "sample.png");
         assert!(res[0].data_url.starts_with("data:image/png;base64,"));
     }
+
+    #[test]
+    fn migrate_legacy_data_moves_files_preserves_existing_and_cleans_empty_dir() {
+        let base = std::env::temp_dir().join(format!(
+            "aiden_migrate_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let legacy = base.join("AidenAssistant");
+        let app_root = base.join("AIDEN");
+
+        std::fs::create_dir_all(legacy.join("browser_profile")).unwrap();
+        std::fs::create_dir_all(legacy.join("icon_cache")).unwrap();
+        std::fs::write(legacy.join("memory.json"), r#"{"general":["hi"]}"#).unwrap();
+        std::fs::write(legacy.join("user_preferences.json"), r#"{"wake_shortcut":"ctrl+shift+space"}"#).unwrap();
+        std::fs::write(legacy.join("browser_profile").join("cookies.dat"), b"cookie").unwrap();
+        std::fs::write(legacy.join("icon_cache").join("abc.png"), b"png").unwrap();
+
+        // Pre-populate one file in destination to verify we never overwrite existing data
+        std::fs::create_dir_all(app_root.join("data")).unwrap();
+        std::fs::write(app_root.join("data").join("recent_searches.json"), r#"{"keep":true}"#).unwrap();
+        std::fs::write(legacy.join("recent_searches.json"), r#"{"old":true}"#).unwrap();
+
+        let moved = migrate_legacy_data_between(&legacy, &app_root);
+        assert!(moved);
+        assert_eq!(
+            std::fs::read_to_string(app_root.join("data").join("memory.json")).unwrap(),
+            r#"{"general":["hi"]}"#
+        );
+        assert!(app_root.join("data").join("user_preferences.json").is_file());
+        assert!(app_root.join("webview").join("browser_profile").join("cookies.dat").is_file());
+        assert!(app_root.join("cache").join("icon_cache").join("abc.png").is_file());
+        // Existing file must stay untouched
+        assert_eq!(
+            std::fs::read_to_string(app_root.join("data").join("recent_searches.json")).unwrap(),
+            r#"{"keep":true}"#
+        );
+        // Legacy dir still has the skipped duplicate recent_searches.json, so it wasn't forcefully deleted
+        assert!(legacy.exists());
+
+        // Now remove the skipped file and re-run migration -> empty legacy dir gets cleaned up
+        std::fs::remove_file(legacy.join("recent_searches.json")).unwrap();
+        let moved_again = migrate_legacy_data_between(&legacy, &app_root);
+        assert!(!moved_again);
+        assert!(!legacy.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Migrate legacy %LOCALAPPDATA%\AidenAssistant files into %LOCALAPPDATA%\AIDEN before booting anything
+    migrate_legacy_data_if_needed();
+
     tauri::Builder::default()
         .manage(BackendState(Mutex::new(None)))
         .manage(MorpherState(std::sync::Mutex::new(None)))
@@ -3456,6 +3625,7 @@ pub fn run() {
         .manage(PrevForegroundState(Mutex::new(None)))
         .manage(SearchIndexState(search_index::SearchIndexManager::new(
             get_user_data_dir(),
+            get_user_cache_dir(),
         )))
         .manage(SearchDrawerState {
             visible: Arc::new(AtomicBool::new(false)),
