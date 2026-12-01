@@ -391,6 +391,9 @@ async def handle_connection(websocket: Any):
                 import tools_antigravity
             except ImportError:
                 from backend import tools_antigravity  # type: ignore
+            plan_snap = tools_antigravity.get_active_plan_ui_snapshot()
+            if plan_snap:
+                await websocket.send(json.dumps(plan_snap))
             work_snap = tools_antigravity.get_active_work_ui_snapshot()
             if work_snap:
                 await websocket.send(json.dumps(work_snap))
@@ -532,6 +535,24 @@ async def handle_connection(websocket: Any):
                         ui_tag="Continuing in background",
                     )
 
+            elif msg_type == "agy_stop_plan":
+                plan_id = str(data.get("plan_id", "")).strip()
+                def _run_agy_plan_stop(pid: str):
+                    try:
+                        try:
+                            import tools_antigravity
+                        except ImportError:
+                            from backend import tools_antigravity  # type: ignore
+                        res_msg = tools_antigravity.agy_cancel_plan_run(pid)
+                        print(f"🛑 [WS BRIDGE] Direct inline plan stop for {pid or 'active'}: {res_msg}")
+                    except Exception as stop_err:
+                        print(f"⚠️ [WS BRIDGE] Direct inline plan stop error: {stop_err}")
+                threading.Thread(
+                    target=_run_agy_plan_stop,
+                    args=(plan_id,),
+                    daemon=True,
+                ).start()
+
             elif msg_type == "agy_stop_task":
                 job_id = str(data.get("job_id", "")).strip()
                 def _run_agy_stop(jid: str):
@@ -598,11 +619,20 @@ async def handle_connection(websocket: Any):
 
                 if action_id == "agy_approve_plan":
                     jid = str(ctx.get("job_id") or "").strip()
-                    cmd_text = (
-                        f"[A2UI USER ACTION: agy_approve_plan] The user clicked 'Approve & Run' on the "
-                        f"Antigravity Plan Gate card{f' for job {jid}' if jid else ''}. "
-                        f"Call `agy_execute_task({json.dumps(jid) if jid else ''})` right now."
-                    )
+                    instructions = str(ctx.get("instructions") or "").strip()[:600]
+                    if instructions:
+                        cmd_text = (
+                            f"[A2UI USER ACTION: agy_approve_plan] The user clicked 'Approve & Run' on the "
+                            f"Antigravity Plan Gate card{f' for job {jid}' if jid else ''} WITH inline adjustments: "
+                            f"{json.dumps(instructions)}. "
+                            f"Call `agy_execute_task(job_id={json.dumps(jid)}, instructions={json.dumps(instructions)})` right now."
+                        )
+                    else:
+                        cmd_text = (
+                            f"[A2UI USER ACTION: agy_approve_plan] The user clicked 'Approve & Run' on the "
+                            f"Antigravity Plan Gate card{f' for job {jid}' if jid else ''}. "
+                            f"Call `agy_execute_task(job_id={json.dumps(jid)})` right now."
+                        )
                 elif action_id == "agy_cancel_plan":
                     jid = str(ctx.get("job_id") or "").strip()
                     cmd_text = (

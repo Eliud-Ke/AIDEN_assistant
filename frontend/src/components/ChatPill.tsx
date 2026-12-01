@@ -16,6 +16,7 @@ import { MarkdownContent } from "./MarkdownContent";
 import { PipSquareEyes } from "./PipSquareEyes";
 import { ConjoinedSearchTray, SearchItem } from "./SearchDrawer";
 import { AntigravityWorkCard, AgyWorkJobState } from "./AntigravityWorkCard";
+import { AntigravityPlanCard, AgyPlanJobState } from "./AntigravityPlanCard";
 import { FileAgentCard, FileAgentJobState, FileAgentTreeEdge, FileAgentTreeNode } from "./FileAgentCard";
 import { A2UISurface, A2UISurfacePayload, A2UIActionEvent } from "./A2UISurface";
 import { YouTubeCard, YouTubeCardData, YouTubeVideoItem, YouTubeLoadingSkeleton } from "./YouTubeCard";
@@ -249,6 +250,8 @@ interface ChatPillProps {
   onMinimizeToPip?: (restoreH: number) => void;
   onMaximizeFromPip?: () => void;
   winMinimizeRef?: React.MutableRefObject<(() => void) | null>;
+  agyPlanJob?: AgyPlanJobState | null;
+  onStopAgyPlan?: (planId: string) => void;
   agyWorkJob?: AgyWorkJobState | null;
   agyDoneSeq?: number;
   agyFailedSeq?: number;
@@ -1258,6 +1261,8 @@ export const ChatPill: React.FC<ChatPillProps> = ({
   onMinimizeToPip,
   onMaximizeFromPip,
   winMinimizeRef,
+  agyPlanJob = null,
+  onStopAgyPlan,
   agyWorkJob = null,
   agyDoneSeq = 0,
   agyFailedSeq = 0,
@@ -1647,6 +1652,7 @@ export const ChatPill: React.FC<ChatPillProps> = ({
   const hasReplyText =
     hasTurns ||
     Boolean((responseMessage && responseMessage.length > 0) || hasFollowupPending) ||
+    Boolean(agyPlanJob) ||
     Boolean(showInlineAgyCard && isAgyRunning) ||
     Boolean(fileAgentJob && fileAgentJob.status === "scan");
   const isThinking = Boolean(!hasReplyText && (activeUiTag || isSubmitting));
@@ -1970,7 +1976,7 @@ export const ChatPill: React.FC<ChatPillProps> = ({
         observer.disconnect();
       }
     };
-  }, [browserSession, pillMode, pipPhase, isMultiTurnMode, isControlsVisible, hasActiveImages, activeUiTag, followupThinkingPrompt, followupThinkingImages, activeTurns, isStreaming, agyWorkJob, proactiveTurnKind, onHeightChange, updateScrollMask]);
+  }, [browserSession, pillMode, pipPhase, isMultiTurnMode, isControlsVisible, hasActiveImages, activeUiTag, followupThinkingPrompt, followupThinkingImages, activeTurns, isStreaming, agyPlanJob, agyWorkJob, proactiveTurnKind, onHeightChange, updateScrollMask]);
 
   const clampedSelectionIndex = Math.max(0, Math.min(selectionIndex, inputText.length));
   const cursorPrefix = inputText.slice(0, clampedSelectionIndex);
@@ -4211,6 +4217,17 @@ export const ChatPill: React.FC<ChatPillProps> = ({
                   )}
 
                 {!hasFollowupPending &&
+                  agyPlanJob &&
+                  onStopAgyPlan && (
+                    <div className="siri-turn-item agy-inline-orphan-turn">
+                      <AntigravityPlanCard
+                        job={agyPlanJob}
+                        onStop={onStopAgyPlan}
+                      />
+                    </div>
+                  )}
+
+                {!hasFollowupPending &&
                   showInlineAgyCard &&
                   agyWorkJob &&
                   (!agyWorkJob.anchorTurnId || !activeTurns.some((t) => t.id === agyWorkJob.anchorTurnId)) &&
@@ -4317,7 +4334,14 @@ export const ChatPill: React.FC<ChatPillProps> = ({
                       />
                     </div>
 
-                    {/* Mid-launch Agy / File Agent panels live inside the active pending turn right below the tool status */}
+                    {/* Mid-launch Agy Plan / Work / File Agent panels live inside the active pending turn right below the tool status */}
+                    {agyPlanJob && onStopAgyPlan && (
+                      <AntigravityPlanCard
+                        job={agyPlanJob}
+                        onStop={onStopAgyPlan}
+                      />
+                    )}
+
                     {showInlineAgyCard &&
                       agyWorkJob &&
                       (!agyWorkJob.anchorTurnId || !activeTurns.some((t) => t.id === agyWorkJob.anchorTurnId)) &&
@@ -4913,6 +4937,7 @@ export const ChatPillWindow: React.FC = () => {
 
   const contentRef = useRef<HTMLDivElement>(null);
   const hideTimerRef = useRef<number | null>(null);
+  const [agyPlanJob, setAgyPlanJob] = useState<AgyPlanJobState | null>(null);
   const [agyWorkJob, setAgyWorkJob] = useState<AgyWorkJobState | null>(null);
   const [agyDoneSeq, setAgyDoneSeq] = useState(0);
   const [agyFailedSeq, setAgyFailedSeq] = useState(0);
@@ -4968,6 +4993,7 @@ export const ChatPillWindow: React.FC = () => {
     setProactiveTurnKind(null);
     setIsStreaming(false);
     setIsMaxHeight(false);
+    setAgyPlanJob(null);
     setAgyWorkJob((prev) => {
       if (!prev) return null;
       if (prev.status === "running") {
@@ -5067,6 +5093,7 @@ export const ChatPillWindow: React.FC = () => {
     ) ||
     Boolean(followupThinkingPrompt) ||
     Boolean(followupThinkingImages && followupThinkingImages.length > 0) ||
+    Boolean(agyPlanJob) ||
     Boolean(agyWorkJob && !agyWorkJob.cardDismissed && agyWorkJob.status === "running") ||
     Boolean(fileAgentJob && fileAgentJob.status === "scan");
   const isThinking = Boolean(!hasReplyText && activeUiTag);
@@ -5647,6 +5674,7 @@ export const ChatPillWindow: React.FC = () => {
               const tag = String(data.tag || "").trim();
               const connector = typeof data.connector === "string" ? data.connector : null;
               if (tag) {
+                stopPolishShuffle();
                 setActiveUiTag(tag);
                 if (connector) {
                   setActiveConnector(connector);
@@ -5844,6 +5872,46 @@ export const ChatPillWindow: React.FC = () => {
                       : null,
                 }));
               }
+            } else if (msgType === "agy_plan_start") {
+              const pid = String(data.plan_id || "");
+              if (pid) {
+                stopPolishShuffle();
+                const planMode: "plan" | "revise" = data.mode === "revise" ? "revise" : "plan";
+                setActiveUiTag(
+                  planMode === "revise"
+                    ? "Revising Antigravity plan"
+                    : "Planning your task with Antigravity"
+                );
+                const rawSteps = Array.isArray(data.steps) ? data.steps : [];
+                setAgyPlanJob({
+                  planId: pid,
+                  task: String(data.task || ""),
+                  workingDir: typeof data.working_dir === "string" ? data.working_dir : undefined,
+                  mode: planMode,
+                  steps: rawSteps.map((s: { text?: string; status?: string }) => ({
+                    text: String(s?.text || ""),
+                    status: s?.status === "done" ? "done" : "active",
+                  })),
+                  elapsedSec: Number(data.elapsed_sec || 0),
+                });
+              }
+            } else if (msgType === "agy_plan_step") {
+              const pid = String(data.plan_id || "");
+              const rawSteps = Array.isArray(data.steps) ? data.steps : [];
+              setAgyPlanJob((prev) => {
+                if (!prev || (pid && prev.planId !== pid)) return prev;
+                return {
+                  ...prev,
+                  steps: rawSteps.map((s: { text?: string; status?: string }) => ({
+                    text: String(s?.text || ""),
+                    status: s?.status === "done" ? "done" : "active",
+                  })),
+                  elapsedSec: Number(data.elapsed_sec ?? prev.elapsedSec),
+                };
+              });
+            } else if (msgType === "agy_plan_hide") {
+              const pid = String(data.plan_id || "");
+              setAgyPlanJob((prev) => (!pid || !prev || prev.planId === pid ? null : prev));
             } else if (msgType === "agy_work_start") {
               const jid = String(data.job_id || "");
               if (jid) {
@@ -6108,6 +6176,17 @@ export const ChatPillWindow: React.FC = () => {
     }
   }, []);
 
+  const handleStopAgyPlan = useCallback((planId: string) => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: "agy_stop_plan",
+          plan_id: planId,
+        })
+      );
+    }
+  }, []);
+
   const handleStopAgyTask = useCallback((jobId: string) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(
@@ -6204,6 +6283,8 @@ export const ChatPillWindow: React.FC = () => {
         onMinimizeToPip={handleMinimizeToPip}
         onMaximizeFromPip={handleSquareActivate}
         winMinimizeRef={winMinimizeActionRef}
+        agyPlanJob={agyPlanJob}
+        onStopAgyPlan={handleStopAgyPlan}
         agyWorkJob={agyWorkJob}
         agyDoneSeq={agyDoneSeq}
         agyFailedSeq={agyFailedSeq}

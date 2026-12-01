@@ -283,13 +283,14 @@ def render_a2ui_surface(
 
 def build_antigravity_plan_a2ui_tag(job: Dict[str, Any]) -> str:
     """
-    Deterministic Python builder for the Antigravity Work Plan Gate A2UI card.
-    Keeps `AntigravityWorkCard.tsx` untouched for execution while giving the user
-    one-click Approve & Run / Revise / Cancel buttons before Turbo execution starts.
+    Deterministic Python builder for the Antigravity 2-Stage Plan Gate A2UI card.
+    Displays Stage 1 read-only discovery findings + Stage 2 action plan, an inline
+    optional adjustments field (Adjust & Run in one shot), and Approve & Run / Cancel.
     """
     job_id = str(job.get("job_id") or "agy-1")
     plan = job.get("plan") or {}
     summary = str(plan.get("summary") or "Execution plan prepared.").strip()
+    findings = [str(f).strip() for f in (plan.get("findings") or []) if str(f).strip()][:4]
     steps = [str(s).strip() for s in (plan.get("steps") or []) if str(s).strip()][:5]
     paths = [str(p).strip() for p in (plan.get("paths_affected") or []) if str(p).strip()][:4]
     risks = str(plan.get("serious_harm_or_risks") or "").strip()
@@ -317,6 +318,30 @@ def build_antigravity_plan_a2ui_tag(job: Dict[str, Any]) -> str:
         },
         {"id": "summary", "component": "Text", "props": {"text": summary[:320], "variant": "subtitle"}},
     ]
+
+    if findings:
+        root_children.append("div_findings")
+        components.append({"id": "div_findings", "component": "Divider"})
+        finding_ids: List[str] = ["findings_hdr"]
+        components.append(
+            {
+                "id": "findings_hdr",
+                "component": "Text",
+                "props": {"text": "Key Findings", "variant": "caption"},
+            }
+        )
+        for idx, finding in enumerate(findings):
+            fid = f"finding_{idx}"
+            finding_ids.append(fid)
+            components.append(
+                {
+                    "id": fid,
+                    "component": "Text",
+                    "props": {"text": f"• {finding[:200]}", "variant": "body"},
+                }
+            )
+        root_children.append("findings_col")
+        components.append({"id": "findings_col", "component": "Column", "props": {"gap": 4}, "children": finding_ids})
 
     if steps:
         root_children.append("div_steps")
@@ -368,15 +393,24 @@ def build_antigravity_plan_a2ui_tag(job: Dict[str, Any]) -> str:
         components.append({"id": "risk_chip", "component": "Badge", "props": {"text": risk_badge, "tone": risk_tone}})
         components.append({"id": "risk_note", "component": "Text", "props": {"text": risks[:200], "variant": "caption"}})
 
-    root_children.extend(["div_actions", "actions"])
+    root_children.extend(["div_actions", "steer_input", "actions"])
     components.extend(
         [
             {"id": "div_actions", "component": "Divider"},
             {
+                "id": "steer_input",
+                "component": "TextField",
+                "props": {
+                    "bind": "/instructions",
+                    "placeholder": "Optional adjustments before running (revises & runs in 1 step)...",
+                    "disableWhen": "/locked",
+                },
+            },
+            {
                 "id": "actions",
                 "component": "Row",
                 "props": {"gap": 8, "stretch": True},
-                "children": ["btn_approve", "btn_revise", "btn_cancel"],
+                "children": ["btn_approve", "btn_cancel"],
             },
             {
                 "id": "btn_approve",
@@ -389,17 +423,6 @@ def build_antigravity_plan_a2ui_tag(job: Dict[str, Any]) -> str:
                     "lockOnClick": True,
                     "resolvedLabel": "✓ Approved · Launching",
                     "resolvedTone": "emerald",
-                },
-            },
-            {
-                "id": "btn_revise",
-                "component": "Button",
-                "props": {
-                    "label": "Revise",
-                    "variant": "ghost",
-                    "actionId": "agy_revise_plan",
-                    "disableWhen": "/locked",
-                    "clientPrefill": "Revise the Antigravity plan: ",
                 },
             },
             {
@@ -423,6 +446,7 @@ def build_antigravity_plan_a2ui_tag(job: Dict[str, Any]) -> str:
         data_model={
             "job_id": job_id,
             "task": str(job.get("task") or "")[:200],
+            "instructions": "",
             "statusLabel": "Awaiting Approval",
             "statusTone": risk_tone if risk_level == "high" else "amber",
             "locked": False,

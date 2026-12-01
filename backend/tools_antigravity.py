@@ -29,17 +29,22 @@ COMPACT_PLAN_SCHEMA = json.dumps({
     "properties": {
         "summary": {
             "type": "string",
-            "description": "1-2 sentence plain-English summary of how you will accomplish the task.",
+            "description": "1-2 sentence plain-English summary of what you discovered and what Stage 2 will execute if approved.",
+        },
+        "findings": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Up to 5 concise, concrete findings, bugs, answers, or observations discovered during read-only inspection (empty array if purely a new creation task with nothing to report).",
         },
         "steps": {
             "type": "array",
             "items": {"type": "string"},
-            "description": "3 to 5 short, concrete execution steps.",
+            "description": "3 to 5 short, concrete Stage 2 execution steps (edits, fixes, commands, verification).",
         },
         "paths_affected": {
             "type": "array",
             "items": {"type": "string"},
-            "description": "Key files, folders, or commands that will be created, modified, or executed.",
+            "description": "Key files, folders, or commands that will be created, modified, or executed in Stage 2.",
         },
         "serious_harm_or_risks": {
             "type": "string",
@@ -52,6 +57,7 @@ COMPACT_PLAN_SCHEMA = json.dumps({
     },
     "required": [
         "summary",
+        "findings",
         "steps",
         "paths_affected",
         "serious_harm_or_risks",
@@ -64,7 +70,56 @@ _PROCESSES: Dict[str, subprocess.Popen] = {}
 _JOBS_LOCK = threading.Lock()
 _JOB_COUNTER = 0
 
+_PLAN_JOBS: Dict[str, Dict[str, Any]] = {}
+_PLAN_PROCESSES: Dict[str, subprocess.Popen] = {}
+_PLAN_LOCK = threading.Lock()
+_PLAN_COUNTER = 0
+
 _ANSI_RE = re.compile(r"\x1B\[[0-?]*[ -/]*[@-~]")
+
+
+class _PlanCanceledError(RuntimeError):
+    """Raised when the user stops an active Phase 1 Antigravity planning run."""
+
+
+def _build_hidden_popen_kwargs() -> Dict[str, Any]:
+    """Returns Popen/run kwargs that prevent Windows console window flashes."""
+    kwargs: Dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+    }
+    if os.name == "nt":
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+        kwargs["startupinfo"] = startupinfo
+        kwargs["creationflags"] = CREATE_NO_WINDOW
+    return kwargs
+
+
+def _kill_process_tree(proc: Optional[subprocess.Popen]) -> None:
+    """Forcefully terminates a subprocess and its children without flashing a console."""
+    if proc is None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=4,
+                **_build_hidden_popen_kwargs(),
+            )
+        except Exception:
+            pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+    for stream in (proc.stdout, proc.stderr):
+        if stream is not None:
+            try:
+                stream.close()
+            except Exception:
+                pass
 
 
 def _broadcast(payload: Dict[str, Any]) -> None:
@@ -96,8 +151,11 @@ def _enqueue_completion_report(
         report_prompt = (
             f"[ANTIGRAVITY TASK FINISHED - {job_id}]: "
             f"The background Antigravity task '{task}' just finished with status '{status}' "
-            f"in {elapsed_sec}s. Give the user a crisp, warm, natural update summarizing what "
-            f"was accomplished (or what went wrong if failed) based on this outcome: {summary}. "
+            f"in {elapsed_sec}s. Give the user a clear, warm, natural update summarizing what "
+            f"was actually accomplished, key files changed or findings produced (or what went wrong if failed) "
+            f"based directly on this outcome:\n{summary}\n\n"
+            f"IMPORTANT: The completed Antigravity card only shows the step list — it does NOT contain an attached report, "
+            f"so NEVER tell the user a report is attached in the card; share the key details directly in your reply. "
             f"Do NOT call any tools unless the user asks for follow-up action."
         )
         server.enqueue_system_turn(
@@ -302,11 +360,15 @@ def _translate_stream_event_to_step(evt: Dict[str, Any]) -> Optional[str]:
 
         if tool_name in ("write_to_file", "write_file", "create_file"):
             target = str(params.get("TargetFile") or params.get("Path") or params.get("file_path") or "")
+            if "implementation_plan.md" in target.lower():
+                return "Drafting execution plan"
             short = _shorten_path_display(target)
             return f"Write: {short}" if short else "Writing file"
 
         if tool_name in ("replace_file_content", "multi_replace_file_content", "edit_file", "sed_file"):
             target = str(params.get("TargetFile") or params.get("Path") or params.get("file_path") or "")
+            if "implementation_plan.md" in target.lower():
+                return "Drafting execution plan"
             short = _shorten_path_display(target)
             return f"Edit: {short}" if short else "Editing file"
 
@@ -355,14 +417,16 @@ def _append_job_step(job: Dict[str, Any], label: str, max_steps: int = 8) -> boo
 
 
 def _format_plan_brief(job: Dict[str, Any]) -> str:
-    """Formats a compact, low-token plan summary for AIDEN to present conversationally."""
+    """Formats Stage 1 discovery findings + compact plan summary for AIDEN to present conversationally."""
     plan = job.get("plan") or {}
     summary = str(plan.get("summary") or "Plan prepared.").strip()
+    findings = [str(f).strip() for f in (plan.get("findings") or []) if str(f).strip()][:5]
     steps = plan.get("steps") or []
     paths = plan.get("paths_affected") or []
     risks = str(plan.get("serious_harm_or_risks") or "None stated").strip()
     risk_level = str(plan.get("risk_level") or "low").strip().upper()
 
+    findings_text = "\n".join(f"- {f}" for f in findings) if findings else "None"
     steps_text = "\n".join(f"{idx + 1}. {s}" for idx, s in enumerate(steps[:6])) or "1. Execute requested task"
     paths_text = ", ".join(str(p) for p in paths[:6]) or job.get("working_dir", "")
 
@@ -377,25 +441,29 @@ def _format_plan_brief(job: Dict[str, Any]) -> str:
         print(f"⚠️ [AGY PLAN A2UI] Failed to build plan card tag: {exc}")
 
     card_directive = (
-        "\n[A2UI PLAN GATE CARD QUEUED AUTOMATICALLY]: The interactive Plan Gate glass card (with one-click "
-        "Approve & Run / Revise / Cancel buttons) will mount automatically below your reply.\n"
-        "[DIRECTIVE FOR AIDEN]: Summarize the plan and any serious risks in 1-2 crisp conversational sentences "
-        "in your natural voice and ask for approval. Do NOT write any JSON or `::a2ui-card` tags and do NOT "
-        "recite the full step list in prose (the card displays it). "
+        "\n[A2UI PLAN GATE CARD QUEUED AUTOMATICALLY]: The interactive Plan Gate glass card (showing findings, "
+        "steps, an optional inline adjustments field, and Approve & Run / Cancel buttons) will mount automatically below your reply.\n"
+        "[DIRECTIVE FOR AIDEN]: Present the key findings (if any) and summarize the Stage 2 plan & any serious risks "
+        "in 1-3 crisp conversational sentences in your natural voice, and let the user know they can click Approve & Run "
+        "(optionally typing tweaks right in the card to adjust and execute in one shot) or Cancel if they only needed the findings. "
+        "Do NOT write any JSON or `::a2ui-card` tags and do NOT recite the full step list in prose (the card displays it). "
         "Do NOT call `agy_execute_task` until the user explicitly approves (via button or text). "
-        "If they deny, call `agy_cancel_task`. If they request changes, call `agy_revise_plan`."
+        "If the user approves with adjustments (e.g. 'approve, but skip X and also do Y'), call "
+        "`agy_execute_task(job_id=..., instructions='...')` directly so Stage 2 adjusts and runs in one turn without an extra re-plan. "
+        "Only call `agy_revise_plan` if they explicitly ask to re-plan WITHOUT running yet. If they deny, call `agy_cancel_task`."
         if plan_card_tag
-        else "\n[DIRECTIVE FOR AIDEN]: Explain this plan, key affected locations, and any serious risks/harm "
-        "to the user in 2-4 concise conversational sentences and ask for their approval before executing. "
+        else "\n[DIRECTIVE FOR AIDEN]: Explain the key findings, proposed plan, affected locations, and any serious risks "
+        "in 2-4 concise conversational sentences and ask for approval before executing. "
         "Do NOT call `agy_execute_task` until the user explicitly approves. "
-        "If they deny, call `agy_cancel_task`. If they request modifications, call `agy_revise_plan`."
+        "If they approve with adjustments, pass those adjustments to `agy_execute_task(instructions=...)` directly."
     )
 
     return (
-        f"[ANTIGRAVITY PLAN READY - JOB {job['job_id']}]\n"
+        f"[ANTIGRAVITY STAGE 1 DISCOVERY & PLAN READY - JOB {job['job_id']}]\n"
         f"MODEL: {job['model']} | PROJECT: {job['project']} | CWD: {job['working_dir']}\n"
         f"RISK_LEVEL: {risk_level}\n"
         f"SUMMARY: {summary}\n"
+        f"FINDINGS:\n{findings_text}\n"
         f"STEPS:\n{steps_text}\n"
         f"PATHS_AFFECTED: {paths_text}\n"
         f"SERIOUS_HARM_OR_RISKS: {risks}\n"
@@ -403,13 +471,97 @@ def _format_plan_brief(job: Dict[str, Any]) -> str:
     )
 
 
+def _append_plan_step(plan_job: Dict[str, Any], label: str, max_steps: int = 8) -> bool:
+    """Appends a new active planning step if distinct from the tail step. Must hold _PLAN_LOCK."""
+    clean = " ".join((label or "").strip().split())[:72]
+    if not clean:
+        return False
+
+    steps: List[Dict[str, str]] = plan_job.setdefault("steps", [])
+    if steps and steps[-1].get("text") == clean and steps[-1].get("status") == "active":
+        return False
+
+    for item in steps:
+        item["status"] = "done"
+
+    steps.append({"text": clean, "status": "active"})
+    if len(steps) > max_steps:
+        del steps[:-max_steps]
+
+    plan_job["last_step_change_at"] = time.time()
+    return True
+
+
+def _find_active_plan_locked(plan_id: str = "") -> Optional[Dict[str, Any]]:
+    """Must be called with _PLAN_LOCK held."""
+    if plan_id and plan_id in _PLAN_JOBS:
+        pjob = _PLAN_JOBS[plan_id]
+        if pjob.get("status") == "running":
+            return pjob
+    for pid in reversed(list(_PLAN_JOBS.keys())):
+        pjob = _PLAN_JOBS[pid]
+        if pjob.get("status") == "running":
+            return pjob
+    return None
+
+
+def agy_cancel_plan_run(plan_id: str = "") -> str:
+    """Stops an active Phase 1 Antigravity planning subprocess and hides Card 1 cleanly."""
+    proc_to_kill: Optional[subprocess.Popen] = None
+    pid = ""
+    with _PLAN_LOCK:
+        pjob = _find_active_plan_locked(plan_id)
+        if not pjob:
+            _broadcast({"type": "agy_plan_hide", "plan_id": plan_id or "", "reason": "canceled"})
+            return "No active Antigravity planning run was in progress."
+        pid = pjob["plan_id"]
+        pjob["status"] = "canceled"
+        pjob["finished_at"] = time.time()
+        proc_to_kill = _PLAN_PROCESSES.pop(pid, None)
+
+    _kill_process_tree(proc_to_kill)
+    _broadcast({"type": "agy_plan_hide", "plan_id": pid, "reason": "canceled"})
+    return f"Stopped Antigravity planning run {pid}."
+
+
+def _snapshot_steps(steps: Optional[List[Dict[str, str]]]) -> List[Dict[str, str]]:
+    """Returns a thread-safe deep copy of step dicts before async WebSocket serialization."""
+    return [dict(item) for item in (steps or [])]
+
+
+def get_active_plan_ui_snapshot() -> Optional[Dict[str, Any]]:
+    """Returns current Phase 1 planning card state for newly connected WebSocket clients."""
+    with _PLAN_LOCK:
+        pjob = _find_active_plan_locked()
+        if not pjob:
+            return None
+        elapsed = max(0, int(time.time() - (pjob.get("started_at") or time.time())))
+        return {
+            "type": "agy_plan_start",
+            "plan_id": pjob["plan_id"],
+            "task": pjob["task"],
+            "working_dir": pjob["working_dir"],
+            "mode": pjob.get("mode", "plan"),
+            "steps": _snapshot_steps(pjob.get("steps")),
+            "elapsed_sec": elapsed,
+        }
+
+
 def _run_plan_subprocess(
     prompt_text: str,
     cwd: str,
     project: str,
+    task_label: str = "",
+    mode: str = "plan",
     conversation_id: str = "",
 ) -> Dict[str, Any]:
-    """Executes agy.exe in non-interactive plan mode and returns parsed envelope."""
+    """
+    Executes agy.exe in non-interactive read-only plan mode with live `stream-json`
+    progress broadcast to the isolated Card 1 (`AntigravityPlanCard`) UI, while still
+    enforcing COMPACT_PLAN_SCHEMA on the final result.
+    """
+    global _PLAN_COUNTER
+
     agy_bin = _resolve_agy_bin()
     cmd = [agy_bin, "-p", prompt_text]
     if conversation_id:
@@ -420,35 +572,260 @@ def _run_plan_subprocess(
     cmd.extend([
         "--mode", "plan",
         "--model", DEFAULT_AGY_MODEL,
-        "--output-format", "json",
+        "--output-format", "stream-json",
         "--json-schema", COMPACT_PLAN_SCHEMA,
         "--dangerously-skip-permissions",
-        "--print-timeout", "3m",
+        "--print-timeout", "5m",
     ])
 
-    proc = subprocess.run(
-        cmd,
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=195,
-        creationflags=CREATE_NO_WINDOW,
+    clean_mode = "revise" if mode == "revise" else "plan"
+    display_task = (task_label or "Planning task").strip()[:160]
+    short_dir = _shorten_path_display(cwd) or "workspace"
+    initial_step = (
+        f"Revising plan in {short_dir}"
+        if clean_mode == "revise"
+        else f"Inspecting {short_dir}"
     )
 
-    envelope = _extract_json_object(proc.stdout)
-    if not envelope and proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
-        raise RuntimeError(f"Antigravity CLI plan error: {err[:500]}")
+    with _PLAN_LOCK:
+        _PLAN_COUNTER += 1
+        plan_id = f"plan-{_PLAN_COUNTER}"
+        started_at = time.time()
+        plan_job: Dict[str, Any] = {
+            "plan_id": plan_id,
+            "task": display_task,
+            "working_dir": cwd,
+            "mode": clean_mode,
+            "status": "running",
+            "started_at": started_at,
+            "elapsed_sec": 0,
+            "steps": [{"text": initial_step, "status": "active"}],
+            "last_step_change_at": started_at,
+        }
+        _PLAN_JOBS[plan_id] = plan_job
+        start_payload = {
+            "type": "agy_plan_start",
+            "plan_id": plan_id,
+            "task": display_task,
+            "working_dir": cwd,
+            "mode": clean_mode,
+            "steps": _snapshot_steps(plan_job["steps"]),
+            "elapsed_sec": 0,
+        }
 
-    return envelope
+    _broadcast(start_payload)
+
+    timeout_sec = 315
+    stop_ticker = threading.Event()
+    timed_out = threading.Event()
+    proc: Optional[subprocess.Popen] = None
+    hide_reason = "completed"
+
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            **_build_hidden_popen_kwargs(),
+        )
+        with _PLAN_LOCK:
+            pj = _PLAN_JOBS.get(plan_id)
+            if pj and pj.get("status") == "canceled":
+                _kill_process_tree(proc)
+                hide_reason = "canceled"
+                raise _PlanCanceledError("Antigravity planning was canceled by the user.")
+            _PLAN_PROCESSES[plan_id] = proc
+
+        def _ticker() -> None:
+            while not stop_ticker.is_set():
+                time.sleep(1.0)
+                if stop_ticker.is_set():
+                    break
+                proc_to_timeout: Optional[subprocess.Popen] = None
+                payload: Optional[Dict[str, Any]] = None
+                with _PLAN_LOCK:
+                    pj_cur = _PLAN_JOBS.get(plan_id)
+                    if not pj_cur or pj_cur.get("status") != "running":
+                        break
+                    now = time.time()
+                    elapsed = max(0, int(now - (pj_cur["started_at"] or now)))
+                    pj_cur["elapsed_sec"] = elapsed
+                    if elapsed >= timeout_sec:
+                        timed_out.set()
+                        pj_cur["status"] = "timeout"
+                        proc_to_timeout = _PLAN_PROCESSES.pop(plan_id, None)
+                    else:
+                        payload = {
+                            "type": "agy_plan_step",
+                            "plan_id": plan_id,
+                            "steps": _snapshot_steps(pj_cur["steps"]),
+                            "elapsed_sec": elapsed,
+                        }
+                if proc_to_timeout is not None:
+                    _kill_process_tree(proc_to_timeout)
+                    break
+                if payload:
+                    _broadcast(payload)
+
+        ticker_thread = threading.Thread(
+            target=_ticker,
+            name=f"agy-plan-ticker-{plan_id}",
+            daemon=True,
+        )
+        ticker_thread.start()
+
+        stream_conv_id = conversation_id
+        result_response = ""
+        result_structured: Any = None
+        result_status = ""
+        result_error = ""
+        raw_stdout_lines: List[str] = []
+
+        if proc.stdout is not None:
+            for raw_line in proc.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                raw_stdout_lines.append(line)
+                try:
+                    evt = json.loads(line)
+                except Exception:
+                    continue
+                if not isinstance(evt, dict):
+                    continue
+
+                evt_type = evt.get("event")
+                if evt_type == "init":
+                    new_conv = str(evt.get("conversation_id") or "").strip()
+                    if new_conv:
+                        stream_conv_id = new_conv
+                    init_label = _translate_stream_event_to_step(evt)
+                    init_payload: Optional[Dict[str, Any]] = None
+                    with _PLAN_LOCK:
+                        pj_cur = _PLAN_JOBS.get(plan_id)
+                        if pj_cur and pj_cur.get("status") == "running" and init_label:
+                            if _append_plan_step(pj_cur, init_label):
+                                now = time.time()
+                                pj_cur["elapsed_sec"] = max(0, int(now - (pj_cur["started_at"] or now)))
+                                init_payload = {
+                                    "type": "agy_plan_step",
+                                    "plan_id": plan_id,
+                                    "steps": _snapshot_steps(pj_cur["steps"]),
+                                    "elapsed_sec": pj_cur["elapsed_sec"],
+                                }
+                    if init_payload:
+                        _broadcast(init_payload)
+
+                elif evt_type == "step_update":
+                    step_label = _translate_stream_event_to_step(evt)
+                    if step_label:
+                        step_payload: Optional[Dict[str, Any]] = None
+                        with _PLAN_LOCK:
+                            pj_cur = _PLAN_JOBS.get(plan_id)
+                            if pj_cur and pj_cur.get("status") == "running":
+                                if _append_plan_step(pj_cur, step_label):
+                                    now = time.time()
+                                    pj_cur["elapsed_sec"] = max(0, int(now - (pj_cur["started_at"] or now)))
+                                    step_payload = {
+                                        "type": "agy_plan_step",
+                                        "plan_id": plan_id,
+                                        "steps": _snapshot_steps(pj_cur["steps"]),
+                                        "elapsed_sec": pj_cur["elapsed_sec"],
+                                    }
+                        if step_payload:
+                            _broadcast(step_payload)
+
+                elif evt_type == "result":
+                    res_obj = evt.get("result") or {}
+                    if isinstance(res_obj, dict):
+                        res_conv = str(res_obj.get("conversation_id") or evt.get("conversation_id") or "").strip()
+                        if res_conv:
+                            stream_conv_id = res_conv
+                        result_status = str(res_obj.get("status") or "").upper()
+                        result_response = str(res_obj.get("response") or "").strip()
+                        if res_obj.get("structured_output") is not None:
+                            result_structured = res_obj.get("structured_output")
+                        result_error = str(res_obj.get("error") or "").strip()
+
+        proc.wait()
+        stderr_tail = ""
+        if proc.stderr is not None:
+            try:
+                stderr_tail = proc.stderr.read().strip()
+            except Exception:
+                stderr_tail = ""
+
+        with _PLAN_LOCK:
+            pj_end = _PLAN_JOBS.get(plan_id)
+            was_canceled = bool(pj_end and pj_end.get("status") == "canceled")
+
+        if was_canceled:
+            hide_reason = "canceled"
+            raise _PlanCanceledError("Antigravity planning was canceled by the user.")
+
+        if timed_out.is_set():
+            hide_reason = "timeout"
+            raise subprocess.TimeoutExpired(cmd, timeout_sec)
+
+        envelope: Dict[str, Any] = {
+            "conversation_id": stream_conv_id,
+            "response": result_response,
+            "structured_output": result_structured,
+        }
+
+        if not result_response and not result_structured:
+            fallback_env = _extract_json_object("\n".join(raw_stdout_lines))
+            if fallback_env:
+                envelope = fallback_env
+
+        has_payload = bool(
+            envelope.get("response")
+            or envelope.get("structured_output")
+            or envelope.get("summary")
+        )
+        if (result_status in ("ERROR", "FAILED") or proc.returncode != 0) and not has_payload:
+            hide_reason = "failed"
+            err = (result_error or stderr_tail or f"exit code {proc.returncode}").strip()
+            raise RuntimeError(f"Antigravity CLI plan error: {err[:500]}")
+
+        return envelope
+
+    except _PlanCanceledError:
+        hide_reason = "canceled"
+        raise
+    except subprocess.TimeoutExpired:
+        hide_reason = "timeout"
+        raise
+    except Exception:
+        hide_reason = "failed"
+        raise
+    finally:
+        stop_ticker.set()
+        with _PLAN_LOCK:
+            _PLAN_PROCESSES.pop(plan_id, None)
+            pj_fin = _PLAN_JOBS.get(plan_id)
+            if pj_fin:
+                if pj_fin.get("status") == "running":
+                    pj_fin["status"] = hide_reason
+                pj_fin["finished_at"] = time.time()
+            # Keep only recent planning records in memory
+            if len(_PLAN_JOBS) > 12:
+                for old_pid in list(_PLAN_JOBS.keys())[:-12]:
+                    if _PLAN_JOBS[old_pid].get("status") != "running":
+                        _PLAN_JOBS.pop(old_pid, None)
+        _broadcast({"type": "agy_plan_hide", "plan_id": plan_id, "reason": hide_reason})
 
 
 def agy_plan_task(task: str, working_dir: str = "", project: str = DEFAULT_AGY_PROJECT) -> str:
     """
     Phase 1 (Plan Mode): Asks Antigravity CLI to inspect the task and produce a
     summarized execution plan + serious harm/risk assessment without modifying anything.
+    Streams live inspection steps into Card 1 (`AntigravityPlanCard`) while planning.
     """
     global _JOB_COUNTER
 
@@ -462,18 +839,30 @@ def agy_plan_task(task: str, working_dir: str = "", project: str = DEFAULT_AGY_P
     plan_prompt = (
         f"TASK REQUEST FROM USER:\n{clean_task}\n\n"
         f"TARGET WORKING DIRECTORY: {cwd}\n"
-        "Analyze this task in PLAN MODE only. Inspect what you need, but DO NOT create, edit, "
-        "or delete files and DO NOT execute state-changing actions yet. "
-        "Provide a compact, clear execution plan, the paths/resources affected, and any serious "
-        "harm or irreversible risks that could occur."
+        "You are in STAGE 1 (Safe Read-Only Discovery & Planning). Inspect the project/files deeply enough "
+        "to deliver REAL, concrete `findings` (specific bugs, file/line observations, answers, or architecture notes) "
+        "right now, WITHOUT creating, editing, or deleting any files and WITHOUT running state-changing commands yet. "
+        "For straightforward single-folder or single-file checks, prefer fast direct inspection tools "
+        "(list_dir, find_by_name, grep_search, view_file); use subagents when parallel or broader "
+        "exploration genuinely helps. "
+        "Alongside `findings`, return a concrete Stage 2 action plan (`steps` and `paths_affected` that will actually "
+        "implement fixes/edits/builds if the user approves Stage 2) and any serious harm or irreversible risks."
     )
 
     try:
-        envelope = _run_plan_subprocess(plan_prompt, cwd=cwd, project=proj)
+        envelope = _run_plan_subprocess(
+            plan_prompt,
+            cwd=cwd,
+            project=proj,
+            task_label=clean_task,
+            mode="plan",
+        )
+    except _PlanCanceledError:
+        return "Antigravity planning was canceled by the user."
     except FileNotFoundError:
         return "Error: `agy.exe` was not found on this PC. Ensure Antigravity CLI is installed at `~/.gemini/bin/agy.exe`."
     except subprocess.TimeoutExpired:
-        return "Error: Antigravity planning timed out after 3 minutes. Ask the user if they want to narrow the scope and retry."
+        return "Error: Antigravity planning timed out after 5 minutes. Ask the user if they want to narrow the scope and retry."
     except Exception as e:
         return f"Error planning task with Antigravity: {str(e)}"
 
@@ -524,6 +913,7 @@ def agy_plan_task(task: str, working_dir: str = "", project: str = DEFAULT_AGY_P
 def agy_revise_plan(feedback: str, job_id: str = "") -> str:
     """
     Revises a pending Antigravity plan using user feedback before execution.
+    Streams live revision steps into Card 1 (`AntigravityPlanCard`).
     """
     clean_feedback = (feedback or "").strip()
     if not clean_feedback:
@@ -545,8 +935,14 @@ def agy_revise_plan(feedback: str, job_id: str = "") -> str:
             revise_prompt,
             cwd=snapshot["working_dir"],
             project=snapshot["project"],
+            task_label=snapshot.get("task") or clean_feedback,
+            mode="revise",
             conversation_id=snapshot.get("conversation_id", ""),
         )
+    except _PlanCanceledError:
+        return "Antigravity plan revision was canceled by the user."
+    except subprocess.TimeoutExpired:
+        return "Error: Antigravity plan revision timed out after 5 minutes. Ask the user if they want to retry."
     except Exception as e:
         return f"Error revising Antigravity plan: {str(e)}"
 
@@ -588,24 +984,38 @@ def _run_agy_turbo_worker(job_id: str) -> None:
         project = job["project"]
         task = job["task"]
         plan_summary = str((job.get("plan") or {}).get("summary") or "")
+        exec_instructions = str(job.get("exec_instructions") or "").strip()
 
     agy_bin = _resolve_agy_bin()
     if conv_id:
-        exec_prompt = (
-            "The user explicitly approved your plan. Execute the approved plan now in Full Turbo mode. "
-            "Verify your work and conclude with a concise summary of what was completed and any files created or modified."
-        )
+        if exec_instructions:
+            exec_prompt = (
+                "The user approved your plan WITH THE FOLLOWING ADJUSTMENTS / INSTRUCTIONS:\n"
+                f"{exec_instructions}\n\n"
+                "Adapt your plan immediately to incorporate these adjustments and execute now with full "
+                "write and command permissions (do not stop to ask for confirmation). "
+                "Verify your work and conclude with a clear summary of what was completed, key findings, "
+                "and any files created or modified."
+            )
+        else:
+            exec_prompt = (
+                "The user explicitly approved your plan. Execute the approved plan now with full write and "
+                "command permissions (do not stop to ask for confirmation). "
+                "Verify your work and conclude with a clear summary of what was completed, key findings, "
+                "and any files created or modified."
+            )
         cmd = [agy_bin, "-p", exec_prompt, "--conversation", conv_id]
     else:
+        adj_block = f"\nUSER ADJUSTMENTS / INSTRUCTIONS:\n{exec_instructions}\n" if exec_instructions else ""
         exec_prompt = (
-            f"TASK:\n{task}\n\nAPPROVED PLAN:\n{plan_summary}\n\n"
-            "Execute this approved plan now in Full Turbo mode inside the working directory and conclude "
-            "with a concise summary of what was accomplished."
+            f"TASK:\n{task}\n\nAPPROVED PLAN:\n{plan_summary}\n{adj_block}\n"
+            "Execute this approved plan now with full write and command permissions inside the working directory "
+            "and conclude with a clear summary of what was accomplished and any files created or modified."
         )
         cmd = [agy_bin, "-p", exec_prompt, "--project", project]
 
     cmd.extend([
-        "--mode", "auto",
+        "--mode", "accept-edits",
         "--model", DEFAULT_AGY_MODEL,
         "--output-format", "stream-json",
         "--dangerously-skip-permissions",
@@ -626,7 +1036,7 @@ def _run_agy_turbo_worker(job_id: str) -> None:
             encoding="utf-8",
             errors="replace",
             bufsize=1,
-            creationflags=CREATE_NO_WINDOW,
+            **_build_hidden_popen_kwargs(),
         )
         with _JOBS_LOCK:
             _PROCESSES[job_id] = proc
@@ -786,10 +1196,10 @@ def _run_agy_turbo_worker(job_id: str) -> None:
             _append_job_step(j, "Stopped with error")
         else:
             j["status"] = "completed"
-            compact_summary = " ".join((result_text or "Completed all planned steps successfully.").split())
-            if len(compact_summary) > 700:
-                compact_summary = compact_summary[:697] + "..."
-            j["final_summary"] = compact_summary
+            raw_summary = (result_text or "Completed all planned steps successfully.").strip()
+            if len(raw_summary) > 4000:
+                raw_summary = raw_summary[:3997] + "..."
+            j["final_summary"] = raw_summary
             _append_job_step(j, "Completed")
 
         for item in j.get("steps", []):
@@ -799,7 +1209,7 @@ def _run_agy_turbo_worker(job_id: str) -> None:
             "type": "agy_work_done",
             "job_id": job_id,
             "status": j["status"],
-            "steps": list(j["steps"]),
+            "steps": _snapshot_steps(j["steps"]),
             "elapsed_sec": j["elapsed_sec"],
             "summary": j["final_summary"],
             "card_dismissed": bool(j.get("card_dismissed", False)),
@@ -813,11 +1223,13 @@ def _run_agy_turbo_worker(job_id: str) -> None:
     _enqueue_completion_report(job_id, final_task, final_status, final_elapsed, final_summary)
 
 
-def agy_execute_task(job_id: str = "") -> str:
+def agy_execute_task(job_id: str = "", instructions: str = "") -> str:
     """
-    Phase 2 (Full Turbo Execution): Launches the approved Antigravity job asynchronously
-    in the background and detaches the Floating Work Glass UI window. Returns immediately (<50ms).
+    Stage 2 (Full-Access Execution): Launches the approved Antigravity job asynchronously
+    in the background on the same in-memory conversation with full write/command permissions.
+    Accepts optional inline `instructions` to revise + execute in a single turn. Returns immediately (<50ms).
     """
+    clean_instructions = (instructions or "").strip()
     with _JOBS_LOCK:
         job = _find_job_locked(job_id, statuses=("awaiting_approval",))
         if not job:
@@ -828,18 +1240,24 @@ def agy_execute_task(job_id: str = "") -> str:
 
         jid = job["job_id"]
         job["status"] = "running"
+        job["exec_instructions"] = clean_instructions
         job["started_at"] = time.time()
         job["elapsed_sec"] = 0
         job["card_dismissed"] = False
         job["last_step_change_at"] = job["started_at"]
         short_dir = _shorten_path_display(job["working_dir"]) or "workspace"
-        job["steps"] = [{"text": f"Starting in {short_dir}", "status": "active"}]
+        start_step = (
+            f"Adjusting & starting in {short_dir}"
+            if clean_instructions
+            else f"Starting in {short_dir}"
+        )
+        job["steps"] = [{"text": start_step, "status": "active"}]
         start_payload = {
             "type": "agy_work_start",
             "job_id": jid,
             "task": job["task"],
             "working_dir": job["working_dir"],
-            "steps": list(job["steps"]),
+            "steps": _snapshot_steps(job["steps"]),
             "elapsed_sec": 0,
             "card_dismissed": False,
         }
@@ -913,46 +1331,32 @@ def agy_cancel_task(job_id: str = "") -> str:
     """Cancels a pending plan or forcefully terminates a running Antigravity background worker tree."""
     proc_to_kill: Optional[subprocess.Popen] = None
     jid = ""
+    cancel_active_plan = False
     with _JOBS_LOCK:
         job = _find_job_locked(job_id, statuses=("awaiting_approval", "running"))
         if not job:
-            fallback = _find_job_locked(job_id)
-            if fallback:
-                jid = fallback["job_id"]
-                _broadcast({"type": "agy_work_hide", "job_id": jid, "reason": "canceled"})
-                return f"Cleared Antigravity task card for job {jid} (no active process was still running)."
-            _broadcast({"type": "agy_work_hide", "job_id": "", "reason": "canceled"})
-            return "No active Antigravity background job was running."
+            with _PLAN_LOCK:
+                cancel_active_plan = _find_active_plan_locked() is not None
+            if not cancel_active_plan:
+                fallback = _find_job_locked(job_id)
+                if fallback:
+                    jid = fallback["job_id"]
+                    _broadcast({"type": "agy_work_hide", "job_id": jid, "reason": "canceled"})
+                    return f"Cleared Antigravity task card for job {jid} (no active process was still running)."
+                _broadcast({"type": "agy_work_hide", "job_id": "", "reason": "canceled"})
+                return "No active Antigravity background job was running."
+        else:
+            jid = job["job_id"]
+            job["status"] = "canceled"
+            job["finished_at"] = time.time()
+            job["merged_reported"] = True
+            proc_to_kill = _PROCESSES.pop(jid, None)
 
-        jid = job["job_id"]
-        job["status"] = "canceled"
-        job["finished_at"] = time.time()
-        job["merged_reported"] = True
-        proc_to_kill = _PROCESSES.pop(jid, None)
+    if cancel_active_plan:
+        return agy_cancel_plan_run()
 
     _clear_mailbox_for_job(jid)
-
-    if proc_to_kill is not None:
-        if os.name == "nt":
-            try:
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(proc_to_kill.pid)],
-                    capture_output=True,
-                    creationflags=CREATE_NO_WINDOW,
-                    timeout=4,
-                )
-            except Exception:
-                pass
-        try:
-            proc_to_kill.kill()
-        except Exception:
-            pass
-        for stream in (proc_to_kill.stdout, proc_to_kill.stderr):
-            if stream is not None:
-                try:
-                    stream.close()
-                except Exception:
-                    pass
+    _kill_process_tree(proc_to_kill)
 
     _broadcast({"type": "agy_work_hide", "job_id": jid, "reason": "canceled"})
     return f"Stopped and canceled Antigravity job {jid}. The background worker process tree has been terminated."
@@ -1086,7 +1490,12 @@ ANTIGRAVITY_TOOLS_SCHEMA = [
                 "properties": {
                     "task": {
                         "type": "string",
-                        "description": "Clear, complete description of what the user wants Antigravity to accomplish.",
+                        "description": (
+                            "Clear, complete description of the FULL end goal the user wants Antigravity to "
+                            "execute once approved (including editing/fixing/creating files or running builds/tests). "
+                            "NEVER add 'read-only' or 'do not modify files' to `task` unless the user explicitly asked "
+                            "for a read-only audit — Phase 1 already enforces read-only planning automatically."
+                        ),
                     },
                     "working_dir": {
                         "type": "string",
@@ -1127,8 +1536,10 @@ ANTIGRAVITY_TOOLS_SCHEMA = [
         "function": {
             "name": "agy_execute_task",
             "description": (
-                "Executes an already-planned Antigravity job asynchronously in Full Turbo mode ONLY AFTER "
-                "the user has explicitly approved the plan. Streams live progress into the inline Antigravity chat card and returns immediately."
+                "Executes an already-planned Antigravity job asynchronously with full write & command permissions "
+                "ONLY AFTER the user has explicitly approved the plan. Supports optional `instructions` to adjust "
+                "the plan and execute in a single turn without an extra re-plan round-trip. Streams live progress "
+                "into the inline Antigravity chat card and returns immediately."
             ),
             "parameters": {
                 "type": "object",
@@ -1136,6 +1547,10 @@ ANTIGRAVITY_TOOLS_SCHEMA = [
                     "job_id": {
                         "type": "string",
                         "description": "Optional job ID from agy_plan_task (defaults to the most recent pending plan).",
+                    },
+                    "instructions": {
+                        "type": "string",
+                        "description": "Optional user adjustments or extra steering notes to apply immediately as Stage 2 executes (merges revise + run into 1 turn).",
                     },
                 },
                 "required": [],
