@@ -1,7 +1,7 @@
 {
   "productName": "AIDEN Assistant",
   "mainBinaryName": "AIDEN Assistant",
-  "version": "3.0.5",
+  "version": "3.0.6",
   "identifier": "com.aiden.assistant",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -21,8 +21,8 @@
       {
         "title": "AIDEN",
         "label": "main",
-        "width": 470,
-        "height": 645,
+        "width": 880,
+        "height": 580,
         "decorations": false,
         "transparent": true,
         "resizable": false,
