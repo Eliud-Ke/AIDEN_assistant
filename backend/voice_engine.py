@@ -124,8 +124,9 @@ class VoiceEngine:
         self._last_meter_emit = 0.0
         self._lock = threading.Lock()
         self._stop_monitor = threading.Event()
+        self._armed_event = threading.Event()
 
-        # Start background Shift key monitor thread
+        # Start background Shift key monitor thread (parks at 0 wakeups until armed)
         if IS_WINDOWS or keyboard is not None:
             self._start_shift_monitor()
 
@@ -154,8 +155,11 @@ class VoiceEngine:
         t.start()
 
     def _shift_monitor_loop(self):
-        """Loops waiting for Shift to be held down and released when voice mode is armed."""
+        """Parks at 0 wakeups/sec while disarmed; monitors Shift only while voice mode is armed."""
         while not self._stop_monitor.is_set():
+            self._armed_event.wait()
+            if self._stop_monitor.is_set():
+                break
             try:
                 if self.is_armed:
                     if is_shift_down():
@@ -163,14 +167,14 @@ class VoiceEngine:
                         if not self.is_recording:
                             self.start_recording(origin="shift")
 
-                        # Keep recording while Shift is held
-                        while is_shift_down() and not self._stop_monitor.is_set():
+                        # Keep recording while Shift is held and still armed
+                        while is_shift_down() and self.is_armed and not self._stop_monitor.is_set():
                             time.sleep(0.008)
 
-                        # Shift key released!
+                        # Shift key released (or disarmed)!
                         if self.is_recording:
-                            self.stop_recording(and_transcribe=True)
-                time.sleep(0.01)
+                            self.stop_recording(and_transcribe=self.is_armed)
+                    time.sleep(0.01)
             except Exception:
                 time.sleep(0.03)
 
@@ -178,6 +182,7 @@ class VoiceEngine:
         """Arms Voice Mode without opening the microphone."""
         with self._lock:
             self.is_armed = True
+        self._armed_event.set()
         print("🎙️ [VOICE ENGINE] Voice Mode ARMED (mic is OFF). Hold Shift to speak...")
         self._dispatch(self.on_active, True)
         self._dispatch(self.on_status, "armed")
@@ -187,6 +192,8 @@ class VoiceEngine:
         """Disarms Voice Mode and ensures microphone is off."""
         with self._lock:
             self.is_armed = False
+        if not self._stop_monitor.is_set():
+            self._armed_event.clear()
         if self.is_recording:
             self.stop_recording(and_transcribe=False)
         print("⏹️ [VOICE ENGINE] Voice Mode DISARMED.")
@@ -303,6 +310,7 @@ class VoiceEngine:
     def shutdown(self):
         """Gracefully shuts down voice engine and background threads."""
         self._stop_monitor.set()
+        self._armed_event.set()
         self.stop_recording(and_transcribe=False)
         self.disarm()
 

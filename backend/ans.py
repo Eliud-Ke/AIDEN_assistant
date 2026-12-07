@@ -306,6 +306,16 @@ class AutonomicNervousSystem:
         self._cached_media_line = ""
         self._cached_notifs_line = ""
         self._com_initialized = False
+        self._cached_volume_endpoint = None
+
+        # Lifecycle gating: ANS is parked (0 wakeups/sec) when sleeping or in idle cube mode
+        self._state_lock = threading.Lock()
+        self._is_awake = False
+        self._pip_minimized = True
+        self._turn_active = False
+        self._active_event = threading.Event()
+        self._wakeup_event = threading.Event()
+        self._stop_event = threading.Event()
 
         now_str = datetime.datetime.now().strftime("%a, %b %d, %Y %I:%M %p")
         self.state = {
@@ -334,19 +344,107 @@ class AutonomicNervousSystem:
                 pass
         self._com_initialized = True
 
+    def _has_active_background_task(self) -> bool:
+        """Returns True if an Antigravity work job or File Agent hunt is currently active."""
+        try:
+            try:
+                import tools_antigravity
+            except ImportError:
+                from backend import tools_antigravity  # type: ignore
+            if tools_antigravity.has_active_or_unreported_job():
+                return True
+        except Exception:
+            pass
+
+        try:
+            try:
+                import file_agent
+            except ImportError:
+                from backend import file_agent  # type: ignore
+            if hasattr(file_agent, "has_active_file_hunt") and file_agent.has_active_file_hunt():
+                return True
+        except Exception:
+            pass
+
+        return False
+
+    def should_run(self) -> bool:
+        """
+        ANS is ON when AIDEN is awake AND either:
+        - Chat Pill is expanded (not in cube mode), OR
+        - An LLM turn or background task (Antigravity / File Agent) is running.
+        Otherwise ANS parks completely (0 wakeups/sec).
+        """
+        with self._state_lock:
+            is_awake = self._is_awake
+            pip_minimized = self._pip_minimized
+            turn_active = self._turn_active
+        if not is_awake:
+            return False
+        if not pip_minimized or turn_active:
+            return True
+        return self._has_active_background_task()
+
+    def _sync_active_gate(self) -> None:
+        if self.should_run():
+            was_set = self._active_event.is_set()
+            self._active_event.set()
+            if not was_set:
+                self._wakeup_event.set()
+        else:
+            self._active_event.clear()
+
+    def set_awake(self, awake: bool) -> None:
+        with self._state_lock:
+            self._is_awake = bool(awake)
+        self._sync_active_gate()
+
+    def set_pip_minimized(self, minimized: bool) -> None:
+        with self._state_lock:
+            self._pip_minimized = bool(minimized)
+        self._sync_active_gate()
+
+    def set_turn_active(self, active: bool) -> None:
+        with self._state_lock:
+            self._turn_active = bool(active)
+        self._sync_active_gate()
+
+    def notify_task_activity(self) -> None:
+        """Call when a background task starts or finishes so ANS wakes or parks promptly."""
+        self._sync_active_gate()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        self._active_event.set()
+        self._wakeup_event.set()
+
     def _get_volume_str(self) -> str:
         if not AudioUtilities:
             return ""
         try:
             self._ensure_com_initialized()
-            device = AudioUtilities.GetSpeakers()
-            volume = device.EndpointVolume
+            if self._cached_volume_endpoint is None:
+                device = AudioUtilities.GetSpeakers()
+                self._cached_volume_endpoint = device.EndpointVolume
+            volume = self._cached_volume_endpoint
             pct = int(round(volume.GetMasterVolumeLevelScalar() * 100))
             if volume.GetMute():
                 return f"Vol Muted ({pct}%)"
             return f"Vol {pct}%"
         except Exception:
-            return ""
+            # Default audio device may have changed (e.g. headphones plugged/unplugged); retry once
+            self._cached_volume_endpoint = None
+            try:
+                device = AudioUtilities.GetSpeakers()
+                self._cached_volume_endpoint = device.EndpointVolume
+                volume = self._cached_volume_endpoint
+                pct = int(round(volume.GetMasterVolumeLevelScalar() * 100))
+                if volume.GetMute():
+                    return f"Vol Muted ({pct}%)"
+                return f"Vol {pct}%"
+            except Exception:
+                self._cached_volume_endpoint = None
+                return ""
 
     async def _poll_winrt_async(self) -> tuple[str, str]:
         """Reads current OS media playback and active notification app counts (metadata only)."""
@@ -532,13 +630,35 @@ system_ans = AutonomicNervousSystem()
 
 
 def run_ans():
-    print("🧠 [ANS] Autonomic Nervous System Online. Monitoring vitals every 5 seconds (In-Memory)...")
+    print("🧠 [ANS] Autonomic Nervous System Online (Parked at 0 wakeups/sec until Wake).")
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
-    while True:
+    was_parked = True
+    while not system_ans._stop_event.is_set():
+        if not system_ans.should_run():
+            system_ans._active_event.clear()
+            # Re-check after clearing to avoid a missed wakeup race
+            if not system_ans.should_run() and not system_ans._stop_event.is_set():
+                if not was_parked:
+                    print("💤 [ANS] Parked (0 wakeups/sec — sleeping or idle cube).")
+                    was_parked = True
+                system_ans._active_event.wait()
+                continue
+
+        if was_parked:
+            # Force full refresh (incl. WinRT media & notifs) immediately on wake/resume
+            system_ans._tick_count = 0
+            try:
+                psutil.cpu_percent(interval=None)
+            except Exception:
+                pass
+            print("⚡ [ANS] Active — monitoring OS vitals every 5s.")
+            was_parked = False
+
         try:
             system_ans._update_vitals(loop=loop)
         except Exception as e:
             print(f"⚠️ [ANS] Nervous System Error: {e}")
 
-        time.sleep(5)
+        system_ans._wakeup_event.clear()
+        system_ans._wakeup_event.wait(timeout=5.0)

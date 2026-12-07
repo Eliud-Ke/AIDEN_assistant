@@ -402,7 +402,12 @@ export const PipSquareEyes: React.FC<PipSquareEyesProps> = ({
   const prevStreamingRef = useRef(isStreaming);
 
   const rafRef = useRef<number | null>(null);
+  const wakeRafRef = useRef<(() => void) | null>(null);
   const prevFrameRef = useRef<number>(0);
+
+  useEffect(() => {
+    wakeRafRef.current?.();
+  }, [isAwake, isStreaming, isAntigravityWorking]);
   const blinkTimerRef = useRef<number | null>(null);
   const gazeTimerRef = useRef<number | null>(null);
   const streamTimerRef = useRef<number | null>(null);
@@ -451,6 +456,7 @@ export const PipSquareEyes: React.FC<PipSquareEyesProps> = ({
       transientTimersRef.current.delete(id);
       if (activeRef.current) {
         fn();
+        wakeRafRef.current?.();
       }
     }, ms);
     transientTimersRef.current.add(id);
@@ -528,6 +534,7 @@ export const PipSquareEyes: React.FC<PipSquareEyesProps> = ({
 
   const setActiveEvent = useCallback((type: ActiveEventState["type"], durationMs: number) => {
     animRef.current.activeEvent = { type, endsAt: performance.now() + durationMs };
+    wakeRafRef.current?.();
   }, []);
 
   const triggerBlink = useCallback(
@@ -542,6 +549,7 @@ export const PipSquareEyes: React.FC<PipSquareEyesProps> = ({
         forceDouble,
         eyes,
       };
+      wakeRafRef.current?.();
     },
     []
   );
@@ -587,6 +595,7 @@ export const PipSquareEyes: React.FC<PipSquareEyesProps> = ({
 
   const setGazeGoal = useCallback(
     (nx: number, ny: number, speed = 13, allowSaccadeBlink = true) => {
+      wakeRafRef.current?.();
       const st = animRef.current;
       const cx = Math.max(-MAX_GAZE_X, Math.min(MAX_GAZE_X, nx));
       const cy = Math.max(-MAX_GAZE_Y, Math.min(MAX_GAZE_Y, ny));
@@ -1196,6 +1205,7 @@ export const PipSquareEyes: React.FC<PipSquareEyesProps> = ({
       if (!activeRef.current || dragStateRef.current?.moved || animRef.current.dizzyLevel > 0.04) {
         return;
       }
+      wakeRafRef.current?.();
 
       const st = animRef.current;
       const now = performance.now();
@@ -1542,6 +1552,7 @@ export const PipSquareEyes: React.FC<PipSquareEyesProps> = ({
         if (p.event === "low") lowWarnedRef.current = true;
         triggerBatteryReaction(p.event);
       }
+      wakeRafRef.current?.();
     })
       .then((unlisten) => {
         if (disposed) {
@@ -1586,6 +1597,7 @@ export const PipSquareEyes: React.FC<PipSquareEyesProps> = ({
       } else if (!p.running && animRef.current.headphonesState === "on") {
         triggerSpotifyReaction("stop");
       }
+      wakeRafRef.current?.();
     })
       .then((unlisten) => {
         if (disposed) {
@@ -1615,6 +1627,7 @@ export const PipSquareEyes: React.FC<PipSquareEyesProps> = ({
       if (p.sway === "head_nod" || p.sway === "beat_hop") {
         stNow.liveSway = p.sway;
       }
+      wakeRafRef.current?.();
     })
       .then((unlisten) => {
         if (disposed) {
@@ -1626,6 +1639,17 @@ export const PipSquareEyes: React.FC<PipSquareEyesProps> = ({
       .catch(() => {});
 
     prevFrameRef.current = performance.now();
+    let settledFrames = 0;
+
+    const startRaf = () => {
+      if (disposed || !activeRef.current) return;
+      settledFrames = 0;
+      if (rafRef.current === null) {
+        prevFrameRef.current = performance.now();
+        rafRef.current = requestAnimationFrame(tick);
+      }
+    };
+    wakeRafRef.current = startRaf;
 
     const tick = (now: number) => {
       if (!activeRef.current) {
@@ -1794,28 +1818,43 @@ export const PipSquareEyes: React.FC<PipSquareEyesProps> = ({
         targetR.sx = 1.04;
       }
 
+      const needsContinuous =
+        cur.isNear ||
+        cur.isHovered ||
+        Boolean(dragStateRef.current?.moved) ||
+        cur.dizzyLevel > 0.025 ||
+        Boolean(cur.activeBlink) ||
+        Boolean(cur.activeEvent) ||
+        isGrooving ||
+        isStreamingRef.current ||
+        isAntigravityWorkingRef.current ||
+        cur.scanQueue.length > 0;
+
       let breathOp = isNight && !isAwakeRef.current && chosenName === "sleepy" ? preset.op * 0.9 : preset.op;
       let breathDy = 0;
-      if (chosenName === "happy" || chosenName === "vibing_bliss") {
-        breathDy = Math.sin(now * 0.011) * 0.9;
-      } else if (chosenName === "working_agy") {
-        breathDy = Math.sin(now * 0.0052) * 0.55;
-      } else if (chosenName === "bored_pause") {
-        breathDy = Math.sin(now * 0.0028) * 1.0 + 0.5;
-      } else if (chosenName === "tired_low") {
-        breathDy = Math.sin(now * 0.0025) * 0.8 + 0.5;
-      } else if (chosenName === "sleepy") {
-        const breath = Math.sin(now * 0.0022);
-        breathOp = breathOp + breath * 0.06;
-        breathDy = breath * 0.7 + (cur.activeEvent?.type === "micronod_droop" ? 2.2 : 0);
-        if (cur.activeEvent?.type === "micronod_droop") {
-          targetL.outer = 37;
-          targetL.mid = 39;
-          targetL.inner = 37;
-          targetR.outer = 37;
-          targetR.mid = 39;
-          targetR.inner = 37;
+      if (needsContinuous) {
+        if (chosenName === "happy" || chosenName === "vibing_bliss") {
+          breathDy = Math.sin(now * 0.011) * 0.9;
+        } else if (chosenName === "working_agy") {
+          breathDy = Math.sin(now * 0.0052) * 0.55;
+        } else if (chosenName === "bored_pause") {
+          breathDy = Math.sin(now * 0.0028) * 1.0 + 0.5;
+        } else if (chosenName === "tired_low") {
+          breathDy = Math.sin(now * 0.0025) * 0.8 + 0.5;
+        } else if (chosenName === "sleepy") {
+          const breath = Math.sin(now * 0.0022);
+          breathOp = breathOp + breath * 0.06;
+          breathDy = breath * 0.7 + (cur.activeEvent?.type === "micronod_droop" ? 2.2 : 0);
         }
+      }
+      if (chosenName === "sleepy" && cur.activeEvent?.type === "micronod_droop") {
+        breathDy = 2.2;
+        targetL.outer = 37;
+        targetL.mid = 39;
+        targetL.inner = 37;
+        targetR.outer = 37;
+        targetR.mid = 39;
+        targetR.inner = 37;
       }
       if (cur.activeEvent?.type === "sneeze_build") {
         breathDy = -1.2 + Math.sin(now * 0.045) * 0.45;
@@ -1942,40 +1981,58 @@ export const PipSquareEyes: React.FC<PipSquareEyesProps> = ({
       const opStr = finalOp.toFixed(2);
 
       const cache = lastDomRef.current;
+      let domChanged = false;
       if (eyesRef.current) {
         if (cache.eyesTf !== eyesTf) {
           cache.eyesTf = eyesTf;
           eyesRef.current.style.transform = eyesTf;
+          domChanged = true;
         }
         if (cache.op !== opStr) {
           cache.op = opStr;
           eyesRef.current.style.opacity = opStr;
+          domChanged = true;
         }
       }
       if (leftSlotRef.current && cache.slotLTf !== slotLTf) {
         cache.slotLTf = slotLTf;
         leftSlotRef.current.style.transform = slotLTf;
+        domChanged = true;
       }
       if (rightSlotRef.current && cache.slotRTf !== slotRTf) {
         cache.slotRTf = slotRTf;
         rightSlotRef.current.style.transform = slotRTf;
+        domChanged = true;
       }
       if (leftPathRef.current && cache.pathL !== pathL) {
         cache.pathL = pathL;
         leftPathRef.current.setAttribute("d", pathL);
+        domChanged = true;
       }
       if (rightPathRef.current && cache.pathR !== pathR) {
         cache.pathR = pathR;
         rightPathRef.current.setAttribute("d", pathR);
+        domChanged = true;
+      }
+
+      if (!needsContinuous && !domChanged) {
+        settledFrames += 1;
+        if (settledFrames >= 8) {
+          rafRef.current = null;
+          return;
+        }
+      } else {
+        settledFrames = 0;
       }
 
       rafRef.current = requestAnimationFrame(tick);
     };
 
-    rafRef.current = requestAnimationFrame(tick);
+    startRaf();
 
     return () => {
       disposed = true;
+      wakeRafRef.current = null;
       if (unlistenCursor) unlistenCursor();
       if (unlistenPower) unlistenPower();
       if (unlistenSpotify) unlistenSpotify();
@@ -2083,6 +2140,7 @@ export const PipSquareEyes: React.FC<PipSquareEyesProps> = ({
       st.dizzyLevel = Math.max(st.dizzyLevel, 0.32);
       ds.peakDizzy = Math.max(ds.peakDizzy, st.dizzyLevel);
       onDragVisualChangeRef.current(true, true);
+      wakeRafRef.current?.();
     }
 
     if (ds.moved) {

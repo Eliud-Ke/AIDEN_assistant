@@ -30,8 +30,9 @@ export function MiniAidenCube({ status, version, onClick }: MiniAidenCubeProps) 
       return;
     }
 
-    const interval = window.setInterval(() => {
-      if (status !== "online") return;
+    let interval: number | null = null;
+    const runIdleTick = () => {
+      if (document.hidden || status !== "online") return;
       if (Math.random() < 0.7) {
         triggerBlink();
       }
@@ -39,10 +40,34 @@ export function MiniAidenCube({ status, version, onClick }: MiniAidenCubeProps) 
         const offsets = [-3.5, 0, 3.5];
         setGazeX(offsets[Math.floor(Math.random() * offsets.length)]);
       }
-    }, 2800);
+    };
+    const startInterval = () => {
+      if (interval === null) {
+        interval = window.setInterval(runIdleTick, 2800);
+      }
+    };
+    const stopInterval = () => {
+      if (interval !== null) {
+        window.clearInterval(interval);
+        interval = null;
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        stopInterval();
+      } else {
+        startInterval();
+      }
+    };
+
+    if (!document.hidden) {
+      startInterval();
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
-      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      stopInterval();
       if (blinkTimerRef.current) window.clearTimeout(blinkTimerRef.current);
     };
   }, [status, isOffline]);

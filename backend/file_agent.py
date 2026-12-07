@@ -916,6 +916,12 @@ def start_file_hunt(
     }
 
 
+def has_active_file_hunt() -> bool:
+    """Returns True if any File Explorer Swarm hunt is currently scanning."""
+    with _HUNT_LOCK:
+        return any(h.get("status") == "scan" for h in _HUNTS.values())
+
+
 def stop_file_hunt(job_id: str = "") -> str:
     """Cancels an active background File Explorer Swarm hunt cleanly."""
     stopped_ids: List[str] = []

@@ -48,10 +48,70 @@ IS_INTERACTIVE_TTY = bool(
     msvcrt and sys.stdin and hasattr(sys.stdin, "isatty") and sys.stdin.isatty()
 )
 
+class AsyncBridgeEvent(threading.Event):
+    """
+    Drop-in threading.Event subclass that also signals a bound asyncio.Event
+    via loop.call_soon_threadsafe(), allowing async code to await cross-thread
+    signals with 0 polling and 0 wakeups/sec.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self._bridge_lock = threading.Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._async_event: asyncio.Event | None = None
+
+    def bind_loop(self, loop: asyncio.AbstractEventLoop) -> asyncio.Event:
+        with self._bridge_lock:
+            self._loop = loop
+            self._async_event = asyncio.Event()
+            if self.is_set():
+                self._async_event.set()
+            return self._async_event
+
+    def get_async_event(self) -> asyncio.Event | None:
+        with self._bridge_lock:
+            return self._async_event
+
+    def _on_bound_loop(self, loop: asyncio.AbstractEventLoop) -> bool:
+        try:
+            return asyncio.get_running_loop() is loop
+        except RuntimeError:
+            return False
+
+    def set(self) -> None:
+        super().set()
+        with self._bridge_lock:
+            loop = self._loop
+            async_ev = self._async_event
+        if loop is not None and async_ev is not None and not loop.is_closed():
+            if self._on_bound_loop(loop):
+                async_ev.set()
+            else:
+                try:
+                    loop.call_soon_threadsafe(async_ev.set)
+                except RuntimeError:
+                    pass
+
+    def clear(self) -> None:
+        super().clear()
+        with self._bridge_lock:
+            loop = self._loop
+            async_ev = self._async_event
+        if loop is not None and async_ev is not None and not loop.is_closed():
+            if self._on_bound_loop(loop):
+                async_ev.clear()
+            else:
+                try:
+                    loop.call_soon_threadsafe(async_ev.clear)
+                except RuntimeError:
+                    pass
+
+
 # ⚡ GLOBAL THREAD COORDINATION (SHORTCUT & SLEEP ENGINE) ⚡
-shortcut_wake_event = threading.Event()
+shortcut_wake_event = AsyncBridgeEvent()
 shortcut_sleep_event = threading.Event()
-stop_event = threading.Event()
+stop_event = AsyncBridgeEvent()
 
 # ⚡ Import custom tool registry
 try:
@@ -365,21 +425,53 @@ async def async_input(prompt: str, sleep_event: threading.Event, stop_event: thr
 
 async def wait_for_wake_signal() -> str:
     """
-    Asynchronously monitors for:
+    Event-driven wait (0 polling, 0 wakeups/sec) for:
     1. Physical keyboard shortcut (Ctrl + Shift + Space / Left Win toggle) or UI wake trigger.
     2. Application stop signal.
     """
     flush_console_buffer()
-    while not stop_event.is_set():
-        if shortcut_wake_event.is_set():
-            flush_console_buffer()
-            return "shortcut"
-        await asyncio.sleep(0.05)
-    return "stop"
+    if stop_event.is_set():
+        return "stop"
+    if shortcut_wake_event.is_set():
+        flush_console_buffer()
+        return "shortcut"
+
+    wake_async = shortcut_wake_event.get_async_event()
+    stop_async = stop_event.get_async_event()
+    if wake_async is None or stop_async is None:
+        loop = asyncio.get_running_loop()
+        wake_async = shortcut_wake_event.bind_loop(loop)
+        stop_async = stop_event.bind_loop(loop)
+
+    wake_task = asyncio.create_task(wake_async.wait())
+    stop_task = asyncio.create_task(stop_async.wait())
+    try:
+        _, pending = await asyncio.wait(
+            {wake_task, stop_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+    except asyncio.CancelledError:
+        wake_task.cancel()
+        stop_task.cancel()
+        raise
+
+    if stop_event.is_set():
+        return "stop"
+    flush_console_buffer()
+    return "shortcut"
 
 
 async def main_loop():
     global active_connectors, SECURE_API_KEY, brain_client
+
+    # Bind cross-thread wake/stop events to this asyncio loop for 0-polling sleep
+    running_loop = asyncio.get_running_loop()
+    shortcut_wake_event.bind_loop(running_loop)
+    stop_event.bind_loop(running_loop)
 
     # ⚡ Start WebSocket UI Bridge on ws://127.0.0.1:8765
     server.init_bridge(shortcut_wake_event, shortcut_sleep_event, stop_event)
@@ -420,6 +512,12 @@ async def main_loop():
         server.clear_pending_ui_commands()
         server.clear_transient_system_turns_on_sleep()
         server.set_ui_pip_minimized(True)
+        system_ans.set_awake(False)
+
+        # Ensure Voice Engine is disarmed during sleep so its Shift monitor stays parked at 0 wakeups
+        ve = server.get_voice_engine()
+        if ve and ve.is_armed:
+            ve.disarm()
 
         detector = get_shortcut_detector()
         if detector:
@@ -441,6 +539,8 @@ async def main_loop():
         # --- TRANSITION TO AWAKE ---
         shortcut_wake_event.clear()
         shortcut_sleep_event.clear()
+        server.set_ui_pip_minimized(False)
+        system_ans.set_awake(True)
 
         if detector:
             detector.set_state("awake")
@@ -467,6 +567,7 @@ async def main_loop():
                 shortcut_sleep_event.clear()
                 print("\n💤 [SHORTCUT] Physical sleep toggle triggered. Entering Sleep Cycle...")
                 server.set_ui_pip_minimized(True)
+                system_ans.set_awake(False)
                 server.clear_transient_system_turns_on_sleep()
                 await server.broadcast_state_async(is_awake=False)
                 if session_history:
@@ -580,6 +681,7 @@ async def main_loop():
                 await server.broadcast_ui_tag_async("Thinking")
 
             try:
+                system_ans.set_turn_active(True)
                 # ⚡ DYNAMIC CONSCIOUSNESS READ (EVERY TURN) - Instant RAM Access
                 try:
                     dynamic_consciousness = system_ans.get_consciousness_prompt()
@@ -1002,6 +1104,8 @@ async def main_loop():
                     "type": "error",
                     "message": f"Error: {str(e)}",
                 })
+            finally:
+                system_ans.set_turn_active(False)
 
     await server.stop_ws_server()
 
@@ -1024,6 +1128,7 @@ if __name__ == "__main__":
         asyncio.run(main_loop())
     except KeyboardInterrupt:
         stop_event.set()
+        system_ans.stop()
         detector = get_shortcut_detector()
         if detector:
             detector.stop()

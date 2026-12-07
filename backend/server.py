@@ -63,8 +63,17 @@ def init_bridge(
 
 def set_ui_pip_minimized(minimized: bool) -> None:
     """Updates whether ChatPill is currently collapsed into the 68x68 Living Cube."""
+    val = bool(minimized)
     with _ui_surface_lock:
-        _ui_surface_state["pipMinimized"] = bool(minimized)
+        _ui_surface_state["pipMinimized"] = val
+    try:
+        try:
+            from ans import system_ans
+        except ImportError:
+            from backend.ans import system_ans  # type: ignore
+        system_ans.set_pip_minimized(val)
+    except Exception:
+        pass
 
 
 def is_ui_pip_minimized() -> bool:

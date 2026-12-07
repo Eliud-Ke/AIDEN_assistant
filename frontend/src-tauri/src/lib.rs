@@ -2844,8 +2844,8 @@ fn spawn_pip_cursor_watcher(app: AppHandle, hwnd_raw: isize, scale: f64) {
                     }),
                 );
             }
-            // Sleep in short slices so stop_pip_cursor_watcher exits promptly
-            for _ in 0..9 {
+            // Sleep in short slices (~1s total) so stop_pip_cursor_watcher exits promptly
+            for _ in 0..20 {
                 if spotify_gen.load(Ordering::Acquire) != gen_id {
                     break;
                 }
@@ -2862,9 +2862,11 @@ fn spawn_pip_cursor_watcher(app: AppHandle, hwnd_raw: isize, scale: f64) {
         let mut last_overlay_pos: Option<(i32, i32)> = None;
 
         while gen_arc.load(Ordering::Acquire) == gen_id {
-            if !dragging_arc.load(Ordering::Acquire) {
+            let mut cursor_near_now = dragging_arc.load(Ordering::Acquire);
+            if !cursor_near_now {
                 if let Some((dx, dy, dist)) = native_window::cursor_delta_for_hwnd(hwnd_raw, scale) {
                     let near = dist <= 560.0;
+                    cursor_near_now = near;
                     let moved = last_dx.is_nan()
                         || (dx - last_dx).abs() >= 0.45
                         || (dy - last_dy).abs() >= 0.45;
@@ -2907,7 +2909,7 @@ fn spawn_pip_cursor_watcher(app: AppHandle, hwnd_raw: isize, scale: f64) {
                 }
             }
 
-            power_ticks = power_ticks.saturating_add(1);
+            power_ticks = power_ticks.saturating_add(if cursor_near_now { 1 } else { 5 });
             if power_ticks >= 20 {
                 power_ticks = 0;
                 if let Some(curr) = native_window::get_system_power_snapshot() {
@@ -2941,7 +2943,7 @@ fn spawn_pip_cursor_watcher(app: AppHandle, hwnd_raw: isize, scale: f64) {
                 }
             }
 
-            std::thread::sleep(Duration::from_millis(22));
+            std::thread::sleep(Duration::from_millis(if cursor_near_now { 22 } else { 120 }));
         }
     });
 }

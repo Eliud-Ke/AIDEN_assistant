@@ -269,14 +269,40 @@ function App() {
       })
       .catch(() => {});
 
-    const statusInterval = window.setInterval(() => {
+    let statusInterval: number | null = null;
+    const pollStatus = () => {
       invoke<{ running?: boolean }>("get_aiden_status")
         .then((res) => setIsBackendRunning(Boolean(res?.running)))
         .catch(() => {});
-    }, 2500);
+    };
+    const startStatusPolling = () => {
+      if (statusInterval === null) {
+        statusInterval = window.setInterval(pollStatus, 2500);
+      }
+    };
+    const stopStatusPolling = () => {
+      if (statusInterval !== null) {
+        window.clearInterval(statusInterval);
+        statusInterval = null;
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        stopStatusPolling();
+      } else {
+        pollStatus();
+        startStatusPolling();
+      }
+    };
+
+    if (!document.hidden) {
+      startStatusPolling();
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
-      window.clearInterval(statusInterval);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      stopStatusPolling();
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
