@@ -12,7 +12,6 @@ import time
 from typing import Callable, Optional
 
 import numpy as np
-import scipy.io.wavfile as wavfile
 import sounddevice as sd
 import speech_recognition as sr
 
