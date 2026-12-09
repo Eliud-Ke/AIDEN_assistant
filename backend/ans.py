@@ -90,11 +90,18 @@ IGNORED_TITLES = (
     "hp audio control",
 )
 
-AIDEN_OWN_TITLES = frozenset({"aiden", "aiden chat"})
+AIDEN_OWN_TITLES = frozenset({
+    "aiden",
+    "aiden chat",
+    "aiden glass hud",
+    "aiden desktop warp",
+    "aiden screenshot fx",
+})
 AIDEN_OWN_PROCESSES = frozenset({
     "aiden-engine.exe",
     "aiden assistant.exe",
     "aiden_assistant.exe",
+    "aiden-hud.exe",
 })
 
 _DWMWA_CLOAKED = 14
@@ -143,6 +150,10 @@ def find_aiden_overlay_hwnds() -> list[int]:
             app_name = psutil.Process(pid).name().lower()
         except Exception:
             app_name = ""
+        # Native C++ D3D11 HUD windows use WDA_EXCLUDEFROMCAPTURE so they are already
+        # invisible to screenshots and must stay visible to play the capture animation.
+        if app_name == "aiden-hud.exe":
+            return
         if _is_aiden_window(title_lower, app_name):
             hwnds.append(hwnd)
 

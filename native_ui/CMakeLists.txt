@@ -9,6 +9,7 @@ add_executable(aiden-hud WIN32
     src/main.cpp
     src/desktop_capture.cpp
     src/warp_overlay.cpp
+    src/capture_fx_overlay.cpp
     src/ws_client.cpp
     src/icon_cache.cpp
     src/pill_renderer.cpp

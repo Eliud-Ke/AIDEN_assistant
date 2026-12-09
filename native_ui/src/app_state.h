@@ -15,6 +15,7 @@
 constexpr UINT WM_AIDEN_TOGGLE = WM_APP + 101;      // Alt+Space wake/sleep toggle
 constexpr UINT WM_AIDEN_HIDE = WM_APP + 102;        // Esc standby / hide
 constexpr UINT WM_AIDEN_SHOW = WM_APP + 103;        // Explicit wake / restore
+constexpr UINT WM_AIDEN_CAPTURE_FX = WM_APP + 104;  // Standalone screenshot arch wave FX
 constexpr UINT WM_AIDEN_WS_EVENT = WM_APP + 110;    // WebSocket message arrived on worker thread
 constexpr UINT WM_AIDEN_SHUTDOWN = WM_APP + 111;    // Clean shutdown from Launcher
 

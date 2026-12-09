@@ -103,6 +103,7 @@ bool PillRenderer::init(HWND hwnd) {
     if (!createSwapChainAndTargets(m_canvasPhysW, m_canvasPhysH)) return false;
 
     m_warpOverlay.init(m_d3dDevice.Get(), m_d3dContext.Get(), m_dcompDevice.Get());
+    m_captureFx.init(m_d3dDevice.Get(), m_d3dContext.Get(), m_dcompDevice.Get());
     m_icons.init(m_d2dContext.Get());
 
     m_pillW.snap(kInputPillW);
@@ -118,6 +119,7 @@ bool PillRenderer::init(HWND hwnd) {
 }
 
 void PillRenderer::shutdown() {
+    m_captureFx.shutdown();
     m_warpOverlay.shutdown();
     m_capture.release();
     m_icons.clear();
@@ -510,9 +512,12 @@ void PillRenderer::updateMonitorGeometry(HMONITOR monitor) {
 }
 
 void PillRenderer::updateWindowPlacement(float pillW, float pillH) {
-    float winDipW = std::min(kCanvasLogicalW, pillW + kShadowPadLogical * 2.0f);
-    float effH = std::max(kInputPillH, pillH);
-    float winDipH = std::min(kCanvasLogicalH, effH + kShadowPadLogical * 2.0f);
+    // Include generous transparent margin so HWND bounds never clip rounded glass edges during fast shrinks
+    float safeW = std::max(pillW, m_prevRenderedPillW);
+    float safeH = std::max(pillH, m_prevRenderedPillH);
+    float winDipW = std::min(kCanvasLogicalW, safeW + 48.0f);
+    float effH = std::max(kInputPillH, safeH);
+    float winDipH = std::min(kCanvasLogicalH, effH + 32.0f);
 
     int physW = std::clamp((int)std::ceil(winDipW * m_dpiScale), 64, (int)m_canvasPhysW);
     int physH = std::clamp((int)std::ceil(winDipH * m_dpiScale), 64, (int)m_canvasPhysH);
@@ -572,6 +577,8 @@ void PillRenderer::wakeToInput(HMONITOR targetMonitor, bool connectedToBackend) 
         m_opacity.snap(0.0f);
         m_thinkingBlend.snap(0.0f);
         m_responseFade.snap(0.0f);
+        m_prevRenderedPillW = 36.0f;
+        m_prevRenderedPillH = 36.0f;
     }
 
     // Prime one real desktop capture frame before revealing so frame 1 of both warp & pill already refract!
@@ -757,6 +764,36 @@ void PillRenderer::showErrorText(const std::string& utf8Error) {
 
 void PillRenderer::setBackendConnected(bool connected) {
     m_backendConnected = connected;
+}
+
+void PillRenderer::triggerCaptureFx(HMONITOR targetMonitor) {
+    bool wasIdle = !isAnimating();
+    updateMonitorGeometry(targetMonitor);
+
+    // Ensure fresh desktop VRAM texture is available for glass refraction inside the wave arch!
+    RECT captureRect = {
+        m_canvasScreenLeft,
+        m_canvasScreenTop,
+        m_canvasScreenLeft + (int)m_canvasPhysW,
+        m_canvasScreenTop + (int)m_canvasPhysH
+    };
+    bool updated = false;
+    m_capture.captureRegion(
+        m_d3dDevice.Get(),
+        m_d3dContext.Get(),
+        m_monitor,
+        captureRect,
+        m_backdropSharpTex.Get(),
+        32,
+        true,
+        updated
+    );
+    if (updated) m_backdropDirty = true;
+
+    m_captureFx.trigger(m_monitorFullRect, m_windowShown ? m_hwnd : HWND_TOPMOST);
+    if (wasIdle) {
+        QueryPerformanceCounter(&m_lastFrameQpc);
+    }
 }
 
 void PillRenderer::parseLiteMarkdown(const std::wstring& src, std::wstring& outPlain, std::vector<MarkdownStyleSpan>& outSpans) {
@@ -1721,7 +1758,7 @@ void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, floa
 }
 
 bool PillRenderer::tickAndRender() {
-    if (!m_windowShown && m_phase == PillPhase::Hidden) {
+    if (!isAnimating()) {
         return false;
     }
 
@@ -1730,6 +1767,39 @@ bool PillRenderer::tickAndRender() {
     float dt = (float)(nowQpc.QuadPart - m_lastFrameQpc.QuadPart) / (float)m_qpcFreq.QuadPart;
     m_lastFrameQpc = nowQpc;
     dt = std::clamp(dt, 0.001f, 0.033f);
+
+    bool pillActive = (m_windowShown || m_phase != PillPhase::Hidden);
+
+    if (m_captureFx.isActive()) {
+        if (!pillActive) {
+            // Keep desktop SRV live while standalone CaptureFx plays
+            RECT captureRect = {
+                m_canvasScreenLeft,
+                m_canvasScreenTop,
+                m_canvasScreenLeft + (int)m_canvasPhysW,
+                m_canvasScreenTop + (int)m_canvasPhysH
+            };
+            bool updated = false;
+            m_capture.captureRegion(
+                m_d3dDevice.Get(),
+                m_d3dContext.Get(),
+                m_monitor,
+                captureRect,
+                m_backdropSharpTex.Get(),
+                0,
+                false,
+                updated
+            );
+        }
+        m_captureFx.tickAndRender(dt, m_capture.cachedDesktopSRV(), !pillActive);
+        if (!pillActive && !m_captureFx.isActive()) {
+            m_capture.release();
+        }
+    }
+
+    if (!pillActive) {
+        return m_captureFx.isActive();
+    }
 
     m_elapsedTime += dt;
     m_caretBlinkTime += dt;
@@ -1800,18 +1870,23 @@ bool PillRenderer::tickAndRender() {
         m_cornerR.target = stretchedH * 0.5f;
     }
 
-    // Step spring animations (lively underdamped stretch for Input bloom, crisp elastic settle elsewhere)
-    float wStiff = (m_phase == PillPhase::Input) ? 255.0f : 300.0f;
-    float wDamp  = (m_phase == PillPhase::Input) ? 12.5f  : 21.0f;
-    float hStiff = (m_phase == PillPhase::Input) ? 270.0f : 300.0f;
-    float hDamp  = (m_phase == PillPhase::Input) ? 14.0f  : 21.0f;
+    // Step spring animations (lively underdamped stretch for Input bloom, smooth collapse on hide)
+    float wStiff = (m_phase == PillPhase::Input) ? 255.0f : (m_phase == PillPhase::Hidden ? 360.0f : 300.0f);
+    float wDamp  = (m_phase == PillPhase::Input) ? 12.5f  : (m_phase == PillPhase::Hidden ? 28.0f  : 21.0f);
+    float hStiff = (m_phase == PillPhase::Input) ? 270.0f : (m_phase == PillPhase::Hidden ? 360.0f : 300.0f);
+    float hDamp  = (m_phase == PillPhase::Input) ? 14.0f  : (m_phase == PillPhase::Hidden ? 28.0f  : 21.0f);
 
     m_pillW.step(dt, wStiff, wDamp);
     m_pillH.step(dt, hStiff, hDamp);
     m_cornerR.step(dt, hStiff, hDamp);
-    m_opacity.step(dt, (m_phase == PillPhase::Hidden) ? 480.0f : 380.0f, 30.0f);
+    m_opacity.step(dt, (m_phase == PillPhase::Hidden) ? 340.0f : 380.0f, (m_phase == PillPhase::Hidden) ? 28.0f : 30.0f);
     m_thinkingBlend.step(dt, 240.0f, 22.0f);
     m_responseFade.step(dt, 260.0f, 24.0f);
+
+    // Ensure capsule/sphere corner radius never lags behind shrinking width/height on hide
+    if (m_phase == PillPhase::Hidden) {
+        m_cornerR.value = std::min(m_pillW.value, m_pillH.value) * 0.5f;
+    }
 
     // Smooth status label fade & connector icon morph
     if (m_statusFade < 1.0f) {
@@ -1854,5 +1929,7 @@ bool PillRenderer::tickAndRender() {
 
     // Present synced to VSync (smooth 60/120Hz with zero tearing)
     m_swapChain->Present(1, 0);
+    m_prevRenderedPillW = m_pillW.value;
+    m_prevRenderedPillH = m_pillH.value;
     return true;
 }

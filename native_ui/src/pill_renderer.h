@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app_state.h"
+#include "capture_fx_overlay.h"
 #include "desktop_capture.h"
 #include "icon_cache.h"
 #include "warp_overlay.h"
@@ -47,6 +48,7 @@ public:
     void updateResponseText(const std::string& utf8Markdown, bool isFinal);
     void showErrorText(const std::string& utf8Error);
     void setBackendConnected(bool connected);
+    void triggerCaptureFx(HMONITOR targetMonitor);
 
     // Input handling (returns true if command should be submitted via WS)
     bool onChar(wchar_t ch);
@@ -64,6 +66,8 @@ public:
 
     PillPhase phase() const { return m_phase; }
     bool isVisibleOnScreen() const { return m_windowShown; }
+    bool isAnimating() const { return m_windowShown || m_phase != PillPhase::Hidden || m_captureFx.isActive(); }
+    bool isCaptureFxActive() const { return m_captureFx.isActive(); }
 
 private:
     bool createDeviceAndShaders();
@@ -161,6 +165,7 @@ private:
 
     DesktopCapture m_capture;
     WarpOverlay m_warpOverlay;
+    CaptureFxOverlay m_captureFx;
     IconCache m_icons;
 
     // UI State
@@ -209,6 +214,8 @@ private:
     SpringFloat m_opacity;
     SpringFloat m_thinkingBlend;
     SpringFloat m_responseFade;
+    float m_prevRenderedPillW = 0.0f;
+    float m_prevRenderedPillH = 0.0f;
 
     LARGE_INTEGER m_qpcFreq{};
     LARGE_INTEGER m_lastFrameQpc{};

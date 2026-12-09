@@ -826,6 +826,16 @@ def look_at_screen(
     else:
         norm_scope = "whole_screen"
 
+    try:
+        import server  # type: ignore
+        server.broadcast_event({"type": "screen_capture_fx"})
+    except Exception:
+        try:
+            from backend import server  # type: ignore
+            server.broadcast_event({"type": "screen_capture_fx"})
+        except Exception:
+            pass
+
     hidden_hwnds = _hide_aiden_overlays_briefly()
     captured_img = None
     capture_desc = ""

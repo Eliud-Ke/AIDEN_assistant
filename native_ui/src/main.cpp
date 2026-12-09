@@ -164,6 +164,10 @@ void processWsEvents(AppContext* app) {
             app->renderer.updateResponseText(ev.text, true);
         } else if (ev.type == "error") {
             app->renderer.showErrorText(ev.text.empty() ? "Something went wrong." : ev.text);
+        } else if (ev.type == "screen_capture_fx") {
+            POINT pt{};
+            GetCursorPos(&pt);
+            app->renderer.triggerCaptureFx(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY));
         } else if (ev.type == "clear_response") {
             if (app->renderer.phase() == PillPhase::Responding) {
                 POINT pt{};
@@ -194,6 +198,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_AIDEN_HIDE:
             if (app && app->renderer.phase() != PillPhase::Hidden) {
                 dismissPill(app, true);
+            }
+            return 0;
+
+        case WM_AIDEN_CAPTURE_FX:
+            if (app) {
+                POINT pt{};
+                GetCursorPos(&pt);
+                app->renderer.triggerCaptureFx(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY));
             }
             return 0;
 
@@ -318,6 +330,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
 
     bool managedByLauncher = false;
     bool showImmediately = false;
+    bool playCaptureFx = false;
     if (lpCmdLine) {
         std::wstring args(lpCmdLine);
         if (args.find(L"--managed-by-launcher") != std::wstring::npos) {
@@ -326,14 +339,22 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
         if (args.find(L"--show") != std::wstring::npos) {
             showImmediately = true;
         }
+        if (args.find(L"--capture-fx") != std::wstring::npos) {
+            playCaptureFx = true;
+        }
     }
 
     // Single-instance guard
     HANDLE hMutex = CreateMutexW(nullptr, TRUE, L"Local\\AidenGlassHudSingleInstance");
     if (hMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         HWND existing = FindWindowW(AIDEN_HUD_WINDOW_CLASS, AIDEN_HUD_WINDOW_TITLE);
-        if (existing && showImmediately) {
-            PostMessageW(existing, WM_AIDEN_SHOW, 0, 0);
+        if (existing) {
+            if (showImmediately) {
+                PostMessageW(existing, WM_AIDEN_SHOW, 0, 0);
+            }
+            if (playCaptureFx) {
+                PostMessageW(existing, WM_AIDEN_CAPTURE_FX, 0, 0);
+            }
         }
         CloseHandle(hMutex);
         CoUninitialize();
@@ -393,13 +414,23 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     if (showImmediately) {
         wakePill(&app, true);
     }
+    if (playCaptureFx) {
+        POINT pt{};
+        GetCursorPos(&pt);
+        app.renderer.triggerCaptureFx(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY));
+    }
+
+    bool exitAfterCaptureFxOnly = (playCaptureFx && !showImmediately && !managedByLauncher);
 
     // Zero-idle-CPU message loop:
-    // Blocks on GetMessageW when hidden; runs VSync-paced Direct3D render loop only while visible.
+    // Blocks on GetMessageW when hidden; runs VSync-paced Direct3D render loop only while visible/animating.
     MSG msg{};
     bool running = true;
     while (running) {
-        if (!app.renderer.isVisibleOnScreen() && app.renderer.phase() == PillPhase::Hidden) {
+        if (!app.renderer.isAnimating()) {
+            if (exitAfterCaptureFxOnly) {
+                break;
+            }
             BOOL res = GetMessageW(&msg, nullptr, 0, 0);
             if (res <= 0) break;
             TranslateMessage(&msg);
