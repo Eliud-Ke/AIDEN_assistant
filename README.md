@@ -2,7 +2,7 @@
 
 # AIDEN Assistant
 
-**A shortcut-summoned, living Windows desktop companion with instant Spotlight launching, rich interactive glass cards, a seamless single-view inbuilt browser, privacy-first local file hunting, and background Antigravity Work delegation.**
+**A fast, zero-idle-overhead, shortcut-summoned Windows desktop agent with a floating Liquid Glass command pill, rich interactive glass cards, a single-view inbuilt browser, privacy-first local file hunting, native Windows toast notifications, and background Antigravity Work delegation.**
 
 Built with **Tauri v2 + Rust**, **React 19 + TypeScript**, and an autonomous **Python AI engine**.
 
@@ -20,7 +20,7 @@ Built with **Tauri v2 + Rust**, **React 19 + TypeScript**, and an autonomous **P
 ---
 
 <div align="center">
-  <img src="docs/media/01-hero-spotlight-chat.gif" alt="AIDEN Win+Space Spotlight Launcher & Live Chat Demo" width="860" />
+  <img src="docs/media/01-hero-spotlight-chat.gif" alt="AIDEN Alt+Space Spotlight Launcher & Live Chat Demo" width="860" />
 </div>
 
 ---
@@ -33,40 +33,31 @@ No build tools required for end users:
 2. Run the installer and launch **AIDEN Assistant** — the bundled Python engine (`aiden-engine.exe`) boots automatically in the background.
 3. Open **Authentication** in the Launcher and add your **OpenAI API Key** (stored encrypted in **Windows Credential Manager**, never in plaintext).
 4. *(Optional)* Connect **Gmail**, **Google Calendar**, and **Spotify** inside the **Integrations** tab.
-5. *(Optional)* Install [**Voidtools Everything**](https://www.voidtools.com/) + the `es.exe` CLI on your `PATH` to unlock sub-10ms local file & folder results inside the Spotlight tray.
-6. *(Optional)* Install Google **Antigravity CLI (`agy.exe`)** to unlock headless background **Antigravity Work** task delegation.
+5. *(Optional)* Install Google **Antigravity CLI (`agy.exe`)** to unlock headless background **Antigravity Work** task delegation.
 
 ---
 
 ## ✨ What AIDEN Actually Does
 
-### 🪟 Upper-Third Liquid Glass Pill & Conjoined Spotlight Launcher
-Summoned instantly via **`Win + Space`** (native Win32 `WH_KEYBOARD_LL` hook that leaves solo `Win` and every other `Win + *` system shortcut untouched), **`Ctrl + Shift + Space`**, or clicking the Living PiP Cube:
-* **Native Windows 11 Acrylic Chrome (`native_window.rs`)**: Borderless, DWM-blurred floating pill in the upper third of your monitor with custom spring morphing (`WindowMorpher`) and live Windows Accent Color adaptation.
-* **Instant Conjoined Search Tray (`search_index.rs` + `bookmarks.rs`)**: Type to fuzzy-search before sending to AI, ranked in three clean tiers:
-  1. **Installed Apps & System Tools** — Start Menu, Registry, UWP apps, and Windows tools with cached native icons.
-  2. **Cross-Browser Bookmarks** — Reads bookmarks and offline cached favicons across **Edge, Zen, Chrome, Brave, Vivaldi, Opera / Opera GX, and Firefox**.
-  3. **Folders & Files** — Live parallel directory & file queries via Everything CLI (`es.exe`) when available.
-* **Power-User Launch Actions**: `Enter` to open, **`Shift + Enter`** to Run as Administrator (or insert a newline & dismiss the tray while writing a prompt), and **`Ctrl + Enter`** to reveal in File Explorer (resolving `.lnk` shortcuts to their real `.exe` target) or copy a bookmark URL to clipboard.
-* **Push-to-Talk Voice Mode (`voice_engine.py`)**: Click the mic button or hold `Shift` inside the pill for fluid Siri-style aurora voice dictation — no always-on wake-word mic listener running in the background.
+### 🪟 Upper-Third Liquid Glass Command Pill
+Summoned instantly via **`Alt + Space`** (native Win32 `WH_KEYBOARD_LL` hook that leaves solo `Alt` and every other `Alt + *` system shortcut untouched) or **`Ctrl + Shift + Space`**:
+* **Native Windows 11 Acrylic Chrome (`native_window.rs`)**: Borderless, DWM-blurred floating pill in the upper third of your monitor with custom spring morphing (`WindowMorpher`), smooth orb bloom/collapse animations, and live Windows Accent Color adaptation.
+* **Zero-Keystroke-Overhead Command Bar**: Pure, lag-free prompt input (`Enter` sends to AIDEN, `Shift + Enter` inserts a newline) with drag-and-drop / clipboard image attachments and one-click Deep Reason toggle.
+* **Zero-Idle-CPU Architecture**: While asleep or hidden in the tray, AIDEN keeps **0 visible overlay windows** and **0 background polling wakeups/sec** (`ans.py` and `wait_for_wake_signal()` stay completely parked until summoned).
 
-### 🧊 The 68×68 Living PiP Companion Cube
-When asleep or minimized, AIDEN morphs smoothly into a draggable **68×68 Picture-in-Picture cube** docked across single or multi-monitor setups:
-* **45fps Expressive Eyes (`PipSquareEyes.tsx`)**: Smooth cursor-tracking eyes and eyebrows, headpats, idle animations, and a dizzy spin reaction when dragged rapidly.
-* **Battery Awareness (`pip_bubble`)**: Floating speech-bubble reactions when plugging in, unplugging, hitting low battery (≤ 20%), or reaching full charge.
-* **Spotify Groove Mode (`pip_headphones` + `audio_beat.rs`)**: Automatically detects Spotify playback via Windows GSMTC, equips an animated **AirPods Max headphones overlay**, and bops the cube in sync with your live bass beat via **WASAPI loopback audio analysis**.
-* **Antigravity Work Expression**: When an Antigravity CLI job runs in the background, AIDEN switches to a calm **breathing emerald-green rim glow**, focused working eyes, and a floating **rotating grey gear bubble**, followed by a celebratory **finished animation** (happy arched eyes, bounce, sparkle, and green `✓` bubble) when complete.
-
-<div align="center">
-  <img src="docs/media/02-living-pip-cube.gif" alt="AIDEN 68x68 Living PiP Cube Eyes, Battery Bubble & Spotify AirPods Max" width="860" />
-</div>
+### 🔔 Two-Mode Dismissal, Tray Activity Badge & Native Windows Toasts
+AIDEN separates **hiding the window** from **ending a session**, so background work never gets interrupted by accident:
+* **Soft-Hide (`Esc`, `Ctrl + M`, or top-right minimize button)**: Smoothly collapses and hides the Chat Pill while keeping AIDEN awake, your chat history intact, and any active Antigravity or File Agent tasks running quietly in the background. Press **`Alt + Space`** anytime to bloom the same session right back.
+* **Full Sleep (`Alt + Space` while visible, or top-left `×`)**: Consolidates session memory, cancels any running background agent tasks, clears the session, and parks ANS at **0 wakeups/sec**.
+* **Live System Tray Indicator (`lib.rs`)**: Whenever AIDEN is streaming or running a background agent, the tray icon displays an **emerald green activity dot** and updates its menu status to **`● AIDEN is working — <task>`** (click to restore chat immediately).
+* **Clickable Native Windows Toast Notifications (`toast_notify.rs`)**: If you soft-hide AIDEN (`Esc`) while she is replying or running a background task, Windows pops a native toast notification the moment she finishes — clicking the notification blooms the Chat Pill right back open to your results.
 
 ### ⚙️ Antigravity Work Mode (Headless CLI Agent Delegation)
 For complex multi-step coding, refactoring, file organization, or PC automation tasks, AIDEN delegates work asynchronously to the local **Google Antigravity CLI (`agy.exe`)** without blocking your chat:
 * **Human-in-the-Loop Plan Gate (`agy_plan_task` / `agy_revise_plan`)**: Runs `agy.exe --mode plan` first to inspect your workspace read-only, summarizes the execution plan, affected paths, and any serious risks, and waits for your explicit approval before modifying anything.
 * **Live Inline Chat Card (`AntigravityWorkCard.tsx`)**: Once approved, `agy_execute_task` launches Full Turbo mode asynchronously and streams real step-by-step CLI procedures right inside the chat stream with the official Google Antigravity icon, a rotating metallic grey gear, a bare monospace elapsed timer, and a direct **`■ Stop`** process-tree kill button (`taskkill /F /T /PID`).
 * **Hover-Minimize to Background**: Hover over the inline card to reveal its springy **Minimize** button — collapsing the card tells AIDEN you've seen it and want to keep chatting normally while Antigravity keeps working quietly in the background.
-* **Collision-Safe Turn-Barrier Mailbox (`server.py` + `main.py`)**: Background completions queue cleanly between active LLM turns (never clobbering an active stream or erasing your unsent draft in `Ask Aiden`), hold silently while minimized/asleep until you open AIDEN, and preserve the `antigravity_work` connector across `×` Sleep/Wake cycles.
+* **Collision-Safe Turn-Barrier Mailbox (`server.py` + `main.py`)**: Background completions queue cleanly between active LLM turns (never clobbering an active stream or erasing your unsent draft in `Ask Aiden`), hold silently while soft-hidden until you restore AIDEN, and fire a clickable Windows Toast notification when ready.
 
 ### 🧩 Dynamic Google A2UI v0.9 Generative Surfaces (`A2UISurface.tsx`)
 Beyond static markdown and fixed cards, AIDEN runs a custom **Google A2UI v0.9** renderer (`tools_a2ui.py` + `A2UISurface.tsx`) backed by a zero-latency side-channel auto-mounter and safe zero-`eval` reactive formulas (`aiden.glass.v1` catalog):
@@ -118,7 +109,7 @@ Everyday file hunting, inspecting, organizing, and cleanup without ever opening 
 ### 👁️ Screen Vision, Live Web Grounding & Hardware Awareness
 * **Screen Vision (`look_at_screen`)**: Inspects your full screen, active window, or a specific background window by name to read errors, explain code, or summarize what you're looking at.
 * **Live Grounded Web Search (`grounded_web_search`)**: Searches live web sources for current events, docs, and real-time facts with clean clickable citations.
-* **Autonomic Nervous System (`ans.py`)**: Feeds real-time system vitals (battery, CPU, RAM, active focus, open windows, currently playing media, active Antigravity jobs, notification counts) directly into AIDEN's context.
+* **Autonomic Nervous System (`ans.py`)**: Feeds real-time system vitals (battery, CPU, RAM, active focus, open windows, currently playing media, active Antigravity jobs, notification counts) directly into AIDEN's context while awake, and parks completely (`0 wakeups/sec`) when asleep.
 
 ### 🎛️ Control Launcher, Dual Theme & Long-Term Memory
 * **Dual-Theme Circular Wipe**: Instant origin-aware circular ripple transition between **Dark Velvet** and **Warm Biscuit Cream**.
@@ -156,26 +147,24 @@ AIDEN uses an MCP-style dynamic connector registry (`backend/connectors.py`) tha
 
 ```mermaid
 flowchart TD
-    subgraph UI ["Multi-Surface Desktop UI (Tauri v2 + React 19)"]
+    subgraph UI ["Desktop UI (Tauri v2 + React 19)"]
         Main["Launcher & Settings Hub (main)"]
-        ChatPill["Liquid Glass Pill / 68x68 PiP Cube (chat_pill)"]
+        ChatPill["Liquid Glass Spotlight Pill (chat_pill)"]
         InbuiltBrowser["Aiden Browser Child WebView2 (aiden_browser)"]
-        Bubble["Battery & Reaction Bubble (pip_bubble)"]
-        Headphones["AirPods Max Overlay (pip_headphones)"]
-        Tray["Windows System Tray"]
+        Tray["Windows System Tray + Green Working Badge"]
+        Toast["Native Windows Toast Notifications"]
     end
 
     subgraph RustCore ["Native Rust Core (frontend/src-tauri)"]
-        ProcMgr["Backend Supervisor, Multi-Webview & IPC (lib.rs)"]
-        NativeWin["DWM Acrylic, WindowMorpher & GSMTC (native_window.rs)"]
-        WinHook["Win32 Low-Level Win+Space Hook (win_hotkey.rs)"]
-        SearchIdx["Unified Fuzzy Search & Bookmarks (search_index.rs, bookmarks.rs)"]
-        AudioBeat["WASAPI Loopback Bass-Beat Tracker (audio_beat.rs)"]
+        ProcMgr["Backend Supervisor, Multi-Webview & Tray (lib.rs)"]
+        NativeWin["DWM Acrylic & WindowMorpher (native_window.rs)"]
+        WinHook["Win32 Low-Level Alt+Space & Esc Hook (win_hotkey.rs)"]
+        ToastMod["WinRT Toast Notifier (toast_notify.rs)"]
     end
 
     subgraph PythonEngine ["AIDEN AI Engine (Python 3.12+ / PyInstaller Sidecar)"]
         WSServer["Async WebSocket Server & Turn-Barrier Mailbox (Port 8765)"]
-        ANS["Autonomic Nervous System Telemetry (ans.py)"]
+        ANS["Event-Gated ANS Telemetry (ans.py)"]
         Brain["OpenAI Responses API Core (gpt-5.6-luna / gpt-6-luna)"]
         Connectors["Dynamic Connectors (Gmail, Calendar, Spotify, Obsidian, Antigravity Work, File Agent)"]
         AgyWorker["Headless Antigravity CLI & Swarm Workers (agy.exe / file_agent.py)"]
@@ -187,10 +176,10 @@ flowchart TD
     Main <--> |Async Tauri IPC| ProcMgr
     ChatPill <--> |Tauri IPC & Events| NativeWin
     ChatPill --- |Child WebView2 Host| InbuiltBrowser
-    ChatPill <--> |Instant Fuzzy Search| SearchIdx
-    WinHook --> |Toggle Awake / PiP| ChatPill
-    AudioBeat --> |VSync Beat Bop| NativeWin
+    WinHook --> |Wake / Restore / Sleep / Esc Standby| ChatPill
+    ToastMod --> |Show / Click to Restore| Toast
     ProcMgr --> |Spawn / Supervise| PythonEngine
+    ProcMgr --> |Working Dot & Status| Tray
     ANS --> |Live Context| Brain
     Brain --> SysTools
     Brain --> Connectors
@@ -208,8 +197,7 @@ AIDEN_assistant/
 ├── backend/
 │   ├── main.py                   # Master Sleep <-> Awake loop, Turn-Barrier & Responses API core
 │   ├── server.py                 # Async WebSocket server (port 8765) & proactive Turn-Barrier Mailbox
-│   ├── ans.py                    # Autonomic Nervous System hardware/window/media/job telemetry
-│   ├── voice_engine.py           # Push-to-Talk speech capture & audio meter helpers
+│   ├── ans.py                    # Event-gated Autonomic Nervous System telemetry (0 wakeups asleep)
 │   ├── shortcut_detector.py      # Configurable keyboard shortcut fallback (Ctrl+Shift+Space)
 │   ├── connectors.py             # Dynamic on-demand connector registry
 │   ├── tool_registry.py          # Unified tool dispatch map
@@ -238,9 +226,6 @@ AIDEN_assistant/
 │   │   │   ├── YouTubeCard.tsx          # Headerless Hero Video Card & 4-dot morphing carousel
 │   │   │   ├── AntigravityWorkCard.tsx  # Live inline Antigravity card with hover-minimize & stop
 │   │   │   ├── FileAgentCard.tsx        # Live parallel File Explorer Hive-Mind swarm visualizer
-│   │   │   ├── PipSquareEyes.tsx        # 68x68 living cube eyes, working green glow & Spotify state
-│   │   │   ├── PipCommentBubble.tsx     # Floating battery, spinning gear & status speech bubble
-│   │   │   ├── PipHeadphones.tsx        # Animated AirPods Max overlay window
 │   │   │   ├── MarkdownContent.tsx      # GFM + highlight.js + KaTeX renderer
 │   │   │   ├── WeatherCard.tsx          # Interactive glass weather forecast card
 │   │   │   ├── LocationCard.tsx         # Interactive Leaflet map card
@@ -254,15 +239,13 @@ AIDEN_assistant/
 │   │   └── main.tsx                     # Multi-window entrypoint router
 │   └── src-tauri/
 │       ├── src/
-│       │   ├── lib.rs                   # Async Tauri IPC commands, multi-webview browser & tray
+│       │   ├── lib.rs                   # Async Tauri IPC commands, multi-webview browser, tray badge
 │       │   ├── aiden_browser_hud.js     # Concave inner-corner bleed fillets & HTML5 fullscreen bridge
-│       │   ├── native_window.rs         # DWM Acrylic, WindowMorpher, bounded WinRT GSMTC
-│       │   ├── win_hotkey.rs            # Native Win32 WH_KEYBOARD_LL hook (Win + Space)
-│       │   ├── search_index.rs          # Fuzzy app/file/folder indexer & Win32 launcher
-│       │   ├── bookmarks.rs             # Cross-browser bookmark & offline favicon extractor
-│       │   └── audio_beat.rs            # Real-time WASAPI loopback bass-beat tracker
+│       │   ├── native_window.rs         # DWM Acrylic & WindowMorpher
+│       │   ├── toast_notify.rs          # WinRT clickable Windows Toast notifications
+│       │   └── win_hotkey.rs            # Native Win32 WH_KEYBOARD_LL hook (Alt + Space & Esc)
 │       ├── Cargo.toml                   # Rust dependencies
-│       └── tauri.conf.json              # 4-window config + bundled aiden-engine sidecar
+│       └── tauri.conf.json              # 2-window config + bundled aiden-engine sidecar
 ├── RELEASE_WORKFLOW.md           # Full PyInstaller + Tauri build & GitHub Release SOP
 └── README.md
 ```
@@ -273,23 +256,21 @@ AIDEN_assistant/
 
 | Action | Trigger | Behavior |
 | :--- | :--- | :--- |
-| **Wake / Toggle AIDEN** | **`Win + Space`**, `Ctrl + Shift + Space`, or click Living Cube | Blooms the Liquid Glass pill in the upper third, or minimizes it back to the 68×68 PiP cube |
-| **Navigate Search Tray** | `↑` / `↓` | Move selection across Apps, Bookmarks, and Folders & Files |
-| **Send / Launch** | `Enter` | Opens the highlighted search result, or sends your message to AIDEN |
-| **Run as Admin / Newline** | `Shift + Enter` | Launches the selected app/item elevated as Administrator; when typing a prompt, inserts a newline and dismisses the search tray |
-| **Reveal in Folder / Copy URL** | `Ctrl + Enter` | Opens File Explorer selecting the file/folder (resolves `.lnk` shortcuts to their real `.exe` target), or copies a bookmark URL to clipboard |
+| **Wake / Restore / Sleep** | **`Alt + Space`** or `Ctrl + Shift + Space` | Blooms the Liquid Glass pill when asleep or in Standby; when visible, triggers **Full Sleep** (cancels active tasks & clears session) |
+| **Send Prompt** | `Enter` | Sends your message to AIDEN |
+| **Insert Newline** | `Shift + Enter` | Inserts a newline while writing a multi-line prompt |
 | **Open Link in Aiden / External** | Click / **`Shift + Click`** on chat card links | Normal clicks open inside **Aiden Browser** (`960×600`); `Shift + Click` or the `↗` bar button opens your OS default browser |
-| **Return from Aiden Browser** | `← Return to chat` or `Esc` | Destroys the child `aiden_browser` WebView completely and morphs smoothly back to chat |
-| **Minimize to PiP Cube** | `Ctrl + M` or top-right minimize button | Collapses the pill into the draggable 68×68 living companion cube while preserving chat history |
-| **Close / Sleep AIDEN** | `Esc`, top-left `×`, or sleep shortcut | Consolidates session memory and transitions AIDEN to her asleep 68×68 cube (preserving active Antigravity jobs) |
+| **Return from Aiden Browser** | `← Return to chat` | Destroys the child `aiden_browser` WebView completely and morphs smoothly back to chat |
+| **Standby (Soft-Hide)** | `Esc` (works even unfocused), `Ctrl + M`, or top-right minimize button | Smoothly hides the pill while keeping AIDEN awake, session intact, and background tasks running (toast notifies on completion) |
+| **Close / Full Sleep** | Top-left `×` (or `Alt + Space` while visible) | Consolidates session memory, cancels active tasks, clears session, and parks AIDEN at 0 wakeups/sec |
 | **Open Launcher** | Left-click System Tray icon | Opens Authentication, Integrations, Preferences, and Memory Manager |
-| **Engine Controls / Exit** | Right-click System Tray icon | Quick **Open**, **Boot up**, **Restart**, **Shutdown**, or complete **Exit** |
+| **Tray Status / Engine Controls** | Right-click System Tray icon | Shows **`● AIDEN is working`** (click to restore chat), **Open Launcher**, **Boot up**, **Restart**, **Shutdown**, or **Exit** |
 
 ---
 
 ## 🪟 Tiling Window Managers (GlazeWM Setup)
 
-If you use [GlazeWM](https://github.com/glzr-io/glazewm), add an ignore rule in `~/.glzr/glazewm/config.yaml` so GlazeWM does not tile AIDEN's Launcher, Floating Pill, or PiP overlay windows (`AIDEN`, `AIDEN Chat`, `AIDEN Bubble`, `AIDEN Headphones`):
+If you use [GlazeWM](https://github.com/glzr-io/glazewm), add an ignore rule in `~/.glzr/glazewm/config.yaml` so GlazeWM does not tile AIDEN's Launcher or Floating Pill windows (`AIDEN`, `AIDEN Chat`):
 
 ```yaml
 window_rules:
@@ -316,7 +297,7 @@ glazewm command wm-reload-config
 * **Node.js**: `v20+` and `npm`
 * **Rust**: `1.85+` (Rust Edition 2024) via [rustup.rs](https://rustup.rs/)
 * **C++ Build Tools**: Visual Studio C++ Build Tools (required for Rust and bundled `rusqlite`)
-* **Optional**: [Everything](https://www.voidtools.com/) + `es.exe` CLI for instant local file/folder search in the Spotlight tray, and Google **Antigravity CLI (`agy.exe`)** for background Work Mode delegation
+* **Optional**: Google **Antigravity CLI (`agy.exe`)** for background Work Mode delegation
 
 ### 1. Clone & Set Up Backend
 ```powershell
@@ -335,7 +316,7 @@ npm install
 npm run tauri dev
 ```
 
-This launches the Vite dev server (`http://localhost:1420/`), compiles the Rust/Tauri shell, auto-boots the Python AI engine on WebSocket port `8765`, and opens the Launcher + Living PiP Cube.
+This launches the Vite dev server (`http://localhost:1420/`), compiles the Rust/Tauri shell, auto-boots the Python AI engine on WebSocket port `8765`, and opens the Launcher.
 
 ### 3. Production Installers & Releases
 Packaging a standalone `.exe` (NSIS) and `.msi` (WiX) requires compiling the frozen Python sidecar (`backend/aiden-engine.spec`) before running `npm run tauri build`. See [**RELEASE_WORKFLOW.md**](RELEASE_WORKFLOW.md) for the complete step-by-step build, archiving, and GitHub Release procedure.

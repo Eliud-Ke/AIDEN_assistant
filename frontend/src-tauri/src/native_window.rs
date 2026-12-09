@@ -5,10 +5,6 @@ use std::sync::{
 };
 use windows::{
     core::Result,
-    Media::Control::{
-        GlobalSystemMediaTransportControlsSessionManager,
-        GlobalSystemMediaTransportControlsSessionPlaybackStatus,
-    },
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM},
         Graphics::Dwm::{
@@ -16,7 +12,6 @@ use windows::{
             DWMWINDOWATTRIBUTE, DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE,
         },
         System::{
-            Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
             Threading::{AttachThreadInput, GetCurrentThreadId},
             WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
         },
@@ -27,98 +22,18 @@ use windows::{
             DefWindowProcW, DeferWindowPos, EndDeferWindowPos, GetCursorPos, GetForegroundWindow,
             GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
             IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, SetLayeredWindowAttributes,
-            SetWindowLongPtrW, SetWindowPos, ShowWindow, ASFW_ANY, GWL_EXSTYLE, GWLP_WNDPROC,
-            HWND_TOPMOST, LWA_ALPHA, MA_NOACTIVATE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-            SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WM_MOUSEACTIVATE, WM_NCACTIVATE, WNDPROC,
-            WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+            SetWindowLongPtrW, SetWindowPos, ShowWindow, ASFW_ANY, GWL_EXSTYLE, GWL_STYLE,
+            GWLP_WNDPROC, HWND_TOPMOST, LWA_ALPHA, SC_KEYMENU, SC_MOUSEMENU, SM_CXVIRTUALSCREEN,
+            SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_FRAMECHANGED,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
+            WM_NCACTIVATE, WM_SYSCOMMAND, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_SYSMENU,
         },
     },
 };
 
 #[cfg(target_os = "windows")]
 static PREV_WNDPROC: AtomicUsize = AtomicUsize::new(0);
-
-#[cfg(target_os = "windows")]
-static DRAWER_PREV_WNDPROC: AtomicUsize = AtomicUsize::new(0);
-
-#[cfg(target_os = "windows")]
-unsafe extern "system" fn drawer_subclass_wndproc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    // Keep Windows 11 Acrylic vibrant while unfocused, and ensure clicks/scrolls inside
-    // the detached search drawer never steal keyboard focus from the Search or Ask pill.
-    if msg == WM_NCACTIVATE {
-        return unsafe { DefWindowProcW(hwnd, WM_NCACTIVATE, WPARAM(1), lparam) };
-    }
-    if msg == WM_MOUSEACTIVATE {
-        return LRESULT(MA_NOACTIVATE as isize);
-    }
-
-    let prev = DRAWER_PREV_WNDPROC.load(Ordering::Relaxed);
-    if prev != 0 {
-        let prev_fn: WNDPROC = unsafe { std::mem::transmute(prev) };
-        unsafe { CallWindowProcW(prev_fn, hwnd, msg, wparam, lparam) }
-    } else {
-        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-    }
-}
-
-#[cfg(target_os = "windows")]
-pub fn apply_native_drawer_chrome(hwnd: HWND, dark_mode: bool) -> Result<()> {
-    unsafe {
-        let margins = MARGINS {
-            cxLeftWidth: -1,
-            cxRightWidth: -1,
-            cyTopHeight: -1,
-            cyBottomHeight: -1,
-        };
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
-
-        let backdrop = DWM_SYSTEMBACKDROP_TYPE(3); // DWMSBT_TRANSIENTWINDOW (Acrylic)
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWINDOWATTRIBUTE(38),
-            &backdrop as *const _ as *const _,
-            std::mem::size_of_val(&backdrop) as u32,
-        );
-
-        let corner = DWM_WINDOW_CORNER_PREFERENCE(2); // DWMWCP_ROUND
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWINDOWATTRIBUTE(33),
-            &corner as *const _ as *const _,
-            std::mem::size_of_val(&corner) as u32,
-        );
-
-        let border_color: u32 = if dark_mode { 0x00383838 } else { 0x00D0D0D0 };
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWINDOWATTRIBUTE(34),
-            &border_color as *const _ as *const _,
-            std::mem::size_of_val(&border_color) as u32,
-        );
-
-        let dark = windows::core::BOOL(if dark_mode { 1 } else { 0 });
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWINDOWATTRIBUTE(20),
-            &dark as *const _ as *const _,
-            std::mem::size_of_val(&dark) as u32,
-        );
-
-        let prev = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
-        let my_proc = drawer_subclass_wndproc as *const () as usize as isize;
-        if prev != 0 && prev != my_proc {
-            DRAWER_PREV_WNDPROC.store(prev as usize, Ordering::Relaxed);
-            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, my_proc);
-        }
-    }
-    Ok(())
-}
 
 #[cfg(target_os = "windows")]
 unsafe extern "system" fn pill_subclass_wndproc(
@@ -131,6 +46,15 @@ unsafe extern "system" fn pill_subclass_wndproc(
     // This prevents Windows 11 Acrylic from collapsing to a flat opaque gray when unfocused!
     if msg == WM_NCACTIVATE {
         return unsafe { DefWindowProcW(hwnd, WM_NCACTIVATE, WPARAM(1), lparam) };
+    }
+
+    // Block Windows System Menu (Restore / Move / Size / Minimize / Maximize / Close)
+    // triggered by Alt release or Alt+Space on the frameless Chat Pill.
+    if msg == WM_SYSCOMMAND {
+        let cmd = (wparam.0 & 0xFFF0) as u32;
+        if cmd == SC_KEYMENU || cmd == SC_MOUSEMENU {
+            return LRESULT(0);
+        }
     }
 
     let prev = PREV_WNDPROC.load(Ordering::Relaxed);
@@ -190,7 +114,23 @@ pub fn apply_native_pill_chrome(hwnd: HWND, dark_mode: bool) -> Result<()> {
             std::mem::size_of_val(&dark) as u32,
         );
 
-        // 6. Subclass window to maintain active acrylic blur while unfocused
+        // 6. Strip WS_SYSMENU so Windows never opens a System Menu on Alt release
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let desired_style = style & !(WS_SYSMENU.0 as isize);
+        if desired_style != style {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, desired_style);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+
+        // 7. Subclass window to maintain active acrylic blur while unfocused & block SC_KEYMENU
         let prev = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
         if prev != 0 && prev != (pill_subclass_wndproc as *const () as usize as isize) {
             PREV_WNDPROC.store(prev as usize, Ordering::Relaxed);
@@ -1252,99 +1192,8 @@ pub fn allow_any_foreground_activation() {
     }
 }
 
-/// Computes physical `(x, y, width, height, flip_right)` for the 76x64 transparent
-/// comment bubble positioned beside the cube's top-left corner, auto-flipping to
-/// top-right when near the virtual screen's left boundary.
-pub fn compute_pip_bubble_rect(
-    cube_x: i32,
-    cube_y: i32,
-    cube_w: i32,
-    scale: f64,
-    bounds: (i32, i32, i32, i32),
-) -> (i32, i32, i32, i32, bool) {
-    let s = if scale > 0.1 { scale } else { 1.0 };
-    let bw_phys = (76.0 * s).round() as i32;
-    let bh_phys = (64.0 * s).round() as i32;
-    let (bx, by, bw, bh) = bounds;
-    let pad = (4.0 * s).round() as i32;
-
-    let left_x = cube_x - (51.0 * s).round() as i32;
-    let flip_right = left_x < bx + pad;
-    let raw_x = if flip_right {
-        cube_x + cube_w - (25.0 * s).round() as i32
-    } else {
-        left_x
-    };
-    let raw_y = cube_y - (36.0 * s).round() as i32;
-
-    let min_x = bx + pad;
-    let max_x = (bx + bw - bw_phys - pad).max(min_x);
-    let min_y = by + pad;
-    let max_y = (by + bh - bh_phys - pad).max(min_y);
-
-    (raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y), bw_phys, bh_phys, flip_right)
-}
-
-/// Computes physical `(x, y, width, height)` for the 128x122 transparent click-through
-/// Apple AirPods Max overlay aligned pixel-for-pixel around the 68x68 PiP cube
-/// (30px left/right margin, 40px top margin for drop/lift headroom, 14px bottom margin).
-pub fn compute_pip_headphones_rect(cube_x: i32, cube_y: i32, scale: f64) -> (i32, i32, i32, i32) {
-    let s = if scale > 0.1 { scale } else { 1.0 };
-    let hx = cube_x - (30.0 * s).round() as i32;
-    let hy = cube_y - (40.0 * s).round() as i32;
-    let hw = (128.0 * s).round() as i32;
-    let hh = (122.0 * s).round() as i32;
-    (hx, hy, hw, hh)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SpotifyMediaSnapshot {
-    pub running: bool,
-    pub playing: bool,
-    pub paused: bool,
-    pub has_track: bool,
-    pub track_key: String,
-}
-
-impl Default for SpotifyMediaSnapshot {
-    fn default() -> Self {
-        Self {
-            running: false,
-            playing: false,
-            paused: false,
-            has_track: false,
-            track_key: String::new(),
-        }
-    }
-}
-
-/// Returns true strictly for Spotify desktop/Store media sessions (ignoring browsers, VLC, etc.).
-pub fn is_spotify_app_id(app_id: &str) -> bool {
-    let lower = app_id.trim().to_ascii_lowercase();
-    if lower.is_empty() {
-        return false;
-    }
-    lower.contains("spotify")
-}
-
-/// Returns true when metadata corresponds to a real music track (ignoring blank sessions or ads).
-pub fn is_valid_music_track(title: &str, artist: &str) -> bool {
-    let t = title.trim();
-    let a = artist.trim();
-    if t.is_empty() {
-        return false;
-    }
-    let tl = t.to_ascii_lowercase();
-    if tl == "advertisement" || tl == "spotify" && a.is_empty() {
-        return false;
-    }
-    true
-}
-
 /// RAII guard for entering a WinRT Multi-Threaded Apartment (MTA) on the current thread.
-/// Automatically balances `RoInitialize(RO_INIT_MULTITHREADED)` with `RoUninitialize()`
-/// so pooled worker threads (such as Tokio's `spawn_blocking` pool) are never left
-/// permanently bound to MTA when other tasks on the pool need STA (e.g. Shell COM).
+/// Automatically balances `RoInitialize(RO_INIT_MULTITHREADED)` with `RoUninitialize()`.
 #[cfg(target_os = "windows")]
 pub struct WinRtMtaGuard {
     active: bool,
@@ -1352,9 +1201,6 @@ pub struct WinRtMtaGuard {
 
 #[cfg(target_os = "windows")]
 impl WinRtMtaGuard {
-    /// Returns `Some(guard)` if the current thread is now in WinRT MTA (`S_OK` or `S_FALSE`).
-    /// Returns `None` if the current thread is already an STA (`RPC_E_CHANGED_MODE`) or
-    /// initialization failed; in that case `RoUninitialize` must not be called.
     pub fn enter() -> Option<Self> {
         let hr = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
         if hr.is_ok() {
@@ -1374,279 +1220,9 @@ impl Drop for WinRtMtaGuard {
     }
 }
 
-#[cfg(target_os = "windows")]
-static GSMTC_COOLDOWN_UNTIL: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-
-#[cfg(target_os = "windows")]
-fn is_gsmtc_in_cooldown() -> bool {
-    if let Ok(mut guard) = GSMTC_COOLDOWN_UNTIL.lock() {
-        if let Some(until) = *guard {
-            if std::time::Instant::now() < until {
-                return true;
-            }
-            *guard = None;
-        }
-    }
-    false
-}
-
-#[cfg(target_os = "windows")]
-fn mark_gsmtc_timed_out() {
-    if let Ok(mut guard) = GSMTC_COOLDOWN_UNTIL.lock() {
-        *guard = Some(std::time::Instant::now() + std::time::Duration::from_secs(10));
-    }
-}
-
-/// Polls Windows GSMTC (`GlobalSystemMediaTransportControlsSessionManager`) filtered
-/// strictly to Spotify Desktop / Microsoft Store sessions.
-///
-/// Safe on EVERY thread and resilient to wedged Windows `NPSMSvc` sessions:
-/// 1. If invoked from an STA thread (such as Tauri's main UI thread), offloads to a clean
-///    MTA thread so WinRT async completion can never deadlock the Win32 message loop.
-/// 2. Never calls `IAsyncOperation::join()` (which waits `INFINITE`); every WinRT async
-///    call uses `when()` with a bounded timeout + `Cancel()`, plus a 10-second circuit-
-///    breaker cooldown if Windows' Now Playing Session Manager (`NPSMSvc`) is stalled.
-/// 3. Balances `RoInitialize`/`RoUninitialize` via `WinRtMtaGuard` so pooled worker threads
-///    are never left permanently bound to MTA.
-#[cfg(target_os = "windows")]
-pub fn get_spotify_media_snapshot() -> SpotifyMediaSnapshot {
-    if is_gsmtc_in_cooldown() {
-        return SpotifyMediaSnapshot::default();
-    }
-    if let Some(_guard) = WinRtMtaGuard::enter() {
-        return get_spotify_media_snapshot_mta();
-    }
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _guard = WinRtMtaGuard::enter();
-        let snap = get_spotify_media_snapshot_mta();
-        drop(_guard);
-        let _ = tx.send(snap);
-    });
-    rx.recv_timeout(std::time::Duration::from_millis(900))
-        .unwrap_or_default()
-}
-
-#[cfg(target_os = "windows")]
-fn get_spotify_media_snapshot_mta() -> SpotifyMediaSnapshot {
-    use std::time::Duration;
-
-    macro_rules! await_winrt_timeout {
-        ($op:expr, $timeout:expr) => {{
-            let (tx, rx) = std::sync::mpsc::channel();
-            if $op
-                .when(move |res| {
-                    let _ = tx.send(res);
-                })
-                .is_ok()
-            {
-                match rx.recv_timeout($timeout) {
-                    Ok(Ok(val)) => Ok(val),
-                    Ok(Err(_)) => Err(false),
-                    Err(_) => {
-                        let _ = $op.Cancel();
-                        Err(true)
-                    }
-                }
-            } else {
-                Err(false)
-            }
-        }};
-    }
-
-    let Ok(op) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync() else {
-        return SpotifyMediaSnapshot::default();
-    };
-    let manager = match await_winrt_timeout!(op, Duration::from_millis(500)) {
-        Ok(m) => m,
-        Err(timed_out) => {
-            if timed_out {
-                mark_gsmtc_timed_out();
-            }
-            return SpotifyMediaSnapshot::default();
-        }
-    };
-    let Ok(sessions) = manager.GetSessions() else {
-        return SpotifyMediaSnapshot::default();
-    };
-    let Ok(count) = sessions.Size() else {
-        return SpotifyMediaSnapshot::default();
-    };
-
-    let mut chosen: Option<SpotifyMediaSnapshot> = None;
-
-    for idx in 0..count {
-        let Ok(session) = sessions.GetAt(idx) else {
-            continue;
-        };
-        let app_id = session
-            .SourceAppUserModelId()
-            .map(|h| h.to_string_lossy())
-            .unwrap_or_default();
-        if !is_spotify_app_id(&app_id) {
-            continue;
-        }
-
-        let status = session
-            .GetPlaybackInfo()
-            .and_then(|info| info.PlaybackStatus())
-            .unwrap_or(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Closed);
-
-        let is_playing = status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
-        let is_paused = status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Paused;
-
-        let (title, artist) = session
-            .TryGetMediaPropertiesAsync()
-            .ok()
-            .and_then(|props_op| await_winrt_timeout!(props_op, Duration::from_millis(400)).ok())
-            .map(|props| {
-                let t = props.Title().map(|h| h.to_string_lossy()).unwrap_or_default();
-                let a = props.Artist().map(|h| h.to_string_lossy()).unwrap_or_default();
-                (t, a)
-            })
-            .unwrap_or_default();
-
-        let has_track = is_valid_music_track(&title, &artist);
-        let track_key = if has_track {
-            let t = title.trim();
-            let a = artist.trim();
-            if a.is_empty() {
-                t.to_string()
-            } else {
-                format!("{} — {}", t, a)
-            }
-        } else {
-            String::new()
-        };
-
-        let snap = SpotifyMediaSnapshot {
-            running: true,
-            playing: is_playing && has_track,
-            paused: is_paused && has_track,
-            has_track,
-            track_key,
-        };
-
-        if snap.playing {
-            return snap;
-        }
-        if chosen.is_none() {
-            chosen = Some(snap);
-        }
-    }
-
-    chosen.unwrap_or_default()
-}
-
-/// Classifies Spotify state transitions into cube reaction events:
-/// `"play"`, `"resume"`, `"pause"`, `"track_change"`, or `"stop"`.
-pub fn classify_spotify_event(
-    prev: Option<&SpotifyMediaSnapshot>,
-    curr: &SpotifyMediaSnapshot,
-) -> Option<&'static str> {
-    let Some(p) = prev else {
-        if curr.running && curr.playing && curr.has_track {
-            return Some("play");
-        }
-        return None;
-    };
-
-    if !curr.running {
-        if p.playing || p.paused {
-            return Some("stop");
-        }
-        return None;
-    }
-
-    if !p.playing && curr.playing && curr.has_track {
-        return Some(if p.paused { "resume" } else { "play" });
-    }
-
-    if p.playing && curr.paused {
-        return Some("pause");
-    }
-
-    if p.playing && !curr.playing && !curr.paused {
-        return Some("stop");
-    }
-
-    if p.playing
-        && curr.playing
-        && curr.has_track
-        && !p.track_key.is_empty()
-        && curr.track_key != p.track_key
-    {
-        return Some("track_change");
-    }
-
-    None
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PowerStatusSnapshot {
-    pub has_battery: bool,
-    pub plugged_in: bool,
-    pub percent: u8,
-}
-
-#[cfg(target_os = "windows")]
-pub fn get_system_power_snapshot() -> Option<PowerStatusSnapshot> {
-    unsafe {
-        let mut sps = SYSTEM_POWER_STATUS::default();
-        if GetSystemPowerStatus(&mut sps).is_err() {
-            return None;
-        }
-        let no_battery = (sps.BatteryFlag & 128) != 0 || sps.BatteryLifePercent == 255;
-        Some(PowerStatusSnapshot {
-            has_battery: !no_battery,
-            plugged_in: sps.ACLineStatus == 1,
-            percent: if no_battery {
-                100
-            } else {
-                sps.BatteryLifePercent.min(100)
-            },
-        })
-    }
-}
-
-/// Maps power transitions between two snapshots into a cube reaction event:
-/// `"plug_in"`, `"unplugged"`, `"low"`, or `"full"`.
-pub fn classify_battery_event(
-    prev: Option<PowerStatusSnapshot>,
-    curr: PowerStatusSnapshot,
-) -> Option<&'static str> {
-    if !curr.has_battery {
-        return None;
-    }
-    let p = prev?;
-    if !p.has_battery {
-        return None;
-    }
-    if !p.plugged_in && curr.plugged_in {
-        return Some("plug_in");
-    }
-    if p.plugged_in && !curr.plugged_in {
-        if curr.percent <= 20 {
-            return Some("low");
-        }
-        return Some("unplugged");
-    }
-    if !curr.plugged_in && curr.percent <= 20 && p.percent > 20 {
-        return Some("low");
-    }
-    if curr.plugged_in && curr.percent >= 100 && p.percent < 100 {
-        return Some("full");
-    }
-    None
-}
-
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
-    use super::{
-        clamp_origin_to_bounds, classify_battery_event, classify_spotify_event,
-        compute_delta_logical, compute_pip_bubble_rect, compute_pip_headphones_rect,
-        is_spotify_app_id, is_valid_music_track, PowerStatusSnapshot, SpotifyMediaSnapshot,
-    };
+    use super::{clamp_origin_to_bounds, compute_delta_logical};
 
     #[test]
     fn clamp_respects_multi_monitor_negative_origins() {
@@ -1658,157 +1234,9 @@ mod tests {
 
     #[test]
     fn delta_logical_accounts_for_hidpi_scale() {
-        // 68 logical px window at 1.5x DPI is 102x102 physical px centered at (151, 251)
         let (dx, dy, dist) = compute_delta_logical(301, 251, 100, 200, 202, 302, 1.5);
         assert!((dx - 100.0).abs() < 1e-6);
         assert!(dy.abs() < 1e-6);
         assert!((dist - 100.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn pip_bubble_rect_places_top_left_and_flips_on_left_edge() {
-        let bounds = (-1920, 0, 3840, 1080);
-        let (x, y, w, h, flip) = compute_pip_bubble_rect(800, 400, 68, 1.0, bounds);
-        assert_eq!((x, y, w, h, flip), (749, 364, 76, 64, false));
-
-        // Near negative multi-monitor left boundary: flips cleanly to right side of cube
-        let (fx, fy, fw, fh, flipped) = compute_pip_bubble_rect(-1905, 400, 68, 1.0, bounds);
-        assert_eq!((fx, fy, fw, fh, flipped), (-1862, 364, 76, 64, true));
-    }
-
-    #[test]
-    fn battery_classifier_detects_all_transitions_and_ignores_no_battery() {
-        let desktop = PowerStatusSnapshot { has_battery: false, plugged_in: true, percent: 100 };
-        assert_eq!(classify_battery_event(None, desktop), None);
-        assert_eq!(classify_battery_event(Some(desktop), desktop), None);
-
-        let dc_ok = PowerStatusSnapshot { has_battery: true, plugged_in: false, percent: 65 };
-        let ac_ok = PowerStatusSnapshot { has_battery: true, plugged_in: true, percent: 65 };
-        let ac_full = PowerStatusSnapshot { has_battery: true, plugged_in: true, percent: 100 };
-        let dc_21 = PowerStatusSnapshot { has_battery: true, plugged_in: false, percent: 21 };
-        let dc_low = PowerStatusSnapshot { has_battery: true, plugged_in: false, percent: 20 };
-
-        assert_eq!(classify_battery_event(Some(dc_ok), ac_ok), Some("plug_in"));
-        assert_eq!(classify_battery_event(Some(ac_ok), dc_ok), Some("unplugged"));
-        assert_eq!(classify_battery_event(Some(dc_21), dc_low), Some("low"));
-        assert_eq!(classify_battery_event(Some(ac_ok), dc_low), Some("low"));
-        assert_eq!(classify_battery_event(Some(ac_ok), ac_full), Some("full"));
-        assert_eq!(classify_battery_event(Some(dc_ok), dc_ok), None);
-    }
-
-    #[test]
-    fn pip_headphones_rect_centers_around_cube_at_hidpi() {
-        assert_eq!(compute_pip_headphones_rect(800, 400, 1.0), (770, 360, 128, 122));
-        assert_eq!(compute_pip_headphones_rect(800, 400, 1.5), (755, 340, 192, 183));
-    }
-
-    #[test]
-    fn spotify_filter_and_classifier_handle_full_lifecycle() {
-        assert!(is_spotify_app_id("Spotify.exe"));
-        assert!(is_spotify_app_id("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"));
-        assert!(!is_spotify_app_id("chrome.exe"));
-        assert!(!is_spotify_app_id("msedge.exe"));
-        assert!(!is_spotify_app_id("vlc.exe"));
-        assert!(!is_spotify_app_id(""));
-
-        assert!(is_valid_music_track("Midnight City", "M83"));
-        assert!(!is_valid_music_track("", "M83"));
-        assert!(!is_valid_music_track("Advertisement", ""));
-        assert!(!is_valid_music_track("Spotify", ""));
-
-        let closed = SpotifyMediaSnapshot::default();
-        let idle = SpotifyMediaSnapshot { running: true, ..Default::default() };
-        let playing_a = SpotifyMediaSnapshot {
-            running: true,
-            playing: true,
-            paused: false,
-            has_track: true,
-            track_key: "Midnight City — M83".to_string(),
-        };
-        let playing_b = SpotifyMediaSnapshot {
-            running: true,
-            playing: true,
-            paused: false,
-            has_track: true,
-            track_key: "Instant Crush — Daft Punk".to_string(),
-        };
-        let paused_b = SpotifyMediaSnapshot {
-            running: true,
-            playing: false,
-            paused: true,
-            has_track: true,
-            track_key: "Instant Crush — Daft Punk".to_string(),
-        };
-
-        assert_eq!(classify_spotify_event(None, &closed), None);
-        assert_eq!(classify_spotify_event(None, &playing_a), Some("play"));
-        assert_eq!(classify_spotify_event(Some(&idle), &playing_a), Some("play"));
-        assert_eq!(classify_spotify_event(Some(&playing_a), &playing_b), Some("track_change"));
-        assert_eq!(classify_spotify_event(Some(&playing_b), &paused_b), Some("pause"));
-        assert_eq!(classify_spotify_event(Some(&paused_b), &playing_b), Some("resume"));
-        assert_eq!(classify_spotify_event(Some(&paused_b), &closed), Some("stop"));
-        assert_eq!(classify_spotify_event(Some(&playing_b), &closed), Some("stop"));
-        assert_eq!(classify_spotify_event(Some(&playing_b), &playing_b), None);
-    }
-
-    #[test]
-    fn get_spotify_media_snapshot_never_deadlocks_on_sta_thread() {
-        use std::sync::mpsc;
-        use std::time::Duration;
-        use windows::Win32::System::Com::{
-            CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
-        };
-
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            // Simulate Tauri's main Win32 UI thread: COM STA with no message pump running
-            // during a synchronous WinRT call. Previously this deadlocked forever inside
-            // IAsyncOperation::join() -> WaitForSingleObject(INFINITE).
-            let init_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
-            let snap = super::get_spotify_media_snapshot();
-            if init_ok {
-                unsafe { CoUninitialize() };
-            }
-            let _ = tx.send(snap);
-        });
-
-        let snap = rx
-            .recv_timeout(Duration::from_secs(3))
-            .expect("get_spotify_media_snapshot deadlocked on an STA thread!");
-        // Snapshot should be a valid, well-formed struct (playing implies running & has_track)
-        if snap.playing {
-            assert!(snap.running && snap.has_track);
-        }
-    }
-
-    #[test]
-    fn get_spotify_media_snapshot_leaves_pooled_thread_clean_for_sta() {
-        use std::sync::mpsc;
-        use std::time::Duration;
-        use windows::Win32::System::Com::{
-            CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
-        };
-
-        let (tx, rx) = mpsc::channel();
-        let handle = std::thread::spawn(move || {
-            let _ = super::get_spotify_media_snapshot();
-            // After returning, a pooled worker thread must not be stuck in MTA mode
-            let sta_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-            let ok = sta_hr.is_ok();
-            if ok {
-                unsafe { CoUninitialize() };
-            }
-            let _ = tx.send((ok, sta_hr));
-        });
-
-        let (ok, sta_hr) = rx
-            .recv_timeout(Duration::from_secs(3))
-            .expect("get_spotify_media_snapshot hung on a clean worker thread!");
-        handle.join().expect("worker thread panicked");
-        assert!(
-            ok,
-            "Thread was left poisoned in MTA mode after get_spotify_media_snapshot: {:?}",
-            sta_hr
-        );
     }
 }

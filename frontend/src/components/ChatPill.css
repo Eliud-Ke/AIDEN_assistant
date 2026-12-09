@@ -251,7 +251,7 @@
   letter-spacing: inherit;
 }
 
-/* Real Shining Animated Apple-Style 2D Cursor */
+/* Simple stepped 2D caret (repaints only 2x/sec instead of 60-144Hz over DWM Acrylic) */
 .siri-shining-cursor {
   position: absolute;
   top: 0;
@@ -261,12 +261,8 @@
   background-color: rgba(255, 255, 255, 0.95);
   border-radius: 1px;
   pointer-events: none;
-  box-shadow: 
-    0 0 5px rgba(255, 255, 255, 0.65),
-    0 0 10px rgba(255, 245, 225, 0.35);
-  animation: siriCaretBlink 1.1s infinite ease-in-out;
+  animation: siriCaretBlink 1.06s steps(1, end) infinite;
   z-index: 3;
-  will-change: transform, opacity;
   transition: transform 0.035s ease-out;
 }
 
@@ -323,11 +319,11 @@
 }
 
 @keyframes siriCaretBlink {
-  0%, 100% {
+  0%, 49% {
     opacity: 0.95;
   }
-  50% {
-    opacity: 0.25;
+  50%, 100% {
+    opacity: 0;
   }
 }
 

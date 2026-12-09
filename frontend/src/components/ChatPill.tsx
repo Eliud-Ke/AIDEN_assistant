@@ -13,8 +13,6 @@ import { SpotifyAlbumsCard, SpotifyAlbumsCardData, SpotifyAlbumItem } from "./Sp
 import { SpotifyPlaylistsCard, SpotifyPlaylistsCardData, SpotifyPlaylistItem } from "./SpotifyPlaylistsCard";
 import { SpotifyLibraryPlaylistsCard, SpotifyLibraryPlaylistsCardData } from "./SpotifyLibraryPlaylistsCard";
 import { MarkdownContent } from "./MarkdownContent";
-import { PipSquareEyes } from "./PipSquareEyes";
-import { ConjoinedSearchTray, SearchItem } from "./SearchDrawer";
 import { AntigravityWorkCard, AgyWorkJobState } from "./AntigravityWorkCard";
 import { AntigravityPlanCard, AgyPlanJobState } from "./AntigravityPlanCard";
 import { FileAgentCard, FileAgentJobState, FileAgentTreeEdge, FileAgentTreeNode } from "./FileAgentCard";
@@ -26,33 +24,6 @@ import {
   openInAidenBrowser,
 } from "../utils/aidenBrowser";
 import "./ChatPill.css";
-
-interface UnifiedSearchResponse {
-  query: string;
-  mode: "recents" | "search";
-  recents: SearchItem[];
-  apps: SearchItem[];
-  bookmarks: SearchItem[];
-  files: SearchItem[];
-  everythingAvailable: boolean;
-}
-
-const SEARCH_AUTO_THRESHOLD = 4;
-
-function computeSearchDrawerHeight(res: UnifiedSearchResponse): number {
-  if (res.mode === "recents") {
-    if (res.recents.length === 0) return 146;
-    return Math.min(360, Math.max(56, 16 + res.recents.length * 40));
-  }
-  const apps = res.apps ?? [];
-  const bookmarks = res.bookmarks ?? [];
-  const files = res.files ?? [];
-  const groupCount =
-    (apps.length > 0 ? 1 : 0) + (bookmarks.length > 0 ? 1 : 0) + (files.length > 0 ? 1 : 0);
-  const rows = apps.length + bookmarks.length + files.length;
-  const dividerGap = groupCount > 1 ? (groupCount - 1) * 9 : 0;
-  return Math.min(380, Math.max(56, 16 + rows * 40 + dividerGap));
-}
 
 export type PipPhase = "max" | "to-pip" | "pip" | "to-max";
 
@@ -250,6 +221,7 @@ interface ChatPillProps {
   onMinimizeToPip?: (restoreH: number) => void;
   onMaximizeFromPip?: () => void;
   winMinimizeRef?: React.MutableRefObject<(() => void) | null>;
+  escStandbyRef?: React.MutableRefObject<(() => void) | null>;
   agyPlanJob?: AgyPlanJobState | null;
   onStopAgyPlan?: (planId: string) => void;
   agyWorkJob?: AgyWorkJobState | null;
@@ -1259,13 +1231,14 @@ export const ChatPill: React.FC<ChatPillProps> = ({
   isBackendOnline = true,
   pipPhase = "max",
   onMinimizeToPip,
-  onMaximizeFromPip,
+  onMaximizeFromPip: _onMaximizeFromPip,
   winMinimizeRef,
+  escStandbyRef,
   agyPlanJob = null,
   onStopAgyPlan,
   agyWorkJob = null,
-  agyDoneSeq = 0,
-  agyFailedSeq = 0,
+  agyDoneSeq: _agyDoneSeq = 0,
+  agyFailedSeq: _agyFailedSeq = 0,
   proactiveTurnKind = null,
   onDismissAgyCard,
   onStopAgyTask,
@@ -1400,17 +1373,11 @@ export const ChatPill: React.FC<ChatPillProps> = ({
 
   const [isMultiline, setIsMultiline] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [drawerForceOpen, setDrawerForceOpen] = useState(false);
-  const [drawerSelectedIndex, setDrawerSelectedIndex] = useState(-1);
-  const [searchResult, setSearchResult] = useState<UnifiedSearchResponse | null>(null);
-  const searchReqGenRef = useRef<number>(0);
-  const searchDebounceRef = useRef<number | null>(null);
-  const drawerVisiblePrevRef = useRef<boolean>(false);
   const [isHovered, setIsHovered] = useState(false);
   const [isInputFocused, setIsInputFocused] = useState(false);
-  const [isPipDragging, setIsPipDragging] = useState(false);
-  const [isPipDimmed, setIsPipDimmed] = useState(false);
-  const [pipRimTone, setPipRimTone] = useState<"none" | "green" | "red" | "amber" | "music" | "work_green">("none");
+  const [isPipDragging] = useState(false);
+  const [isPipDimmed] = useState(false);
+  const [pipRimTone] = useState<"none" | "green" | "red" | "amber" | "music" | "work_green">("none");
   const [announcementBlockPulse, setAnnouncementBlockPulse] = useState(false);
   const announcementBlockTimerRef = useRef<number | null>(null);
   const [attachedImages, setAttachedImages] = useState<AttachedImageItem[]>([]);
@@ -1428,19 +1395,9 @@ export const ChatPill: React.FC<ChatPillProps> = ({
   const hasFollowupPending = Boolean(
     followupThinkingPrompt || (followupThinkingImages && followupThinkingImages.length > 0)
   );
-
-  const handleDragVisualChange = useCallback((dragging: boolean, dimmed: boolean) => {
-    setIsPipDragging((prev) => (prev !== dragging ? dragging : prev));
-    setIsPipDimmed((prev) => (prev !== dimmed ? dimmed : prev));
-  }, []);
-
-  useEffect(() => {
-    if (pipPhase === "max") {
-      setIsPipDragging(false);
-      setIsPipDimmed(false);
-      setPipRimTone("none");
-    }
-  }, [pipPhase]);
+  void _onMaximizeFromPip;
+  void _agyDoneSeq;
+  void _agyFailedSeq;
   const followupInputRef = useRef<HTMLTextAreaElement>(null);
   const pillInputRef = useRef<HTMLTextAreaElement>(null);
   const lastIdleReportedHRef = useRef<number>(60);
@@ -1748,9 +1705,6 @@ export const ChatPill: React.FC<ChatPillProps> = ({
     });
     if (addedIds.length > 0) {
       setIsPlusTrayOpen(false);
-      setDrawerForceOpen(false);
-      setDrawerSelectedIndex(-1);
-      setSearchResult(null);
       window.requestAnimationFrame(() => {
         window.requestAnimationFrame(() => {
           setAttachedImages((prev) =>
@@ -2137,12 +2091,8 @@ export const ChatPill: React.FC<ChatPillProps> = ({
   }, []);
 
   const triggerMinimizeToPipRef = useRef<() => void>(() => {});
-  const closeSearchDrawerRef = useRef<() => boolean>(() => false);
 
   const sleepUi = useCallback(() => {
-    setDrawerForceOpen(false);
-    setDrawerSelectedIndex(-1);
-    setSearchResult(null);
     setIsHovered(false);
     setIsInputFocused(false);
     pillInputRef.current?.blur();
@@ -2152,7 +2102,7 @@ export const ChatPill: React.FC<ChatPillProps> = ({
     }
   }, [isAwake, onToggleSleep]);
 
-  // Global key listener: Ctrl+M to minimize, Space to exit voice, Escape to sleep,
+  // Global key listener: Escape / Ctrl+M to soft-hide (keeps tasks & session alive),
   // plus zero-click Type-Anywhere & Ctrl+V capture into Search/Ask or Ask Aiden
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
@@ -2162,30 +2112,15 @@ export const ChatPill: React.FC<ChatPillProps> = ({
         !e.altKey &&
         (e.key.toLowerCase() === "m" || e.code === "KeyM")
       ) {
-        if (pillMode === "responding" && isAwake && pipPhase === "max") {
+        if (isAwake && pipPhase === "max") {
           e.preventDefault();
           triggerMinimizeToPipRef.current();
           return;
         }
       }
-      if (e.key === " " || e.code === "Space") {
-        if (pillMode === "responding" && voiceActive) {
-          e.preventDefault();
-          toggleVoiceMode(false);
-          return;
-        }
-      }
       if (e.key === "Escape") {
         e.preventDefault();
-        if (browserSession && onCloseBrowser) {
-          onCloseBrowser();
-        } else if (voiceActive) {
-          toggleVoiceMode(false);
-        } else if (closeSearchDrawerRef.current()) {
-          return;
-        } else {
-          sleepUi();
-        }
+        triggerMinimizeToPipRef.current();
         return;
       }
 
@@ -2558,11 +2493,7 @@ export const ChatPill: React.FC<ChatPillProps> = ({
       followupInputRef.current.style.height = "";
       followupInputRef.current.scrollTop = 0;
     }
-    if (
-      !shouldShowSearchDrawer &&
-      !hasActiveImages &&
-      lastIdleReportedHRef.current !== 60
-    ) {
+    if (!hasActiveImages && lastIdleReportedHRef.current !== 60) {
       lastIdleReportedHRef.current = 60;
       if (pillMode === "idle" && !voiceActive && onHeightChange) {
         onHeightChange(60, 160);
@@ -2601,7 +2532,7 @@ export const ChatPill: React.FC<ChatPillProps> = ({
       const nextPillH = isMulti ? Math.min(198, Math.max(60, Math.ceil(targetH + 34))) : 60;
       lastTextareaIdleHRef.current = nextPillH;
       const totalIdleH = nextPillH + (hasActiveImages ? 60 : 0);
-      if (!shouldShowSearchDrawer && pillMode === "idle" && !voiceActive && onHeightChange) {
+      if (pillMode === "idle" && !voiceActive && onHeightChange) {
         if (Math.abs(totalIdleH - lastIdleReportedHRef.current) >= 2) {
           lastIdleReportedHRef.current = totalIdleH;
           onHeightChange(totalIdleH, 160);
@@ -2622,129 +2553,12 @@ export const ChatPill: React.FC<ChatPillProps> = ({
     }
   }, [inputText, showReplyWindow, isAwake, userPrompt, pillMode, voiceActive]);
 
-  // =========================================================================
-  // CONJOINED RAYCAST-STYLE SEARCH TRAY (4-char threshold + ↓ force-open)
-  // =========================================================================
-  const isSearchEligible = Boolean(
-    isAwake &&
-      pipPhase === "max" &&
-      pillMode === "idle" &&
-      !voiceActive &&
-      !isSubmitting &&
-      !isMultiline &&
-      !hasActiveImages &&
-      !inputText.includes("\n")
-  );
-  const trimmedSearchQuery = inputText.trim();
-  const drawerItems: SearchItem[] = searchResult
-    ? searchResult.mode === "recents"
-      ? searchResult.recents
-      : [...searchResult.apps, ...(searchResult.bookmarks ?? []), ...searchResult.files]
-    : [];
-  const searchMatchesCurrentQuery = Boolean(
-    searchResult &&
-      ((trimmedSearchQuery.length === 0 && searchResult.mode === "recents") ||
-        (trimmedSearchQuery.length > 0 &&
-          searchResult.mode === "search" &&
-          searchResult.query.toLowerCase() === trimmedSearchQuery.toLowerCase()))
-  );
-  const shouldShowSearchDrawer = Boolean(
-    isSearchEligible &&
-      searchMatchesCurrentQuery &&
-      (trimmedSearchQuery.length === 0
-        ? drawerForceOpen
-        : trimmedSearchQuery.length < SEARCH_AUTO_THRESHOLD
-        ? drawerForceOpen && drawerItems.length > 0
-        : drawerItems.length > 0)
-  );
-
-  const runUnifiedSearch = useCallback(
-    async (queryStr: string, includeFiles: boolean, autoSelectFirst: boolean) => {
-      const gen = ++searchReqGenRef.current;
-      try {
-        const res = await invoke<UnifiedSearchResponse>("search_unified", {
-          query: queryStr,
-          includeFiles,
-        });
-        if (gen !== searchReqGenRef.current) return;
-        setSearchResult(res);
-        const total =
-          res.mode === "recents"
-            ? res.recents.length
-            : res.apps.length + (res.bookmarks?.length ?? 0) + res.files.length;
-        if (autoSelectFirst && total > 0) {
-          setDrawerSelectedIndex(0);
-        } else {
-          setDrawerSelectedIndex((prev) => (prev >= total ? total - 1 : prev));
-        }
-      } catch {
-        // Ignore outside Tauri
-      }
-    },
-    []
-  );
-
-  // Trigger unified single-pass live search whenever query passes 4-char threshold or drawer is force-opened
+  // Morph the AIDEN HWND height seamlessly when multiline text or image strip opens/closes
   useEffect(() => {
-    if (searchDebounceRef.current !== null) {
-      window.clearTimeout(searchDebounceRef.current);
-      searchDebounceRef.current = null;
-    }
-
-    if (!isSearchEligible) {
-      setDrawerForceOpen(false);
-      setDrawerSelectedIndex(-1);
-      setSearchResult(null);
-      return;
-    }
-
-    const q = trimmedSearchQuery;
-    if (q.length === 0) {
-      if (drawerForceOpen) {
-        runUnifiedSearch("", false, false);
-      } else {
-        setSearchResult(null);
-        setDrawerSelectedIndex(-1);
-      }
-      return;
-    }
-
-    if (q.length < SEARCH_AUTO_THRESHOLD && !drawerForceOpen) {
-      setSearchResult(null);
-      setDrawerSelectedIndex(-1);
-      return;
-    }
-
-    // Single-pass unified search (Apps + Files arrive together — zero split pop-in):
-    // Immediate when opening; 16ms frame-coalesced while continuing to type.
-    const wantFiles = q.length >= 2;
-    if (!drawerVisiblePrevRef.current) {
-      runUnifiedSearch(q, wantFiles, false);
-    } else {
-      searchDebounceRef.current = window.setTimeout(() => {
-        searchDebounceRef.current = null;
-        runUnifiedSearch(q, wantFiles, false);
-      }, 16);
-    }
-
-    return () => {
-      if (searchDebounceRef.current !== null) {
-        window.clearTimeout(searchDebounceRef.current);
-        searchDebounceRef.current = null;
-      }
-    };
-  }, [isSearchEligible, trimmedSearchQuery, drawerForceOpen, runUnifiedSearch]);
-
-  // Morph the single conjoined AIDEN HWND height seamlessly when the app tray or image strip opens/closes
-  useEffect(() => {
-    drawerVisiblePrevRef.current = shouldShowSearchDrawer;
     if (browserSession || pillMode !== "idle" || voiceActive || !onHeightChange) return;
     const baseBarH = isMultiline ? Math.max(60, lastTextareaIdleHRef.current) : 60;
     const imgStripH = hasActiveImages ? 60 : 0;
-    const desiredH =
-      shouldShowSearchDrawer && searchResult
-        ? 60 + 1 + computeSearchDrawerHeight(searchResult)
-        : baseBarH + imgStripH;
+    const desiredH = baseBarH + imgStripH;
     if (Math.abs(desiredH - lastIdleReportedHRef.current) >= 2) {
       lastIdleReportedHRef.current = desiredH;
       onHeightChange(desiredH, 210);
@@ -2754,93 +2568,16 @@ export const ChatPill: React.FC<ChatPillProps> = ({
     voiceActive,
     isMultiline,
     hasActiveImages,
-    shouldShowSearchDrawer,
-    searchResult,
     onHeightChange,
     browserSession,
   ]);
 
-  const triggerLaunchSearchItem = useCallback(
-    (chosen: SearchItem, reveal: boolean, runAsAdmin: boolean) => {
-      const slimItem = { ...chosen, iconDataUrl: null };
-      setInputText("");
-      inputTextRef.current = "";
-      setDrawerForceOpen(false);
-      setDrawerSelectedIndex(-1);
-      setSearchResult(null);
-      resetTextarea();
-      sleepUi();
-      invoke("launch_search_item", {
-        item: slimItem,
-        revealInExplorer: reveal,
-        runAsAdmin,
-      }).catch(() => {});
-    },
-    [sleepUi]
-  );
-
-  closeSearchDrawerRef.current = () => {
-    if (isPlusTrayOpen) {
-      setIsPlusTrayOpen(false);
-      return true;
-    }
-    if (!shouldShowSearchDrawer) return false;
-    setDrawerForceOpen(false);
-    setDrawerSelectedIndex(-1);
-    setSearchResult(null);
-    return true;
-  };
-
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // Down Arrow: force-open drawer (empty -> Recents, <4 chars -> short query) or step through rows
-    if (e.key === "ArrowDown" && isSearchEligible) {
-      const atEnd = !isMultiline || (e.currentTarget.selectionStart ?? 0) >= inputText.length;
-      if (atEnd) {
-        e.preventDefault();
-        if (!shouldShowSearchDrawer) {
-          setDrawerForceOpen(true);
-          runUnifiedSearch(trimmedSearchQuery, trimmedSearchQuery.length >= 2, true);
-        } else if (drawerItems.length > 0) {
-          setDrawerSelectedIndex((prev) => (prev < drawerItems.length - 1 ? prev + 1 : 0));
-        }
-        return;
-      }
-    }
-
-    // Up Arrow: navigate up rows -> back to "Search or Ask" -> close force-opened drawer
-    if (e.key === "ArrowUp" && shouldShowSearchDrawer) {
-      e.preventDefault();
-      if (drawerSelectedIndex > 0) {
-        setDrawerSelectedIndex((prev) => prev - 1);
-      } else if (drawerSelectedIndex === 0) {
-        setDrawerSelectedIndex(-1);
-      } else if (drawerSelectedIndex === -1 && drawerForceOpen) {
-        setDrawerForceOpen(false);
-      }
-      return;
-    }
-
-    // Enter: launch/admin-launch highlighted tray item, insert newline + kill tray on Shift+Enter in command bar, or send to AIDEN
     if (e.key === "Enter") {
-      if (shouldShowSearchDrawer && drawerSelectedIndex >= 0 && drawerItems[drawerSelectedIndex]) {
-        e.preventDefault();
-        const chosen = drawerItems[drawerSelectedIndex];
-        const reveal = e.ctrlKey || e.metaKey;
-        const runAsAdmin = e.shiftKey && !reveal;
-        triggerLaunchSearchItem(chosen, reveal, runAsAdmin);
-        return;
-      }
       if (e.shiftKey) {
-        // Shift+Enter on "Search or Ask" command bar: insert native newline & immediately kill app tray!
-        setDrawerForceOpen(false);
-        setDrawerSelectedIndex(-1);
-        setSearchResult(null);
         return;
       }
       e.preventDefault();
-      setDrawerForceOpen(false);
-      setDrawerSelectedIndex(-1);
-      setSearchResult(null);
       handleSend();
       return;
     }
@@ -2848,15 +2585,7 @@ export const ChatPill: React.FC<ChatPillProps> = ({
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      if (isPlusTrayOpen) {
-        setIsPlusTrayOpen(false);
-      } else if (shouldShowSearchDrawer) {
-        setDrawerForceOpen(false);
-        setDrawerSelectedIndex(-1);
-        setSearchResult(null);
-      } else {
-        sleepUi();
-      }
+      triggerMinimizeToPip();
     }
   };
 
@@ -2879,9 +2608,6 @@ export const ChatPill: React.FC<ChatPillProps> = ({
       }, 1150);
       return;
     }
-    setDrawerForceOpen(false);
-    setDrawerSelectedIndex(-1);
-    setSearchResult(null);
     setIsPlusTrayOpen(false);
     setAttachedImages([]);
     setIsSubmitting(true);
@@ -2986,22 +2712,28 @@ export const ChatPill: React.FC<ChatPillProps> = ({
   };
 
   const triggerMinimizeToPip = useCallback(() => {
-    if (!onMinimizeToPip || !isAwake || pillMode !== "responding") return;
+    if (!onMinimizeToPip || !isAwake) return;
     if (pipPhase === "pip" || pipPhase === "to-pip") return;
-    const stillControls = isInputFocused || inputText.length > 0 || hasActiveImages;
-    const fallbackH = lastReportedHRef.current || 280;
-    const restoreH = isMultiTurnMode
-      ? 620
-      : Math.min(
-          620,
-          Math.max(
-            stillControls ? 180 : 128,
-            stillControls || !isControlsVisible ? fallbackH : fallbackH - 90
-          )
-        );
+    let restoreH = 60;
+    if (pillMode === "responding") {
+      const stillControls = isInputFocused || inputText.length > 0 || hasActiveImages;
+      const fallbackH = lastReportedHRef.current || 280;
+      restoreH = isMultiTurnMode
+        ? 620
+        : Math.min(
+            620,
+            Math.max(
+              stillControls ? 180 : 128,
+              stillControls || !isControlsVisible ? fallbackH : fallbackH - 90
+            )
+          );
+    } else if (pillMode === "idle") {
+      restoreH = Math.max(60, lastIdleReportedHRef.current || 60);
+    }
     setIsPlusTrayOpen(false);
     setIsHovered(false);
     setIsInputFocused(false);
+    pillInputRef.current?.blur();
     followupInputRef.current?.blur();
     onMinimizeToPip(restoreH);
   }, [
@@ -3018,48 +2750,11 @@ export const ChatPill: React.FC<ChatPillProps> = ({
 
   triggerMinimizeToPipRef.current = triggerMinimizeToPip;
 
-  // Native Left-Win minimize handler: strictly Awake <-> Minimize (NEVER clears an active chat or draft)
+  // Native Alt+Space hotkey handler when Chat Pill is visible: Full Sleep (kills tasks & clears session)
   const handleWinKeyMinimize = useCallback(() => {
     if (!isAwake || pipPhase === "pip" || pipPhase === "to-pip") return;
-
-    if (pillMode === "responding") {
-      triggerMinimizeToPip();
-      return;
-    }
-
-    // Preserve active thinking state or a half-typed idle draft / attached images in PiP rather than clearing
-    if (pillMode === "thinking" || inputText.length > 0 || hasActiveImages) {
-      const restoreH =
-        pillMode === "thinking"
-          ? 60
-          : Math.max(60, lastIdleReportedHRef.current || 60);
-      setIsPlusTrayOpen(false);
-      setIsHovered(false);
-      setIsInputFocused(false);
-      pillInputRef.current?.blur();
-      followupInputRef.current?.blur();
-      if (onMinimizeToPip) {
-        onMinimizeToPip(restoreH);
-      }
-      return;
-    }
-
-    // Clean empty Search/Ask pill (no chat, no draft): morph gently to the 68x68 asleep cube
-    if (voiceActive) {
-      toggleVoiceMode(false);
-    }
     sleepUi();
-  }, [
-    isAwake,
-    pipPhase,
-    pillMode,
-    inputText.length,
-    hasActiveImages,
-    voiceActive,
-    triggerMinimizeToPip,
-    onMinimizeToPip,
-    sleepUi,
-  ]);
+  }, [isAwake, pipPhase, sleepUi]);
 
   useEffect(() => {
     if (!winMinimizeRef) return;
@@ -3068,6 +2763,14 @@ export const ChatPill: React.FC<ChatPillProps> = ({
       winMinimizeRef.current = null;
     };
   }, [winMinimizeRef, handleWinKeyMinimize]);
+
+  useEffect(() => {
+    if (!escStandbyRef) return;
+    escStandbyRef.current = triggerMinimizeToPip;
+    return () => {
+      escStandbyRef.current = null;
+    };
+  }, [escStandbyRef, triggerMinimizeToPip]);
 
   return (
     <div className="chat-pill-anchor">
@@ -3176,10 +2879,6 @@ export const ChatPill: React.FC<ChatPillProps> = ({
               : ""
           } ${isMultiline && pillMode === "idle" ? "multiline" : ""} ${
             browserSession ? "browser-open" : ""
-          } ${
-            shouldShowSearchDrawer && pillMode === "idle"
-              ? "search-tray-open"
-              : ""
           } ${hasActiveImages && pillMode === "idle" ? "idle-has-images" : ""} ${
             isDragOver && pipPhase === "max" ? "is-drag-over" : ""
           } ${
@@ -3295,20 +2994,6 @@ export const ChatPill: React.FC<ChatPillProps> = ({
               </svg>
               <span className="siri-drop-overlay-label">Drop image to attach</span>
             </div>
-          )}
-          {pipPhase !== "max" && onMaximizeFromPip && (
-            <PipSquareEyes
-              active={pipPhase === "pip"}
-              isAwake={isAwake}
-              isStreaming={isStreaming}
-              isDarkMode={isDarkMode}
-              isAntigravityWorking={isAgyRunning}
-              antigravityDoneSeq={agyDoneSeq}
-              antigravityFailedSeq={agyFailedSeq}
-              onMaximize={onMaximizeFromPip}
-              onDragVisualChange={handleDragVisualChange}
-              onRimToneChange={setPipRimTone}
-            />
           )}
           {/* 0. INBUILT AIDEN BROWSER (Single-View 960x600 Liquid-Glass Shell) */}
           {pipPhase === "max" && browserSession && (
@@ -3502,9 +3187,7 @@ export const ChatPill: React.FC<ChatPillProps> = ({
                     </div>
                     {!hasTextSelection && caretPos.visible && (
                       <span
-                        className={`siri-shining-cursor ${
-                          shouldShowSearchDrawer && drawerSelectedIndex >= 0 ? "drawer-dimmed" : ""
-                        }`}
+                        className="siri-shining-cursor"
                         style={{
                           transform: `translate3d(${caretPos.left}px, ${caretPos.top}px, 0)`,
                         }}
@@ -3515,15 +3198,11 @@ export const ChatPill: React.FC<ChatPillProps> = ({
                       ref={pillInputRef}
                       rows={1}
                       className={`siri-pill-input ${isMultiline ? "multiline" : ""}`}
-                      placeholder="Search or Ask"
+                      placeholder="Ask AIDEN..."
                       value={inputText}
                       onChange={(e) => {
                         const val = e.target.value;
                         setInputText(val);
-                        setDrawerSelectedIndex(-1);
-                        if (val.trim().length === 0) {
-                          setDrawerForceOpen(false);
-                        }
                         updateSelection(e.target);
                         adjustTextareaHeight(e.target);
                       }}
@@ -3531,7 +3210,6 @@ export const ChatPill: React.FC<ChatPillProps> = ({
                       onSelect={(e) => updateSelection(e.currentTarget)}
                       onKeyUp={(e) => updateSelection(e.currentTarget)}
                       onClick={(e) => {
-                        setDrawerSelectedIndex(-1);
                         updateSelection(e.currentTarget);
                       }}
                       onScroll={() => measureActiveCaret()}
@@ -3588,55 +3266,7 @@ export const ChatPill: React.FC<ChatPillProps> = ({
                     <path d="M6 6l12 12" />
                   </svg>
                 </button>
-
-                {/* Minimalist Bare Mic Icon (No background circle, just clean icon) */}
-                <button
-                  type="button"
-                  className={`siri-idle-bare-mic-btn ${
-                    effectiveEnteringVoice ? "entering-voice" : ""
-                  }`}
-                  title="Voice Input (Click or Hold Shift)"
-                  aria-label="Voice input"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleVoiceMode(true);
-                  }}
-                >
-                  <svg
-                    width="18"
-                    height="18"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.1"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
-                    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                    <line x1="12" y1="19" x2="12" y2="23" />
-                    <line x1="8" y1="23" x2="16" y2="23" />
-                  </svg>
-                </button>
               </div>
-
-              {pillMode === "idle" && !effectiveEnteringVoice && (
-                <>
-                  <div className="siri-conjoined-divider" aria-hidden="true" />
-                  <ConjoinedSearchTray
-                    open={shouldShowSearchDrawer}
-                    query={trimmedSearchQuery}
-                    mode={searchResult?.mode ?? "recents"}
-                    recents={searchResult?.recents ?? []}
-                    apps={searchResult?.apps ?? []}
-                    bookmarks={searchResult?.bookmarks ?? []}
-                    files={searchResult?.files ?? []}
-                    selectedIndex={drawerSelectedIndex}
-                    onSelectIndex={setDrawerSelectedIndex}
-                    onLaunchItem={triggerLaunchSearchItem}
-                  />
-                </>
-              )}
             </>
           )}
 
@@ -3723,8 +3353,8 @@ export const ChatPill: React.FC<ChatPillProps> = ({
                     e.stopPropagation();
                     sleepUi();
                   }}
-                  title="Close (Esc)"
-                  aria-label="Close"
+                  title="Close & Sleep (Clears session and stops tasks)"
+                  aria-label="Close and Sleep"
                   tabIndex={isControlsVisible ? 0 : -1}
                 >
                   <svg
@@ -3752,7 +3382,7 @@ export const ChatPill: React.FC<ChatPillProps> = ({
                   e.stopPropagation();
                   triggerMinimizeToPip();
                 }}
-                title="Minimize (Ctrl+M)"
+                title="Minimize (Esc — keeps chat & tasks running)"
                 aria-label="Minimize"
                 tabIndex={isControlsVisible ? 0 : -1}
               >
@@ -4663,11 +4293,7 @@ export const ChatPill: React.FC<ChatPillProps> = ({
                             } else if (e.key === "Escape") {
                               e.preventDefault();
                               e.stopPropagation();
-                              if (isPlusTrayOpen) {
-                                setIsPlusTrayOpen(false);
-                              } else {
-                                sleepUi();
-                              }
+                              triggerMinimizeToPip();
                               return;
                             }
                             const target = e.currentTarget;
@@ -4720,37 +4346,6 @@ export const ChatPill: React.FC<ChatPillProps> = ({
                       </button>
                     </div>
                   </div>
-
-                  {/* Right: Circular Frosted Glass Mic Button */}
-                  <button
-                    ref={micBtnRef}
-                    type="button"
-                    className="siri-command-glass-btn mic-btn"
-                    title="Dictate with Siri (Press Space to cancel)"
-                    aria-label="Voice input"
-                    tabIndex={isControlsVisible ? 0 : -1}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setIsPlusTrayOpen(false);
-                      toggleVoiceMode(true);
-                    }}
-                  >
-                    <svg
-                      width="20"
-                      height="20"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
-                      <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                      <line x1="12" y1="19" x2="12" y2="23" />
-                      <line x1="8" y1="23" x2="16" y2="23" />
-                    </svg>
-                  </button>
                 </div>
               </div>
 
@@ -4796,120 +4391,6 @@ export const ChatPillWindow: React.FC = () => {
   const currentTurnConnectorsRef = useRef<Set<string>>(new Set());
   const [isStreaming, setIsStreaming] = useState(false);
   const [isMaxHeight, setIsMaxHeight] = useState(false);
-  const [isVoiceActive, setIsVoiceActive] = useState(false);
-  const [isRecording, setIsRecording] = useState(false);
-  const isRecordingRef = useRef<boolean>(false);
-  isRecordingRef.current = isRecording;
-  const [isExitingVoice, setIsExitingVoice] = useState(false);
-  const exitingVoiceTimerRef = useRef<number | null>(null);
-  const [isEnteringVoice, setIsEnteringVoice] = useState(false);
-  const enteringVoiceTimerRef = useRef<number | null>(null);
-  const [audioMeter, setAudioMeter] = useState({ level: 0, bass: 0, mid: 0, high: 0 });
-  const wasOriginVoiceRef = useRef<boolean>(false);
-
-  const handleToggleVoice = useCallback((active: boolean, skipSocket?: boolean) => {
-    if (active) {
-      wasOriginVoiceRef.current = true;
-      setActiveUiTag(null);
-    } else {
-      wasOriginVoiceRef.current = false;
-      setActiveUiTag(null);
-    }
-
-    if (!active) {
-      isRecordingRef.current = false;
-      setIsRecording(false);
-    }
-    if (!skipSocket && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: active ? "voice_arm" : "voice_disarm" }));
-    }
-
-    setIsVoiceActive((prev) => {
-      const isResponding =
-        turnsRef.current.length > 0 ||
-        Boolean(followupThinkingPromptRef.current) ||
-        Boolean(followupThinkingImagesRef.current && followupThinkingImagesRef.current.length > 0);
-      if (isResponding) {
-        return active;
-      }
-
-      if (prev && !active) {
-        setIsEnteringVoice(false);
-        if (enteringVoiceTimerRef.current !== null) {
-          window.clearTimeout(enteringVoiceTimerRef.current);
-          enteringVoiceTimerRef.current = null;
-        }
-        setIsExitingVoice(true);
-        if (exitingVoiceTimerRef.current !== null) {
-          window.clearTimeout(exitingVoiceTimerRef.current);
-        }
-        exitingVoiceTimerRef.current = window.setTimeout(() => {
-          setIsExitingVoice(false);
-          exitingVoiceTimerRef.current = null;
-        }, 480);
-      } else if (active) {
-        setIsExitingVoice(false);
-        if (exitingVoiceTimerRef.current !== null) {
-          window.clearTimeout(exitingVoiceTimerRef.current);
-          exitingVoiceTimerRef.current = null;
-        }
-        setIsEnteringVoice(true);
-        if (enteringVoiceTimerRef.current !== null) {
-          window.clearTimeout(enteringVoiceTimerRef.current);
-        }
-        enteringVoiceTimerRef.current = window.setTimeout(() => {
-          setIsEnteringVoice(false);
-          enteringVoiceTimerRef.current = null;
-        }, 160);
-      }
-      return active;
-    });
-  }, []);
-
-  const handleStartRecording = useCallback(() => {
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: "recording_start" }));
-    }
-    isRecordingRef.current = true;
-    setIsRecording(true);
-    setActiveUiTag(null);
-  }, []);
-
-  const handleStopRecording = useCallback(() => {
-    if (!isRecordingRef.current) return;
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: "recording_stop" }));
-    }
-    isRecordingRef.current = false;
-    setIsRecording(false);
-    enterTurnPending(null, turnsRef.current.length > 0, false);
-  }, []);
-
-  // Global Push-to-Talk Shift key listener when in Voice Mode
-  useEffect(() => {
-    const handleShiftDown = (e: KeyboardEvent) => {
-      if ((e.key === "Shift" || e.code === "ShiftLeft" || e.code === "ShiftRight") && !e.repeat) {
-        if (isVoiceActive && !isRecordingRef.current) {
-          handleStartRecording();
-        }
-      }
-    };
-
-    const handleShiftUp = (e: KeyboardEvent) => {
-      if (e.key === "Shift" || e.code === "ShiftLeft" || e.code === "ShiftRight") {
-        if (isVoiceActive && isRecordingRef.current) {
-          handleStopRecording();
-        }
-      }
-    };
-
-    window.addEventListener("keydown", handleShiftDown);
-    window.addEventListener("keyup", handleShiftUp);
-    return () => {
-      window.removeEventListener("keydown", handleShiftDown);
-      window.removeEventListener("keyup", handleShiftUp);
-    };
-  }, [isVoiceActive, handleStartRecording, handleStopRecording]);
 
   const turnsRef = useRef<ChatTurn[]>([]);
   turnsRef.current = turns;
@@ -4964,17 +4445,6 @@ export const ChatPillWindow: React.FC = () => {
 
   const resetReplyState = (skipSocket = false) => {
     stopStreamRaf();
-    setIsVoiceActive(false);
-    setIsExitingVoice(false);
-    if (exitingVoiceTimerRef.current !== null) {
-      window.clearTimeout(exitingVoiceTimerRef.current);
-      exitingVoiceTimerRef.current = null;
-    }
-    setIsEnteringVoice(false);
-    if (enteringVoiceTimerRef.current !== null) {
-      window.clearTimeout(enteringVoiceTimerRef.current);
-      enteringVoiceTimerRef.current = null;
-    }
     currentTurnIdRef.current = null;
     followupThinkingPromptRef.current = null;
     setFollowupThinkingPrompt(null);
@@ -5101,8 +4571,6 @@ export const ChatPillWindow: React.FC = () => {
     ? "responding"
     : isThinking
     ? "thinking"
-    : isVoiceActive
-    ? "listening"
     : "idle";
 
   // Maintain latest mode ref for stable shape identity
@@ -5204,56 +4672,32 @@ export const ChatPillWindow: React.FC = () => {
       return;
     }
 
-    // isBackendOnline && !isAwake -> Living Asleep Square (68x68)
+    // isBackendOnline && !isAwake -> Full Sleep: collapse & hide completely (no Cube)
     if (!prevOnline) {
       clearPipTimer();
       resetReplyState(true);
       lastSyncWidthRef.current = 466;
       lastSyncHeightRef.current = 60;
       idleTargetHeightRef.current = 60;
-      pipPhaseRef.current = "pip";
-      setPipPhase("pip");
-      invoke("enter_asleep_square", { size: 68 }).catch(() => {});
+      pipPhaseRef.current = "max";
+      setPipPhase("max");
+      invoke("hide_pill_sleep").catch(() => {});
     } else if (prevAwake) {
-      if (pipPhaseRef.current === "pip") {
-        // Already sitting as Paused Chat Square: keep eyes/position uninterrupted and clear chat
+      clearPipTimer();
+      invoke("hide_pill_sleep").catch(() => {});
+      hideTimerRef.current = window.setTimeout(() => {
         resetReplyState(false);
         lastSyncWidthRef.current = 466;
         lastSyncHeightRef.current = 60;
         idleTargetHeightRef.current = 60;
-        invoke("enter_asleep_square", { size: 68 }).catch(() => {});
-      } else if (pipPhaseRef.current === "to-pip") {
-        // Mid-minimize morph to square: keep minimize animation intact, clear chat once landed
-        invoke("enter_asleep_square", { size: 68 }).catch(() => {});
-        hideTimerRef.current = window.setTimeout(() => {
-          resetReplyState(false);
-          lastSyncWidthRef.current = 466;
-          lastSyncHeightRef.current = 60;
-          idleTargetHeightRef.current = 60;
-          hideTimerRef.current = null;
-        }, 310);
-      } else {
-        // Morph down from Compact Pill or Extended Chat into 68x68 Asleep Square
-        clearPipTimer();
-        pipPhaseRef.current = "to-pip";
-        setPipPhase("to-pip");
-        invoke("enter_asleep_square", { size: 68 }).catch(() => {});
-        pipPhaseTimerRef.current = window.setTimeout(() => {
-          pipPhaseTimerRef.current = null;
-          pipPhaseRef.current = "pip";
-          setPipPhase("pip");
-        }, 310);
-        hideTimerRef.current = window.setTimeout(() => {
-          resetReplyState(false);
-          lastSyncWidthRef.current = 466;
-          lastSyncHeightRef.current = 60;
-          idleTargetHeightRef.current = 60;
-          hideTimerRef.current = null;
-        }, 310);
-      }
+        pipPhaseRef.current = "max";
+        setPipPhase("max");
+        hideTimerRef.current = null;
+      }, 260);
     }
   }, [isBackendOnline, isAwake]);
 
+  // Soft-hide Chat Pill (Escape / Minimize): hides window while keeping session & active tasks alive
   const handleMinimizeToPip = useCallback(
     (restoreH: number) => {
       if (!isAwake || (pipPhaseRef.current !== "max" && pipPhaseRef.current !== "to-max")) {
@@ -5265,35 +4709,40 @@ export const ChatPillWindow: React.FC = () => {
       }
       clearPipTimer();
       pipRestoreHeightRef.current = restoreH;
-      pipPhaseRef.current = "to-pip";
-      setPipPhase("to-pip");
-      invoke("minimize_to_pip", { size: 68 }).catch(() => {});
-      pipPhaseTimerRef.current = window.setTimeout(() => {
-        pipPhaseTimerRef.current = null;
-        pipPhaseRef.current = "pip";
-        setPipPhase("pip");
-      }, 310);
+      pipPhaseRef.current = "pip";
+      setPipPhase("pip");
+      invoke("hide_pill_soft").catch(() => {});
     },
     [isAwake]
   );
 
+  // Restore Chat Pill from soft-hide (Wake shortcut / Toast click / Tray click)
   const handleMaximizeFromPip = useCallback(() => {
     if (!isAwake || (pipPhaseRef.current !== "pip" && pipPhaseRef.current !== "to-pip")) {
       return;
     }
     clearPipTimer();
-    const targetH = pipRestoreHeightRef.current || 300;
+    const targetH = pipRestoreHeightRef.current || 60;
     lastSyncWidthRef.current = 466;
     lastSyncHeightRef.current = targetH;
-    pipPhaseRef.current = "to-max";
-    setPipPhase("to-max");
-    invoke("maximize_from_pip", { width: 466, height: targetH }).catch(() => {});
-    pipPhaseTimerRef.current = window.setTimeout(() => {
-      pipPhaseTimerRef.current = null;
-      pipPhaseRef.current = "max";
-      setPipPhase("max");
-    }, 340);
+    pipPhaseRef.current = "max";
+    setPipPhase("max");
+    invoke("restore_pill_soft", { width: 466, height: targetH }).catch(() => {});
   }, [isAwake]);
+
+  const notifyCompletionIfHidden = useCallback((title: string, rawBody: string) => {
+    if (pipPhaseRef.current === "max") return;
+    const clean = (rawBody || "")
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/[#*_`>[\]()]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const preview =
+      clean.length > 140
+        ? clean.slice(0, 137).trimEnd() + "..."
+        : clean || "Click to open AIDEN.";
+    invoke("show_aiden_toast", { title, body: preview }).catch(() => {});
+  }, []);
 
   const handleSquareActivate = useCallback(() => {
     if (!isAwake) {
@@ -5312,15 +4761,20 @@ export const ChatPillWindow: React.FC = () => {
   isAwakeRef.current = isAwake;
   const handleSquareActivateRef = useRef(handleSquareActivate);
   handleSquareActivateRef.current = handleSquareActivate;
+  const handleMinimizeToPipRef = useRef(handleMinimizeToPip);
+  handleMinimizeToPipRef.current = handleMinimizeToPip;
   const winMinimizeActionRef = useRef<(() => void) | null>(null);
+  const escStandbyActionRef = useRef<(() => void) | null>(null);
   const lastWinToggleSeqRef = useRef<number>(0);
 
-  // Native Left-Win key toggle emitted by Rust WH_KEYBOARD_LL hook (Awake <-> Minimize)
+  // Native Alt+Space hotkey toggle + native Esc standby (even unfocused) + Toast/Tray click restore listener
   useEffect(() => {
     let disposed = false;
     let unlistenWinKey: (() => void) | undefined;
+    let unlistenEscStandby: (() => void) | undefined;
+    let unlistenRestore: (() => void) | undefined;
 
-    const setupWinKeyListener = async () => {
+    const setupListeners = async () => {
       try {
         const unlisten = await listen<{ seq?: number }>("aiden-win-key-toggle", (event) => {
           const seq = typeof event.payload?.seq === "number" ? event.payload.seq : 0;
@@ -5350,15 +4804,87 @@ export const ChatPillWindow: React.FC = () => {
       } catch {
         // Fallback when running outside Tauri
       }
+
+      try {
+        const unlistenEsc = await listen("aiden-esc-standby", () => {
+          if (
+            !isAwakeRef.current ||
+            pipPhaseRef.current === "pip" ||
+            pipPhaseRef.current === "to-pip"
+          ) {
+            return;
+          }
+          if (escStandbyActionRef.current) {
+            escStandbyActionRef.current();
+          } else {
+            handleMinimizeToPipRef.current(lastSyncHeightRef.current || 60);
+          }
+        });
+        if (disposed) {
+          unlistenEsc();
+        } else {
+          unlistenEscStandby = unlistenEsc;
+        }
+      } catch {
+        // Fallback when running outside Tauri
+      }
+
+      try {
+        const unlistenR = await listen("aiden-restore-chat", () => {
+          if (!isBackendOnlineRef.current) {
+            invoke("show_main_window").catch(() => {});
+            return;
+          }
+          if (!isAwakeRef.current || pipPhaseRef.current !== "max") {
+            handleSquareActivateRef.current();
+          } else {
+            invoke("restore_pill_soft", {
+              width: 466,
+              height: lastSyncHeightRef.current || 60,
+            }).catch(() => {});
+          }
+        });
+        if (disposed) {
+          unlistenR();
+        } else {
+          unlistenRestore = unlistenR;
+        }
+      } catch {
+        // Fallback when running outside Tauri
+      }
     };
 
-    setupWinKeyListener();
+    setupListeners();
 
     return () => {
       disposed = true;
       if (unlistenWinKey) unlistenWinKey();
+      if (unlistenEscStandby) unlistenEscStandby();
+      if (unlistenRestore) unlistenRestore();
     };
   }, []);
+
+  // Sync active working state to System Tray menu + green dot badge on tray icon
+  useEffect(() => {
+    const agyRunning = Boolean(agyWorkJob && agyWorkJob.status === "running");
+    const agyPlanning = Boolean(agyPlanJob);
+    const fileScanning = Boolean(fileAgentJob && fileAgentJob.status === "scan");
+    const working =
+      isAwake && (isStreaming || Boolean(activeUiTag) || agyRunning || agyPlanning || fileScanning);
+    let label: string | null = null;
+    if (agyRunning) {
+      label = agyWorkJob?.task || "Antigravity task";
+    } else if (agyPlanning) {
+      label = agyPlanJob?.task || "Planning task";
+    } else if (fileScanning) {
+      label = fileAgentJob?.goal || "Searching files";
+    } else if (activeUiTag) {
+      label = activeUiTag;
+    } else if (isStreaming) {
+      label = "Responding...";
+    }
+    invoke("set_tray_activity", { working, label }).catch(() => {});
+  }, [isAwake, isStreaming, activeUiTag, agyPlanJob, agyWorkJob, fileAgentJob]);
 
   // Sync UI surface visibility (Maximized vs Living Cube) to backend Turn-Barrier Mailbox.
   // Runs AFTER the awake/sleep lifecycle effect so resetReplyState() completes before queued reports fire.
@@ -5397,9 +4923,7 @@ export const ChatPillWindow: React.FC = () => {
   // Sync mode changes with native HWND geometry
   useEffect(() => {
     if (!isAwake || pipPhaseRef.current !== "max" || browserSessionRef.current) return;
-    if (currentMode === "listening") {
-      morphTo(280, idleTargetHeightRef.current, 260);
-    } else if (currentMode === "idle") {
+    if (currentMode === "idle") {
       morphTo(466, idleTargetHeightRef.current, 200);
     } else if (currentMode === "thinking") {
       idleTargetHeightRef.current = 60;
@@ -5618,49 +5142,8 @@ export const ChatPillWindow: React.FC = () => {
             const data = JSON.parse(event.data);
             const msgType = data.type;
 
-            if (msgType === "audio_meter") {
-              setAudioMeter({
-                level: Number(data.level || 0),
-                bass: Number(data.bass || 0),
-                mid: Number(data.mid || 0),
-                high: Number(data.high || 0),
-              });
-            } else if (msgType === "voice_recording") {
-              const rec = Boolean(data.isRecording);
-              const wasRecording = isRecordingRef.current;
-              isRecordingRef.current = rec;
-              setIsRecording(rec);
-              if (rec) {
-                setActiveUiTag(null);
-              } else if (wasRecording) {
-                enterTurnPending(null, turnsRef.current.length > 0, false);
-              } else {
-                // Not recording and wasn't recording (e.g. idle arming) -> stay in listening mode
-                setActiveUiTag(null);
-              }
-            } else if (msgType === "voice_status") {
-              const status = String(data.status || "");
-              if (status === "transcribing") {
-                setActiveUiTag("Thinking");
-              } else if (status === "armed" || status === "idle") {
-                // When armed/idle and not streaming a reply, clear thinking tag so we stay in listening mode
-                if (!isStreaming) {
-                  setActiveUiTag(null);
-                }
-              }
-            } else if (msgType === "voice_active") {
-              const active = Boolean(data.active);
-              handleToggleVoice(active, true);
-            } else if (msgType === "voice_transcription") {
-              const text = String(data.text || "").trim();
-              if (text) {
-                wasOriginVoiceRef.current = true;
-                enterTurnPending(
-                  turnsRef.current.length > 0 ? text : null,
-                  turnsRef.current.length > 0,
-                  true
-                );
-              }
+            if (msgType === "restore_ui") {
+              handleSquareActivateRef.current();
             } else if (msgType === "state" || msgType === "state_change") {
               clearOfflineGraceTimer();
               if (typeof data.backendOnline === "boolean") {
@@ -5708,14 +5191,6 @@ export const ChatPillWindow: React.FC = () => {
                 currentPolishTag = nextTag;
                 setActiveUiTag(nextTag);
               }, 3000);
-
-              // Tracker: If originated from audio/mic mode, keep expanded UI in mic mode too
-              if (wasOriginVoiceRef.current) {
-                setIsVoiceActive(true);
-                if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                  wsRef.current.send(JSON.stringify({ type: "voice_arm" }));
-                }
-              }
             } else if (msgType === "stream_chunk") {
               setIsStreaming(true);
               if (typeof data.fullContent === "string") {
@@ -5741,12 +5216,7 @@ export const ChatPillWindow: React.FC = () => {
               const turnConnectorsList = Array.from(currentTurnConnectorsRef.current);
               currentTurnConnectorsRef.current.clear();
 
-              if (wasOriginVoiceRef.current) {
-                setIsVoiceActive(true);
-                if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                  wsRef.current.send(JSON.stringify({ type: "voice_arm" }));
-                }
-              }
+              notifyCompletionIfHidden("AIDEN replied", finalContent);
 
               const newTurnId = "turn-" + Date.now();
               currentTurnIdRef.current = newTurnId;
@@ -5871,6 +5341,12 @@ export const ChatPillWindow: React.FC = () => {
                       ? prev.anchorTurnId ?? null
                       : null,
                 }));
+                if (msgType === "file_agent_done") {
+                  notifyCompletionIfHidden(
+                    nextStatus === "found" ? "AIDEN found your file" : "File search finished",
+                    String(data.found_name || data.found_path || data.goal || "Click to view results.")
+                  );
+                }
               }
             } else if (msgType === "agy_plan_start") {
               const pid = String(data.plan_id || "");
@@ -5975,8 +5451,16 @@ export const ChatPillWindow: React.FC = () => {
               });
               if (nextStatus === "completed") {
                 setAgyDoneSeq((seq) => seq + 1);
+                notifyCompletionIfHidden(
+                  "AIDEN finished your task",
+                  String(data.summary || data.task || "Click to view results.")
+                );
               } else {
                 setAgyFailedSeq((seq) => seq + 1);
+                notifyCompletionIfHidden(
+                  "Antigravity task failed",
+                  String(data.summary || data.task || "Click to view details.")
+                );
               }
             } else if (msgType === "agy_work_hide") {
               const jid = String(data.job_id || "");
@@ -6085,19 +5569,8 @@ export const ChatPillWindow: React.FC = () => {
     options?: SendMessageOptions
   ) => {
     stopStreamRaf();
-    setIsVoiceActive(false);
     currentTurnConnectorsRef.current.clear();
     setActiveConnector(null);
-    setIsExitingVoice(false);
-    if (exitingVoiceTimerRef.current !== null) {
-      window.clearTimeout(exitingVoiceTimerRef.current);
-      exitingVoiceTimerRef.current = null;
-    }
-    setIsEnteringVoice(false);
-    if (enteringVoiceTimerRef.current !== null) {
-      window.clearTimeout(enteringVoiceTimerRef.current);
-      enteringVoiceTimerRef.current = null;
-    }
     targetTextRef.current = "";
     displayedLengthRef.current = 0;
     streamEndedRef.current = false;
@@ -6270,19 +5743,12 @@ export const ChatPillWindow: React.FC = () => {
         onSendMessage={handleSendMessage}
         onHardwareChange={handleHardwareChange}
         onSpotifyPlay={handleSpotifyPlay}
-        isVoiceActive={isVoiceActive}
-        onToggleVoice={handleToggleVoice}
-        isExitingVoice={isExitingVoice}
-        isEnteringVoice={isEnteringVoice}
-        audioMeter={audioMeter}
-        isRecording={isRecording}
-        onStartRecording={handleStartRecording}
-        onStopRecording={handleStopRecording}
         onHeightChange={handlePillHeightChange}
         pipPhase={pipPhase}
         onMinimizeToPip={handleMinimizeToPip}
         onMaximizeFromPip={handleSquareActivate}
         winMinimizeRef={winMinimizeActionRef}
+        escStandbyRef={escStandbyActionRef}
         agyPlanJob={agyPlanJob}
         onStopAgyPlan={handleStopAgyPlan}
         agyWorkJob={agyWorkJob}

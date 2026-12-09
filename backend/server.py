@@ -13,11 +13,6 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-try:
-    from voice_engine import init_voice_engine, get_voice_engine
-except ImportError:
-    from backend.voice_engine import init_voice_engine, get_voice_engine
-
 # Connected WebSocket clients (Launcher Window + Chat Pill Window)
 _connected_clients: Set[Any] = set()
 _server_loop: Optional[asyncio.AbstractEventLoop] = None
@@ -62,22 +57,13 @@ def init_bridge(
 
 
 def set_ui_pip_minimized(minimized: bool) -> None:
-    """Updates whether ChatPill is currently collapsed into the 68x68 Living Cube."""
-    val = bool(minimized)
+    """Updates whether ChatPill is currently soft-hidden (minimized via Escape)."""
     with _ui_surface_lock:
-        _ui_surface_state["pipMinimized"] = val
-    try:
-        try:
-            from ans import system_ans
-        except ImportError:
-            from backend.ans import system_ans  # type: ignore
-        system_ans.set_pip_minimized(val)
-    except Exception:
-        pass
+        _ui_surface_state["pipMinimized"] = bool(minimized)
 
 
 def is_ui_pip_minimized() -> bool:
-    """Returns True when ChatPill is minimized into the 68x68 Living Cube."""
+    """Returns True when ChatPill is soft-hidden (minimized via Escape)."""
     with _ui_surface_lock:
         return bool(_ui_surface_state["pipMinimized"])
 
@@ -139,14 +125,9 @@ def pop_ready_system_turn() -> Optional[Dict[str, Any]]:
 
 
 def clear_transient_system_turns_on_sleep() -> None:
-    """
-    Clears transient dismiss-acknowledgement turns on sleep while preserving any
-    unreported Antigravity or File Explorer completion reports so AIDEN announces them upon waking.
-    """
+    """Clears all queued system turns when AIDEN enters Full Sleep (active tasks are cancelled)."""
     with _system_mailbox_lock:
-        _system_mailbox[:] = [
-            item for item in _system_mailbox if item.get("kind") in ("agy_done", "file_agent_done")
-        ]
+        _system_mailbox.clear()
 
 
 def get_pending_ui_command() -> Optional[Any]:
@@ -194,51 +175,6 @@ def broadcast_event(payload: Dict[str, Any]):
         asyncio.run_coroutine_threadsafe(broadcast_event_async(payload), _server_loop)
     except Exception:
         pass
-
-
-def _on_audio_meter(level: float, bass: float, mid: float, high: float):
-    broadcast_event({
-        "type": "audio_meter",
-        "level": round(level, 3),
-        "bass": round(bass, 3),
-        "mid": round(mid, 3),
-        "high": round(high, 3),
-    })
-
-
-def _on_voice_transcription(text: str):
-    if not text:
-        return
-    print(f"💬 [VOICE COMMAND] Transcribed: \"{text}\"")
-    ui_command_queue.put(text)
-    if not _current_state["isAwake"] and _wake_event is not None:
-        _wake_event.set()
-    broadcast_event({
-        "type": "voice_transcription",
-        "text": text,
-        "from_voice": True,
-    })
-
-
-def _on_voice_status(status: str):
-    broadcast_event({
-        "type": "voice_status",
-        "status": status,
-    })
-
-
-def _on_voice_active(active: bool):
-    broadcast_event({
-        "type": "voice_active",
-        "active": active,
-    })
-
-
-def _on_voice_recording(recording: bool):
-    broadcast_event({
-        "type": "voice_recording",
-        "isRecording": recording,
-    })
 
 
 async def broadcast_state_async(
@@ -666,38 +602,6 @@ async def handle_connection(websocket: Any):
                 if not _current_state["isAwake"] and _wake_event is not None:
                     _wake_event.set()
 
-            elif msg_type in ("voice_arm", "voice_start"):
-                print("🎙️ [WS BRIDGE] Voice mode armed.")
-                ve = get_voice_engine()
-                if ve:
-                    ve.arm()
-                await broadcast_event_async({"type": "voice_start"})
-
-            elif msg_type in ("voice_disarm", "voice_stop", "voice_cancel"):
-                print("⏹️ [WS BRIDGE] Voice mode disarmed.")
-                ve = get_voice_engine()
-                if ve:
-                    ve.disarm()
-                await broadcast_event_async({"type": "voice_cancel"})
-
-            elif msg_type == "recording_start":
-                print("🔴 [WS BRIDGE] Recording started (Push-to-Talk).")
-                ve = get_voice_engine()
-                if ve:
-                    ve.start_recording(origin="ui")
-
-            elif msg_type == "recording_stop":
-                print("⏹️ [WS BRIDGE] Recording stopped. Transcribing...")
-                ve = get_voice_engine()
-                if ve:
-                    ve.stop_recording(and_transcribe=True)
-
-            elif msg_type == "recording_cancel":
-                print("❌ [WS BRIDGE] Recording cancelled.")
-                ve = get_voice_engine()
-                if ve:
-                    ve.stop_recording(and_transcribe=False)
-
             elif msg_type == "wake":
                 if _wake_event is not None:
                     _wake_event.set()
@@ -741,14 +645,6 @@ async def start_ws_server(host: str = "127.0.0.1", port: int = 8765):
     """Starts the WebSocket server inside main.py's asyncio loop."""
     global _server_loop, _ws_server
     _server_loop = asyncio.get_running_loop()
-    init_voice_engine(
-        on_meter=_on_audio_meter,
-        on_transcription=_on_voice_transcription,
-        on_status=_on_voice_status,
-        on_active=_on_voice_active,
-        on_recording=_on_voice_recording,
-        loop=_server_loop,
-    )
     _ws_server = await websockets.serve(
         handle_connection,
         host,
@@ -762,9 +658,6 @@ async def start_ws_server(host: str = "127.0.0.1", port: int = 8765):
 async def stop_ws_server():
     """Gracefully closes the WebSocket server on shutdown."""
     global _ws_server
-    ve = get_voice_engine()
-    if ve:
-        ve.disarm()
     if _ws_server is not None:
         try:
             _ws_server.close()

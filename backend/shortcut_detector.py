@@ -214,6 +214,20 @@ class ShortcutDetector:
                 except Exception as e:
                     print(f"⚠️ [SHORTCUT] Callback error on wake: {e}")
         else:
+            # If AIDEN is awake but soft-hidden (minimized via Escape), restore the UI instead of sleeping
+            try:
+                try:
+                    import server as _srv
+                except ImportError:
+                    from backend import server as _srv  # type: ignore
+                if _srv.is_ui_pip_minimized():
+                    print(f"\n⚡ [SHORTCUT] Restoring soft-hidden Chat UI via '{shortcut_label}'")
+                    _srv.set_ui_pip_minimized(False)
+                    _srv.broadcast_event({"type": "restore_ui"})
+                    return
+            except Exception:
+                pass
+
             print(f"\n💤 [SHORTCUT] Physical sleep trigger detected: '{shortcut_label}'")
             self.shortcut_sleep_event.set()
             if self.on_toggle_callback:

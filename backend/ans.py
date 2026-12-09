@@ -308,11 +308,9 @@ class AutonomicNervousSystem:
         self._com_initialized = False
         self._cached_volume_endpoint = None
 
-        # Lifecycle gating: ANS is parked (0 wakeups/sec) when sleeping or in idle cube mode
+        # Lifecycle gating: ANS is ON while awake, parked (0 wakeups/sec) while asleep
         self._state_lock = threading.Lock()
         self._is_awake = False
-        self._pip_minimized = True
-        self._turn_active = False
         self._active_event = threading.Event()
         self._wakeup_event = threading.Event()
         self._stop_event = threading.Event()
@@ -344,46 +342,10 @@ class AutonomicNervousSystem:
                 pass
         self._com_initialized = True
 
-    def _has_active_background_task(self) -> bool:
-        """Returns True if an Antigravity work job or File Agent hunt is currently active."""
-        try:
-            try:
-                import tools_antigravity
-            except ImportError:
-                from backend import tools_antigravity  # type: ignore
-            if tools_antigravity.has_active_or_unreported_job():
-                return True
-        except Exception:
-            pass
-
-        try:
-            try:
-                import file_agent
-            except ImportError:
-                from backend import file_agent  # type: ignore
-            if hasattr(file_agent, "has_active_file_hunt") and file_agent.has_active_file_hunt():
-                return True
-        except Exception:
-            pass
-
-        return False
-
     def should_run(self) -> bool:
-        """
-        ANS is ON when AIDEN is awake AND either:
-        - Chat Pill is expanded (not in cube mode), OR
-        - An LLM turn or background task (Antigravity / File Agent) is running.
-        Otherwise ANS parks completely (0 wakeups/sec).
-        """
+        """ANS runs while AIDEN is awake and parks completely (0 wakeups/sec) while asleep."""
         with self._state_lock:
-            is_awake = self._is_awake
-            pip_minimized = self._pip_minimized
-            turn_active = self._turn_active
-        if not is_awake:
-            return False
-        if not pip_minimized or turn_active:
-            return True
-        return self._has_active_background_task()
+            return self._is_awake
 
     def _sync_active_gate(self) -> None:
         if self.should_run():
@@ -397,20 +359,6 @@ class AutonomicNervousSystem:
     def set_awake(self, awake: bool) -> None:
         with self._state_lock:
             self._is_awake = bool(awake)
-        self._sync_active_gate()
-
-    def set_pip_minimized(self, minimized: bool) -> None:
-        with self._state_lock:
-            self._pip_minimized = bool(minimized)
-        self._sync_active_gate()
-
-    def set_turn_active(self, active: bool) -> None:
-        with self._state_lock:
-            self._turn_active = bool(active)
-        self._sync_active_gate()
-
-    def notify_task_activity(self) -> None:
-        """Call when a background task starts or finishes so ANS wakes or parks promptly."""
         self._sync_active_gate()
 
     def stop(self) -> None:
@@ -640,7 +588,7 @@ def run_ans():
             # Re-check after clearing to avoid a missed wakeup race
             if not system_ans.should_run() and not system_ans._stop_event.is_set():
                 if not was_parked:
-                    print("💤 [ANS] Parked (0 wakeups/sec — sleeping or idle cube).")
+                    print("💤 [ANS] Parked (0 wakeups/sec — AIDEN sleeping).")
                     was_parked = True
                 system_ans._active_event.wait()
                 continue

@@ -1032,7 +1032,7 @@ function App() {
                         <div>
                           <div className="w-row-title">Shortcuts</div>
                           <div className="w-row-desc">
-                            Win + Space (Spotlight) · Hold Shift (Voice) · Ctrl + Shift + Space (Backup Wake)
+                            Alt + Space (Spotlight) · Ctrl + Shift + Space (Backup Wake)
                           </div>
                         </div>
                       </div>

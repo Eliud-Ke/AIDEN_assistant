@@ -3,18 +3,16 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
-    atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
 };
-use std::time::{Duration, Instant};
+use std::time::Duration;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
-mod audio_beat;
-mod bookmarks;
 #[cfg(target_os = "windows")]
 mod native_window;
-mod search_index;
+mod toast_notify;
 mod win_hotkey;
 
 use base64::Engine as _;
@@ -22,7 +20,7 @@ use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     webview::{Color, NewWindowResponse, PageLoadEvent, Url, WebviewBuilder},
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, Position, State,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, Position,
     WebviewUrl, WebviewWindow, WindowEvent,
 };
 
@@ -31,20 +29,12 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 struct BackendState(Mutex<Option<Child>>);
 
-struct PipWatchState {
-    generation: Arc<AtomicU64>,
-    is_dragging: Arc<AtomicBool>,
-}
-
-struct PipBubbleState {
-    visible: Arc<AtomicBool>,
-    generation: Arc<AtomicU64>,
-    last_flip_right: Arc<AtomicBool>,
-}
-
-struct PipHeadphonesState {
-    visible: Arc<AtomicBool>,
-    generation: Arc<AtomicU64>,
+struct TrayActivityState {
+    status_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+    base_icon: Mutex<Option<tauri::image::Image<'static>>>,
+    working_icon: Mutex<Option<tauri::image::Image<'static>>>,
+    toast_icon_path: Mutex<Option<PathBuf>>,
+    is_working: AtomicBool,
 }
 
 struct AidenBrowserState {
@@ -53,35 +43,7 @@ struct AidenBrowserState {
     is_dark_mode: Arc<AtomicBool>,
 }
 
-struct PipBopState {
-    generation: Arc<AtomicU64>,
-    running: Arc<AtomicBool>,
-    target_active: Arc<AtomicBool>,
-    track_reset_seq: Arc<AtomicU64>,
-    home_pos: Arc<Mutex<Option<(i32, i32)>>>,
-}
-
 struct PrevForegroundState(Mutex<Option<isize>>);
-
-struct SearchIndexState(Arc<search_index::SearchIndexManager>);
-
-struct SearchDrawerState {
-    visible: Arc<AtomicBool>,
-    generation: Arc<AtomicU64>,
-    current_h_phys: Arc<AtomicI32>,
-    height_gen: Arc<AtomicU64>,
-    last_payload: Mutex<Option<serde_json::Value>>,
-}
-
-#[cfg(target_os = "windows")]
-struct PipPowerState(Mutex<Option<native_window::PowerStatusSnapshot>>);
-#[cfg(not(target_os = "windows"))]
-struct PipPowerState(Mutex<Option<()>>);
-
-#[cfg(target_os = "windows")]
-struct PipSpotifyState(Mutex<Option<native_window::SpotifyMediaSnapshot>>);
-#[cfg(not(target_os = "windows"))]
-struct PipSpotifyState(Mutex<Option<()>>);
 
 #[cfg(target_os = "windows")]
 pub struct MorpherState(pub std::sync::Mutex<Option<native_window::WindowMorpher>>);
@@ -273,11 +235,7 @@ fn is_tracked_backend_alive(state: &BackendState) -> bool {
 
 fn reset_chat_pill_on_stop(app: &AppHandle) {
     close_inbuilt_browser_internal(app);
-    stop_pip_bop_immediately(app);
-    stop_pip_cursor_watcher(app);
-    hide_pip_bubble_immediately(app);
-    hide_pip_headphones_immediately(app);
-    hide_search_drawer_immediately(app);
+    apply_tray_activity_state(app, false, None);
     #[cfg(target_os = "windows")]
     {
         let morph_state = app.state::<MorpherState>();
@@ -287,6 +245,7 @@ fn reset_chat_pill_on_stop(app: &AppHandle) {
             }
         }
     }
+    win_hotkey::set_pill_visible(false);
     if let Some(pill_win) = app.get_webview_window("chat_pill") {
         let _ = pill_win.set_ignore_cursor_events(true);
         let _ = pill_win.hide();
@@ -1216,11 +1175,6 @@ fn set_pill_theme(
                 let _ = native_window::apply_native_pill_chrome(hwnd, dark_mode);
             }
         }
-        if let Some(drawer_win) = app.get_webview_window("search_drawer") {
-            if let Ok(hwnd) = drawer_win.hwnd() {
-                let _ = native_window::apply_native_drawer_chrome(hwnd, dark_mode);
-            }
-        }
     }
     Ok(())
 }
@@ -1697,7 +1651,6 @@ fn browser_scroll_action(
 
 #[tauri::command]
 fn hide_chat_pill(app: AppHandle) -> Result<(), String> {
-    stop_pip_cursor_watcher(&app);
     #[cfg(target_os = "windows")]
     {
         let morph_state = app.state::<MorpherState>();
@@ -1711,681 +1664,11 @@ fn hide_chat_pill(app: AppHandle) -> Result<(), String> {
         }
     }
     close_inbuilt_browser_internal(&app);
-    stop_pip_bop_immediately(&app);
-    hide_pip_bubble_immediately(&app);
-    hide_pip_headphones_immediately(&app);
-    hide_search_drawer_immediately(&app);
+    win_hotkey::set_pill_visible(false);
     if let Some(pill_win) = app.get_webview_window("chat_pill") {
         let _ = pill_win.set_ignore_cursor_events(true);
         let _ = pill_win.hide();
         let _ = pill_win.set_size(LogicalSize::new(466.0, 60.0));
-    }
-    Ok(())
-}
-
-fn compute_bubble_placement(app: &AppHandle) -> Option<(i32, i32, i32, i32, bool)> {
-    #[cfg(target_os = "windows")]
-    {
-        let pill_win = app.get_webview_window("chat_pill")?;
-        let scale = pill_win.scale_factor().unwrap_or(1.0);
-        let morph_state = app.state::<MorpherState>();
-        let cube_rect = if let Ok(guard) = morph_state.0.lock() {
-            guard.as_ref().map(|m| m.live_rect())
-        } else {
-            None
-        }?;
-        let bounds = native_window::get_virtual_screen_bounds();
-        return Some(native_window::compute_pip_bubble_rect(
-            cube_rect.x,
-            cube_rect.y,
-            cube_rect.width,
-            scale,
-            bounds,
-        ));
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = app;
-        None
-    }
-}
-
-fn sync_pip_bubble_position(app: &AppHandle) {
-    let bubble_state = app.state::<PipBubbleState>();
-    if !bubble_state.visible.load(Ordering::Acquire) {
-        return;
-    }
-    if let Some((bx, by, bw, bh, flip_right)) = compute_bubble_placement(app) {
-        if let Some(bubble_win) = app.get_webview_window("pip_bubble") {
-            #[cfg(target_os = "windows")]
-            if let Ok(hwnd) = bubble_win.hwnd() {
-                native_window::move_window_topmost_noactivate(hwnd, bx, by, bw, bh);
-            }
-            let prev_flip = bubble_state.last_flip_right.swap(flip_right, Ordering::SeqCst);
-            if prev_flip != flip_right {
-                let _ = app.emit_to(
-                    "pip_bubble",
-                    "pip-bubble-flip",
-                    serde_json::json!({ "flipRight": flip_right }),
-                );
-            }
-        }
-    }
-}
-
-fn hide_pip_bubble_immediately(app: &AppHandle) {
-    let bubble_state = app.state::<PipBubbleState>();
-    bubble_state.generation.fetch_add(1, Ordering::SeqCst);
-    bubble_state.visible.store(false, Ordering::Release);
-    let _ = app.emit_to(
-        "pip_bubble",
-        "pip-bubble-sync",
-        serde_json::json!({ "kind": serde_json::Value::Null }),
-    );
-    if let Some(bubble_win) = app.get_webview_window("pip_bubble") {
-        #[cfg(target_os = "windows")]
-        if let Ok(hwnd) = bubble_win.hwnd() {
-            native_window::hide_window_clean(hwnd);
-            return;
-        }
-        let _ = bubble_win.hide();
-    }
-}
-
-#[tauri::command]
-fn set_pip_bubble(
-    app: AppHandle,
-    kind: Option<String>,
-    dark_mode: Option<bool>,
-    battery_pct: Option<u8>,
-) -> Result<(), String> {
-    let bubble_state = app.state::<PipBubbleState>();
-    let gen_id = bubble_state.generation.fetch_add(1, Ordering::SeqCst) + 1;
-    let is_dark = dark_mode.unwrap_or(true);
-
-    let Some(bubble_win) = app.get_webview_window("pip_bubble") else {
-        return Ok(());
-    };
-
-    if let Some(k) = kind {
-        bubble_state.visible.store(true, Ordering::Release);
-        let flip_right = if let Some((bx, by, bw, bh, flip)) = compute_bubble_placement(&app) {
-            bubble_state.last_flip_right.store(flip, Ordering::Release);
-            #[cfg(target_os = "windows")]
-            if let Ok(hwnd) = bubble_win.hwnd() {
-                native_window::make_noactivate_tool_window(hwnd);
-                native_window::move_window_topmost_noactivate(hwnd, bx, by, bw, bh);
-            }
-            flip
-        } else {
-            bubble_state.last_flip_right.load(Ordering::Acquire)
-        };
-
-        let _ = bubble_win.set_always_on_top(true);
-        let _ = bubble_win.set_ignore_cursor_events(true);
-        let _ = app.emit_to(
-            "pip_bubble",
-            "pip-bubble-sync",
-            serde_json::json!({
-                "kind": k,
-                "flipRight": flip_right,
-                "darkMode": is_dark,
-                "batteryPct": battery_pct.unwrap_or(100),
-            }),
-        );
-
-        #[cfg(target_os = "windows")]
-        if let Ok(hwnd) = bubble_win.hwnd() {
-            native_window::show_window_noactivate(hwnd);
-            return Ok(());
-        }
-        let _ = bubble_win.show();
-    } else {
-        let flip = bubble_state.last_flip_right.load(Ordering::Acquire);
-        let _ = app.emit_to(
-            "pip_bubble",
-            "pip-bubble-sync",
-            serde_json::json!({
-                "kind": serde_json::Value::Null,
-                "flipRight": flip,
-                "darkMode": is_dark,
-            }),
-        );
-        let visible_arc = Arc::clone(&bubble_state.visible);
-        let gen_arc = Arc::clone(&bubble_state.generation);
-        let app_clone = app.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(220));
-            if gen_arc.load(Ordering::Acquire) == gen_id {
-                visible_arc.store(false, Ordering::Release);
-                if let Some(bw) = app_clone.get_webview_window("pip_bubble") {
-                    #[cfg(target_os = "windows")]
-                    if let Ok(hwnd) = bw.hwnd() {
-                        native_window::hide_window_clean(hwnd);
-                        return;
-                    }
-                    let _ = bw.hide();
-                }
-            }
-        });
-    }
-    Ok(())
-}
-
-#[tauri::command]
-async fn get_pip_power_status(app: AppHandle) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        #[cfg(target_os = "windows")]
-        {
-            if let Some(curr) = native_window::get_system_power_snapshot() {
-                let power_state = app.state::<PipPowerState>();
-                if let Ok(mut guard) = power_state.0.lock() {
-                    if guard.is_none() {
-                        *guard = Some(curr);
-                    }
-                }
-                return Ok(serde_json::json!({
-                    "hasBattery": curr.has_battery,
-                    "pluggedIn": curr.plugged_in,
-                    "percent": curr.percent,
-                }));
-            }
-        }
-        let _ = app;
-        Ok(serde_json::json!({
-            "hasBattery": false,
-            "pluggedIn": true,
-            "percent": 100,
-        }))
-    })
-    .await
-    .map_err(|e| format!("Power status background task error: {}", e))?
-}
-
-fn compute_headphones_placement(app: &AppHandle) -> Option<(i32, i32, i32, i32)> {
-    #[cfg(target_os = "windows")]
-    {
-        let pill_win = app.get_webview_window("chat_pill")?;
-        let scale = pill_win.scale_factor().unwrap_or(1.0);
-        let morph_state = app.state::<MorpherState>();
-        let cube_rect = if let Ok(guard) = morph_state.0.lock() {
-            guard.as_ref().map(|m| m.live_rect())
-        } else {
-            None
-        }?;
-        return Some(native_window::compute_pip_headphones_rect(
-            cube_rect.x,
-            cube_rect.y,
-            scale,
-        ));
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = app;
-        None
-    }
-}
-
-fn sync_pip_headphones_position(app: &AppHandle) {
-    let hp_state = app.state::<PipHeadphonesState>();
-    if !hp_state.visible.load(Ordering::Acquire) {
-        return;
-    }
-    if let Some((hx, hy, hw, hh)) = compute_headphones_placement(app) {
-        if let Some(hp_win) = app.get_webview_window("pip_headphones") {
-            #[cfg(target_os = "windows")]
-            if let Ok(hwnd) = hp_win.hwnd() {
-                native_window::move_window_topmost_noactivate(hwnd, hx, hy, hw, hh);
-            }
-        }
-    }
-}
-
-fn hide_pip_headphones_immediately(app: &AppHandle) {
-    let hp_state = app.state::<PipHeadphonesState>();
-    hp_state.generation.fetch_add(1, Ordering::SeqCst);
-    hp_state.visible.store(false, Ordering::Release);
-    let _ = app.emit_to(
-        "pip_headphones",
-        "pip-headphones-sync",
-        serde_json::json!({
-            "mode": "off",
-            "playing": false,
-            "paused": false,
-        }),
-    );
-    if let Some(hp_win) = app.get_webview_window("pip_headphones") {
-        #[cfg(target_os = "windows")]
-        if let Ok(hwnd) = hp_win.hwnd() {
-            native_window::hide_window_clean(hwnd);
-            return;
-        }
-        let _ = hp_win.hide();
-    }
-}
-
-#[tauri::command]
-fn set_pip_headphones(
-    app: AppHandle,
-    mode: String,
-    dark_mode: Option<bool>,
-    playing: Option<bool>,
-    paused: Option<bool>,
-    bpm: Option<f64>,
-) -> Result<(), String> {
-    let hp_state = app.state::<PipHeadphonesState>();
-    let gen_id = hp_state.generation.fetch_add(1, Ordering::SeqCst) + 1;
-    let is_dark = dark_mode.unwrap_or(true);
-    let is_playing = playing.unwrap_or(false);
-    let is_paused = paused.unwrap_or(false);
-    let tempo_bpm = bpm.unwrap_or(112.0);
-
-    let Some(hp_win) = app.get_webview_window("pip_headphones") else {
-        return Ok(());
-    };
-
-    match mode.as_str() {
-        "on" => {
-            hp_state.visible.store(true, Ordering::Release);
-            if let Some((hx, hy, hw, hh)) = compute_headphones_placement(&app) {
-                #[cfg(target_os = "windows")]
-                if let Ok(hwnd) = hp_win.hwnd() {
-                    native_window::make_noactivate_tool_window(hwnd);
-                    native_window::move_window_topmost_noactivate(hwnd, hx, hy, hw, hh);
-                }
-            }
-            let _ = hp_win.set_always_on_top(true);
-            let _ = hp_win.set_ignore_cursor_events(true);
-            let _ = app.emit_to(
-                "pip_headphones",
-                "pip-headphones-sync",
-                serde_json::json!({
-                    "mode": "on",
-                    "darkMode": is_dark,
-                    "playing": is_playing,
-                    "paused": is_paused,
-                    "bpm": tempo_bpm,
-                }),
-            );
-            #[cfg(target_os = "windows")]
-            if let Ok(hwnd) = hp_win.hwnd() {
-                native_window::show_window_noactivate(hwnd);
-                // Keep comment bubble above headphones if currently open
-                sync_pip_bubble_position(&app);
-                return Ok(());
-            }
-            let _ = hp_win.show();
-        }
-        "removing" => {
-            let _ = app.emit_to(
-                "pip_headphones",
-                "pip-headphones-sync",
-                serde_json::json!({
-                    "mode": "removing",
-                    "darkMode": is_dark,
-                    "playing": false,
-                    "paused": false,
-                    "bpm": tempo_bpm,
-                }),
-            );
-            let visible_arc = Arc::clone(&hp_state.visible);
-            let gen_arc = Arc::clone(&hp_state.generation);
-            let app_clone = app.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(540));
-                if gen_arc.load(Ordering::Acquire) == gen_id {
-                    visible_arc.store(false, Ordering::Release);
-                    let _ = app_clone.emit_to(
-                        "pip_headphones",
-                        "pip-headphones-sync",
-                        serde_json::json!({
-                            "mode": "off",
-                            "playing": false,
-                            "paused": false,
-                        }),
-                    );
-                    if let Some(hw) = app_clone.get_webview_window("pip_headphones") {
-                        #[cfg(target_os = "windows")]
-                        if let Ok(hwnd) = hw.hwnd() {
-                            native_window::hide_window_clean(hwnd);
-                            return;
-                        }
-                        let _ = hw.hide();
-                    }
-                }
-            });
-        }
-        _ => {
-            hide_pip_headphones_immediately(&app);
-        }
-    }
-    Ok(())
-}
-
-#[tauri::command]
-async fn get_pip_spotify_status(app: AppHandle) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        #[cfg(target_os = "windows")]
-        {
-            let curr = native_window::get_spotify_media_snapshot();
-            let sp_state = app.state::<PipSpotifyState>();
-            if let Ok(mut guard) = sp_state.0.lock() {
-                *guard = Some(curr.clone());
-            }
-            return Ok(serde_json::json!({
-                "running": curr.running,
-                "playing": curr.playing,
-                "paused": curr.paused,
-                "hasTrack": curr.has_track,
-                "trackKey": curr.track_key,
-            }));
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = app;
-            Ok(serde_json::json!({
-                "running": false,
-                "playing": false,
-                "paused": false,
-                "hasTrack": false,
-                "trackKey": "",
-            }))
-        }
-    })
-    .await
-    .map_err(|e| format!("Spotify media status background task error: {}", e))?
-}
-
-fn stop_pip_bop_immediately(app: &AppHandle) {
-    let bop = app.state::<PipBopState>();
-    bop.target_active.store(false, Ordering::Release);
-    bop.running.store(false, Ordering::Release);
-    bop.generation.fetch_add(1, Ordering::SeqCst);
-    if let Ok(mut guard) = bop.home_pos.lock() {
-        *guard = None;
-    }
-    let _ = app.emit_to(
-        "chat_pill",
-        "pip-beat-sync",
-        serde_json::json!({ "active": false }),
-    );
-}
-
-#[cfg(target_os = "windows")]
-fn spawn_pip_bop_loop(app: AppHandle, gen_id: u64) {
-    let bop = app.state::<PipBopState>();
-    let gen_arc = Arc::clone(&bop.generation);
-    let running_arc = Arc::clone(&bop.running);
-    let target_active_arc = Arc::clone(&bop.target_active);
-    let reset_seq_arc = Arc::clone(&bop.track_reset_seq);
-    let home_pos_arc = Arc::clone(&bop.home_pos);
-
-    let dragging_arc = Arc::clone(&app.state::<PipWatchState>().is_dragging);
-    let hp_visible_arc = Arc::clone(&app.state::<PipHeadphonesState>().visible);
-    let bub_visible_arc = Arc::clone(&app.state::<PipBubbleState>().visible);
-    let bub_flip_arc = Arc::clone(&app.state::<PipBubbleState>().last_flip_right);
-
-    std::thread::spawn(move || {
-        let mut loopback = audio_beat::wasapi::LoopbackReader::open();
-        let initial_sr = loopback.as_ref().map(|r| r.sample_rate()).unwrap_or(48_000);
-        let mut tracker = audio_beat::BassBeatTracker::new(initial_sr);
-        let mut last_reset_seq = reset_seq_arc.load(Ordering::Acquire);
-        let mut last_reopen_try = Instant::now();
-
-        let mut last_frame = Instant::now();
-        let mut last_emit = Instant::now();
-        let mut last_emitted_beat_idx: u64 = u64::MAX;
-
-        let mut cur_dx = 0.0f64;
-        let mut cur_dy = 0.0f64;
-        let mut last_applied_pos: Option<(i32, i32)> = None;
-
-        while gen_arc.load(Ordering::Acquire) == gen_id {
-            native_window::dwm_flush_vsync();
-            if gen_arc.load(Ordering::Acquire) != gen_id {
-                break;
-            }
-
-            let now = Instant::now();
-            let dt = now
-                .duration_since(last_frame)
-                .as_secs_f64()
-                .clamp(0.004, 0.05);
-            last_frame = now;
-
-            // Reset BPM interval memory cleanly on track switches
-            let seq_now = reset_seq_arc.load(Ordering::Acquire);
-            if seq_now != last_reset_seq {
-                last_reset_seq = seq_now;
-                tracker.reset_for_new_track();
-            }
-
-            let Some(pill_win) = app.get_webview_window("chat_pill") else {
-                break;
-            };
-            let Ok(cube_hwnd) = pill_win.hwnd() else {
-                break;
-            };
-            let scale = pill_win.scale_factor().unwrap_or(1.0);
-
-            // Inspect WindowMorpher state safely without holding the lock across Win32 moves
-            let (pip_active, is_morphing, live_rect) = {
-                let morph_state = app.state::<MorpherState>();
-                if let Ok(guard) = morph_state.0.lock() {
-                    if let Some(m) = guard.as_ref() {
-                        (m.is_pip_active(), m.is_morphing(), m.live_rect())
-                    } else {
-                        break;
-                    }
-                } else {
-                    break;
-                }
-            };
-
-            if !pip_active {
-                break;
-            }
-
-            if is_morphing || dragging_arc.load(Ordering::Acquire) {
-                cur_dx = 0.0;
-                cur_dy = 0.0;
-                last_applied_pos = None;
-                if let Ok(mut hp) = home_pos_arc.lock() {
-                    *hp = None;
-                }
-                continue;
-            }
-
-            // Capture home resting anchor once after morph or drag settles
-            let (home_x, home_y) = {
-                let mut guard = home_pos_arc.lock().unwrap();
-                if let Some(pos) = *guard {
-                    pos
-                } else {
-                    let pos = (live_rect.x, live_rect.y);
-                    *guard = Some(pos);
-                    pos
-                }
-            };
-
-            let want_active = target_active_arc.load(Ordering::Acquire);
-
-            // Pump live WASAPI loopback audio only while actively bopping
-            if want_active {
-                if loopback.is_none() && now.duration_since(last_reopen_try) >= Duration::from_secs(2) {
-                    last_reopen_try = now;
-                    loopback = audio_beat::wasapi::LoopbackReader::open();
-                    if let Some(ref r) = loopback {
-                        tracker.set_sample_rate(r.sample_rate());
-                    }
-                }
-                if let Some(ref mut reader) = loopback {
-                    match reader.drain_mono() {
-                        Some(samples) if !samples.is_empty() => {
-                            tracker.push_mono_samples(samples);
-                        }
-                        Some(_) => {}
-                        None => {
-                            // Audio endpoint switched/invalidated — drop cleanly & retry later
-                            loopback = None;
-                            last_reopen_try = now;
-                        }
-                    }
-                }
-            }
-
-            let clock = tracker.advance_clock(dt);
-            let (target_dx, target_dy) = if want_active {
-                audio_beat::compute_bop_target_logical(clock)
-            } else {
-                (0.0, 0.0)
-            };
-
-            let follow_k = 1.0 - (-24.0 * dt).exp();
-            cur_dx += (target_dx - cur_dx) * follow_k;
-            cur_dy += (target_dy - cur_dy) * follow_k;
-
-            let settled_home = !want_active && cur_dx.abs() < 0.18 && cur_dy.abs() < 0.18;
-            let (raw_x, raw_y) = if settled_home {
-                (home_x, home_y)
-            } else {
-                (
-                    home_x + (cur_dx * scale).round() as i32,
-                    home_y + (cur_dy * scale).round() as i32,
-                )
-            };
-
-            let bounds = native_window::get_virtual_screen_bounds();
-            let pad = (4.0 * scale).round() as i32;
-            let (tx, ty) = native_window::clamp_origin_to_bounds(
-                raw_x,
-                raw_y,
-                live_rect.width,
-                live_rect.height,
-                bounds,
-                pad,
-            );
-
-            if last_applied_pos != Some((tx, ty)) {
-                last_applied_pos = Some((tx, ty));
-
-                let hp_arg = if hp_visible_arc.load(Ordering::Acquire) {
-                    app.get_webview_window("pip_headphones")
-                        .and_then(|w| w.hwnd().ok())
-                        .map(|h| {
-                            let (hx, hy, hw, hh) =
-                                native_window::compute_pip_headphones_rect(tx, ty, scale);
-                            (h, hx, hy, hw, hh)
-                        })
-                } else {
-                    None
-                };
-
-                let mut flip_changed: Option<bool> = None;
-                let bubble_arg = if bub_visible_arc.load(Ordering::Acquire) {
-                    app.get_webview_window("pip_bubble")
-                        .and_then(|w| w.hwnd().ok())
-                        .map(|h| {
-                            let (bx, by, bw, bh, flip) = native_window::compute_pip_bubble_rect(
-                                tx,
-                                ty,
-                                live_rect.width,
-                                scale,
-                                bounds,
-                            );
-                            let prev_flip = bub_flip_arc.swap(flip, Ordering::SeqCst);
-                            if prev_flip != flip {
-                                flip_changed = Some(flip);
-                            }
-                            (h, bx, by, bw, bh)
-                        })
-                } else {
-                    None
-                };
-
-                native_window::atomic_move_pip_group(cube_hwnd, tx, ty, hp_arg, bubble_arg);
-
-                if let Some(flip) = flip_changed {
-                    let _ = app.emit_to(
-                        "pip_bubble",
-                        "pip-bubble-flip",
-                        serde_json::json!({ "flipRight": flip }),
-                    );
-                }
-
-                let morph_state = app.state::<MorpherState>();
-                if let Ok(guard) = morph_state.0.lock() {
-                    if let Some(m) = guard.as_ref() {
-                        m.sync_bop_rect(tx, ty);
-                    }
-                }
-            }
-
-            // Emit beat sync to frontend eyes/rim (~20Hz or immediately on each new beat)
-            let beat_idx = clock.beat_count.floor() as u64;
-            if want_active
-                && (beat_idx != last_emitted_beat_idx
-                    || now.duration_since(last_emit) >= Duration::from_millis(50))
-            {
-                last_emitted_beat_idx = beat_idx;
-                last_emit = now;
-                let _ = app.emit_to(
-                    "chat_pill",
-                    "pip-beat-sync",
-                    serde_json::json!({
-                        "active": true,
-                        "bpm": clock.bpm,
-                        "beatCount": clock.beat_count,
-                        "beatPhase": clock.beat_phase,
-                        "sway": clock.sway.as_str(),
-                        "energyScale": clock.energy_scale,
-                    }),
-                );
-            }
-
-            if settled_home {
-                let _ = app.emit_to(
-                    "chat_pill",
-                    "pip-beat-sync",
-                    serde_json::json!({ "active": false }),
-                );
-                break;
-            }
-        }
-
-        // Only clear `running` if we are still the active generation
-        if gen_arc.load(Ordering::Acquire) == gen_id {
-            running_arc.store(false, Ordering::Release);
-            if let Ok(mut guard) = home_pos_arc.lock() {
-                *guard = None;
-            }
-        }
-    });
-}
-
-#[tauri::command]
-fn set_pip_music_bop(
-    app: AppHandle,
-    active: bool,
-    track_reset: Option<bool>,
-) -> Result<(), String> {
-    let bop = app.state::<PipBopState>();
-    if track_reset.unwrap_or(false) {
-        bop.track_reset_seq.fetch_add(1, Ordering::SeqCst);
-    }
-
-    if active {
-        bop.target_active.store(true, Ordering::Release);
-        #[cfg(target_os = "windows")]
-        if !bop.running.swap(true, Ordering::SeqCst) {
-            let gen_id = bop.generation.fetch_add(1, Ordering::SeqCst) + 1;
-            if let Ok(mut guard) = bop.home_pos.lock() {
-                *guard = None;
-            }
-            spawn_pip_bop_loop(app.clone(), gen_id);
-        }
-    } else {
-        bop.target_active.store(false, Ordering::Release);
     }
     Ok(())
 }
@@ -2397,7 +1680,7 @@ fn capture_previous_foreground(app: &AppHandle) {
             return;
         };
         let mut is_own = false;
-        for label in ["main", "chat_pill", "pip_bubble", "pip_headphones", "search_drawer"] {
+        for label in ["main", "chat_pill"] {
             if let Some(w) = app.get_webview_window(label) {
                 if let Ok(h) = w.hwnd() {
                     if (h.0 as isize) == fg_raw {
@@ -2469,277 +1752,6 @@ fn get_win_key_override() -> Result<bool, String> {
     Ok(win_hotkey::is_enabled())
 }
 
-fn hide_search_drawer_immediately(app: &AppHandle) {
-    let drawer_state = app.state::<SearchDrawerState>();
-    drawer_state.generation.fetch_add(1, Ordering::SeqCst);
-    drawer_state.height_gen.fetch_add(1, Ordering::SeqCst);
-    drawer_state.current_h_phys.store(0, Ordering::Release);
-    drawer_state.visible.store(false, Ordering::Release);
-    if let Ok(mut guard) = drawer_state.last_payload.lock() {
-        *guard = Some(serde_json::json!({ "open": false, "closing": false }));
-    }
-    let _ = app.emit_to(
-        "search_drawer",
-        "search-drawer-sync",
-        serde_json::json!({ "open": false, "closing": false }),
-    );
-    if let Some(drawer_win) = app.get_webview_window("search_drawer") {
-        #[cfg(target_os = "windows")]
-        if let Ok(hwnd) = drawer_win.hwnd() {
-            native_window::hide_window_clean(hwnd);
-            return;
-        }
-        let _ = drawer_win.hide();
-    }
-}
-
-#[tauri::command]
-fn get_search_drawer_state(state: State<'_, SearchDrawerState>) -> Result<serde_json::Value, String> {
-    if let Ok(guard) = state.last_payload.lock() {
-        if let Some(val) = guard.as_ref() {
-            return Ok(val.clone());
-        }
-    }
-    Ok(serde_json::json!({ "open": false, "closing": false }))
-}
-
-#[tauri::command]
-async fn search_unified(
-    state: State<'_, SearchIndexState>,
-    query: String,
-    include_files: Option<bool>,
-) -> Result<search_index::SearchResponse, String> {
-    let mgr = Arc::clone(&state.0);
-    let want_files = include_files.unwrap_or(true);
-    tauri::async_runtime::spawn_blocking(move || mgr.search(&query, want_files))
-        .await
-        .map_err(|e| format!("Search worker failed: {}", e))
-}
-
-#[tauri::command]
-fn launch_search_item(
-    app: AppHandle,
-    state: State<'_, SearchIndexState>,
-    item: search_index::SearchItem,
-    reveal_in_explorer: Option<bool>,
-    run_as_admin: Option<bool>,
-) -> Result<(), String> {
-    hide_search_drawer_immediately(&app);
-    // Clear previous foreground HWND so collapsing AIDEN into her cube never steals focus
-    // away from the newly launched app/file back to the old window!
-    if let Ok(mut prev) = app.state::<PrevForegroundState>().0.lock() {
-        *prev = None;
-    }
-    #[cfg(target_os = "windows")]
-    native_window::allow_any_foreground_activation();
-
-    let launched_name = item.name.clone();
-    let _ = app.emit_to(
-        "chat_pill",
-        "search-drawer-launched",
-        serde_json::json!({ "name": launched_name }),
-    );
-
-    let mgr = Arc::clone(&state.0);
-    let reveal = reveal_in_explorer.unwrap_or(false);
-    let as_admin = run_as_admin.unwrap_or(false);
-    std::thread::spawn(move || {
-        if let Err(e) = mgr.launch_item(&item, reveal, as_admin) {
-            eprintln!("[SEARCH_LAUNCH] Failed to launch {}: {}", item.name, e);
-        }
-    });
-    Ok(())
-}
-
-#[tauri::command]
-fn sync_search_drawer(
-    app: AppHandle,
-    visible: bool,
-    height: Option<f64>,
-    dark_mode: Option<bool>,
-    payload: Option<serde_json::Value>,
-) -> Result<(), String> {
-    let drawer_state = app.state::<SearchDrawerState>();
-    let Some(drawer_win) = app.get_webview_window("search_drawer") else {
-        return Ok(());
-    };
-
-    if !visible {
-        let gen_id = drawer_state.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        if !drawer_state.visible.swap(false, Ordering::SeqCst) {
-            return Ok(());
-        }
-        if let Ok(mut guard) = drawer_state.last_payload.lock() {
-            if let Some(serde_json::Value::Object(ref mut map)) = *guard {
-                map.insert("open".to_string(), serde_json::json!(false));
-                map.insert("closing".to_string(), serde_json::json!(true));
-            } else {
-                *guard = Some(serde_json::json!({ "open": false, "closing": true }));
-            }
-        }
-        let _ = app.emit_to(
-            "search_drawer",
-            "search-drawer-sync",
-            serde_json::json!({ "open": false, "closing": true }),
-        );
-
-        let app_clone = app.clone();
-        let gen_arc = Arc::clone(&drawer_state.generation);
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(170));
-            if gen_arc.load(Ordering::Acquire) == gen_id {
-                let ds = app_clone.state::<SearchDrawerState>();
-                ds.height_gen.fetch_add(1, Ordering::SeqCst);
-                ds.current_h_phys.store(0, Ordering::Release);
-                if let Ok(mut guard) = ds.last_payload.lock() {
-                    if let Some(serde_json::Value::Object(ref mut map)) = *guard {
-                        map.insert("open".to_string(), serde_json::json!(false));
-                        map.insert("closing".to_string(), serde_json::json!(false));
-                    } else {
-                        *guard = Some(serde_json::json!({ "open": false, "closing": false }));
-                    }
-                }
-                let _ = app_clone.emit_to(
-                    "search_drawer",
-                    "search-drawer-sync",
-                    serde_json::json!({ "open": false, "closing": false }),
-                );
-                if let Some(dw) = app_clone.get_webview_window("search_drawer") {
-                    #[cfg(target_os = "windows")]
-                    if let Ok(hwnd) = dw.hwnd() {
-                        native_window::hide_window_clean(hwnd);
-                        return;
-                    }
-                    let _ = dw.hide();
-                }
-            }
-        });
-        return Ok(());
-    }
-
-    drawer_state.generation.fetch_add(1, Ordering::SeqCst);
-    let target_h_log = height.unwrap_or(200.0).clamp(56.0, 400.0);
-    let is_dark = dark_mode.unwrap_or(true);
-    let Some(pill_win) = app.get_webview_window("chat_pill") else {
-        return Ok(());
-    };
-
-    let scale = pill_win.scale_factor().unwrap_or(1.0);
-    let gap_phys = (11.0 * scale).round() as i32;
-    let w_phys = (466.0 * scale).round() as i32;
-    let h_phys = (target_h_log * scale).round() as i32;
-
-    #[cfg(target_os = "windows")]
-    let (dx, dy, dw, dh) = {
-        let pill_rect = app
-            .state::<MorpherState>()
-            .0
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().map(|m| m.live_rect()));
-
-        let (px, py, pw, ph) = if let Some(r) = pill_rect {
-            (r.x, r.y, r.width.max(w_phys), r.height.max((56.0 * scale).round() as i32))
-        } else if let Some((rx, ry, rw, rh, _)) = compute_upper_third_pill_rect(&app, &pill_win) {
-            (rx, ry, rw, rh)
-        } else {
-            (480, 140, w_phys, (60.0 * scale).round() as i32)
-        };
-
-        let bounds = native_window::get_virtual_screen_bounds();
-        let min_h_phys = (56.0 * scale).round() as i32;
-        let avail_h = bounds.1 + bounds.3 - (py + ph + gap_phys) - (16.0 * scale).round() as i32;
-        let max_h = avail_h.max(min_h_phys).min(h_phys.max(min_h_phys));
-        (px, py + ph + gap_phys, pw, max_h)
-    };
-
-    #[cfg(not(target_os = "windows"))]
-    let (dx, dy, dw, dh) = (480, 212, w_phys, h_phys);
-
-    if let Some(mut p) = payload {
-        if let Some(map) = p.as_object_mut() {
-            map.insert("open".to_string(), serde_json::json!(true));
-            map.insert("closing".to_string(), serde_json::json!(false));
-        }
-        if let Ok(mut guard) = drawer_state.last_payload.lock() {
-            *guard = Some(p.clone());
-        }
-        let _ = app.emit_to("search_drawer", "search-drawer-sync", p);
-    }
-
-    let was_visible = drawer_state.visible.swap(true, Ordering::SeqCst);
-    let prev_h = drawer_state.current_h_phys.load(Ordering::Acquire);
-    let h_gen = drawer_state.height_gen.fetch_add(1, Ordering::SeqCst) + 1;
-    let _ = drawer_win.set_always_on_top(true);
-    let _ = drawer_win.set_ignore_cursor_events(false);
-
-    #[cfg(target_os = "windows")]
-    if let Ok(hwnd) = drawer_win.hwnd() {
-        native_window::make_noactivate_interactive_tool_window(hwnd);
-        let _ = native_window::apply_native_drawer_chrome(hwnd, is_dark);
-
-        if !was_visible || prev_h <= 0 || (dh - prev_h).abs() <= 2 {
-            drawer_state.current_h_phys.store(dh, Ordering::Release);
-            native_window::move_window_topmost_noactivate(hwnd, dx, dy, dw, dh);
-            native_window::show_window_noactivate(hwnd);
-        } else {
-            native_window::move_window_topmost_noactivate(hwnd, dx, dy, dw, prev_h);
-            native_window::show_window_noactivate(hwnd);
-
-            let hwnd_raw = hwnd.0 as isize;
-            let h_gen_arc = Arc::clone(&drawer_state.height_gen);
-            let h_phys_arc = Arc::clone(&drawer_state.current_h_phys);
-            let vis_arc = Arc::clone(&drawer_state.visible);
-            std::thread::spawn(move || {
-                let start = Instant::now();
-                let dur = Duration::from_millis(135);
-                loop {
-                    std::thread::sleep(Duration::from_millis(8));
-                    if h_gen_arc.load(Ordering::Acquire) != h_gen
-                        || !vis_arc.load(Ordering::Acquire)
-                    {
-                        break;
-                    }
-                    let t = (start.elapsed().as_secs_f64() / dur.as_secs_f64()).clamp(0.0, 1.0);
-                    let eased = 1.0 - (1.0 - t).powi(3);
-                    let cur_h = (prev_h as f64 + (dh - prev_h) as f64 * eased).round() as i32;
-                    h_phys_arc.store(cur_h, Ordering::Release);
-                    let target_hwnd = windows::Win32::Foundation::HWND(hwnd_raw as *mut _);
-                    native_window::move_window_topmost_noactivate(target_hwnd, dx, dy, dw, cur_h);
-                    if t >= 1.0 {
-                        break;
-                    }
-                }
-            });
-        }
-        return Ok(());
-    }
-
-    let _ = drawer_win.set_position(Position::Physical(PhysicalPosition { x: dx, y: dy }));
-    let _ = drawer_win.set_size(LogicalSize::new(466.0, target_h_log));
-    let _ = drawer_win.show();
-    Ok(())
-}
-
-#[tauri::command]
-fn notify_search_drawer_hover(app: AppHandle, index: i32) -> Result<(), String> {
-    let _ = app.emit_to(
-        "chat_pill",
-        "search-drawer-hover",
-        serde_json::json!({ "index": index }),
-    );
-    Ok(())
-}
-
-#[tauri::command]
-fn refresh_search_index(state: State<'_, SearchIndexState>) -> Result<(), String> {
-    let mgr = Arc::clone(&state.0);
-    std::thread::spawn(move || {
-        mgr.rebuild_app_index();
-    });
-    Ok(())
-}
-
 fn compute_upper_third_pill_rect(app: &AppHandle, pill_win: &WebviewWindow) -> Option<(i32, i32, i32, i32, f64)> {
     let monitor = app
         .primary_monitor()
@@ -2783,399 +1795,153 @@ fn center_chat_pill_in_upper_third(app: &AppHandle, pill_win: &WebviewWindow) {
     }
 }
 
-fn stop_pip_cursor_watcher(app: &AppHandle) {
-    let pip_watch = app.state::<PipWatchState>();
-    pip_watch.generation.fetch_add(1, Ordering::SeqCst);
-    pip_watch.is_dragging.store(false, Ordering::Release);
-    #[cfg(target_os = "windows")]
-    {
-        let morph_state = app.state::<MorpherState>();
-        if let Ok(guard) = morph_state.0.lock() {
-            if let Some(morpher) = guard.as_ref() {
-                morpher.set_pip_active(false);
+/// Composites a crisp anti-aliased green activity dot onto the top-right corner of the tray RGBA icon.
+fn build_working_tray_icon(base: &tauri::image::Image<'_>) -> tauri::image::Image<'static> {
+    let w = base.width();
+    let h = base.height();
+    let mut rgba = base.rgba().to_vec();
+    if w >= 8 && h >= 8 {
+        let wf = w as f32;
+        let hf = h as f32;
+        let radius = (wf.min(hf) * 0.27).max(3.5);
+        let border = (wf.min(hf) * 0.075).max(1.25);
+        let cx = wf - radius - border - 0.5;
+        let cy = radius + border + 0.5;
+        let outer_r = radius + border;
+
+        for y in 0..h {
+            for x in 0..w {
+                let dx = x as f32 + 0.5 - cx;
+                let dy = y as f32 + 0.5 - cy;
+                let dist = (dx * dx + dy * dy).sqrt();
+                if dist <= outer_r + 0.8 {
+                    let idx = ((y * w + x) * 4) as usize;
+                    let (src_r, src_g, src_b, cov) = if dist <= radius - 0.5 {
+                        // Vibrant emerald dot (#22c55e)
+                        (34.0f32, 197.0f32, 94.0f32, 1.0f32)
+                    } else if dist <= radius + 0.5 {
+                        // Smooth inner edge blend between green dot and dark halo ring
+                        let t = (dist - (radius - 0.5)).clamp(0.0, 1.0);
+                        (
+                            34.0 * (1.0 - t) + 12.0 * t,
+                            197.0 * (1.0 - t) + 12.0 * t,
+                            94.0 * (1.0 - t) + 16.0 * t,
+                            1.0,
+                        )
+                    } else {
+                        // Crisp dark contrast ring (#0c0c10)
+                        let alpha = (outer_r + 0.8 - dist).clamp(0.0, 1.0);
+                        (12.0f32, 12.0f32, 16.0f32, alpha)
+                    };
+
+                    let dst_r = rgba[idx] as f32;
+                    let dst_g = rgba[idx + 1] as f32;
+                    let dst_b = rgba[idx + 2] as f32;
+                    let dst_a = rgba[idx + 3] as f32 / 255.0;
+                    let out_a = cov + dst_a * (1.0 - cov);
+                    if out_a > 0.001 {
+                        rgba[idx] = ((src_r * cov + dst_r * dst_a * (1.0 - cov)) / out_a)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                        rgba[idx + 1] = ((src_g * cov + dst_g * dst_a * (1.0 - cov)) / out_a)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                        rgba[idx + 2] = ((src_b * cov + dst_b * dst_a * (1.0 - cov)) / out_a)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                        rgba[idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
             }
         }
     }
+    tauri::image::Image::new_owned(rgba, w, h)
 }
 
-#[cfg(target_os = "windows")]
-fn spawn_pip_cursor_watcher(app: AppHandle, hwnd_raw: isize, scale: f64) {
-    let pip_watch = app.state::<PipWatchState>();
-    let gen_id = pip_watch.generation.fetch_add(1, Ordering::SeqCst) + 1;
-    let gen_arc = Arc::clone(&pip_watch.generation);
-    let dragging_arc = Arc::clone(&pip_watch.is_dragging);
-
-    // Dedicated low-frequency Spotify GSMTC poller (decoupled from the 45fps cursor/eye loop
-    // so a sluggish or wedged Windows NPSMSvc can never stall eye tracking or battery alerts).
-    let spotify_app = app.clone();
-    let spotify_gen = Arc::clone(&gen_arc);
-    std::thread::spawn(move || {
-        let _winrt_mta = native_window::WinRtMtaGuard::enter();
-        while spotify_gen.load(Ordering::Acquire) == gen_id {
-            let curr = native_window::get_spotify_media_snapshot();
-            if spotify_gen.load(Ordering::Acquire) != gen_id {
-                break;
-            }
-            let (changed, evt) = {
-                let sp_state = spotify_app.state::<PipSpotifyState>();
-                let mut guard = sp_state.0.lock().unwrap();
-                let chg = guard.as_ref() != Some(&curr);
-                let event = if chg {
-                    native_window::classify_spotify_event(guard.as_ref(), &curr)
-                } else {
-                    None
-                };
-                if chg {
-                    *guard = Some(curr.clone());
-                }
-                (chg, event)
-            };
-            if changed {
-                let _ = spotify_app.emit_to(
-                    "chat_pill",
-                    "pip-spotify-update",
-                    serde_json::json!({
-                        "running": curr.running,
-                        "playing": curr.playing,
-                        "paused": curr.paused,
-                        "hasTrack": curr.has_track,
-                        "trackKey": curr.track_key,
-                        "event": evt,
-                    }),
-                );
-            }
-            // Sleep in short slices (~1s total) so stop_pip_cursor_watcher exits promptly
-            for _ in 0..20 {
-                if spotify_gen.load(Ordering::Acquire) != gen_id {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
-    });
-
-    std::thread::spawn(move || {
-        let mut last_dx = f64::NAN;
-        let mut last_dy = f64::NAN;
-        let mut was_near = false;
-        let mut power_ticks: u32 = 20;
-        let mut last_overlay_pos: Option<(i32, i32)> = None;
-
-        while gen_arc.load(Ordering::Acquire) == gen_id {
-            let mut cursor_near_now = dragging_arc.load(Ordering::Acquire);
-            if !cursor_near_now {
-                if let Some((dx, dy, dist)) = native_window::cursor_delta_for_hwnd(hwnd_raw, scale) {
-                    let near = dist <= 560.0;
-                    cursor_near_now = near;
-                    let moved = last_dx.is_nan()
-                        || (dx - last_dx).abs() >= 0.45
-                        || (dy - last_dy).abs() >= 0.45;
-                    if (near && moved) || (!near && was_near) {
-                        last_dx = dx;
-                        last_dy = dy;
-                        was_near = near;
-                        let _ = app.emit_to(
-                            "chat_pill",
-                            "pip-cursor-update",
-                            serde_json::json!({ "dx": dx, "dy": dy, "dist": dist }),
-                        );
-                    }
-                }
-
-                // Keep headphones & bubble overlays glued to the cube if a morph just moved it
-                // (Skip while PipBopState is driving atomic EndDeferWindowPos moves!)
-                let bop_running = app.state::<PipBopState>().running.load(Ordering::Acquire);
-                let hp_vis = app.state::<PipHeadphonesState>().visible.load(Ordering::Acquire);
-                let bub_vis = app.state::<PipBubbleState>().visible.load(Ordering::Acquire);
-                if !bop_running && (hp_vis || bub_vis) {
-                    let live_pos = app
-                        .state::<MorpherState>()
-                        .0
-                        .lock()
-                        .ok()
-                        .and_then(|g| g.as_ref().map(|m| {
-                            let r = m.live_rect();
-                            (r.x, r.y)
-                        }));
-                    if live_pos.is_some() && live_pos != last_overlay_pos {
-                        last_overlay_pos = live_pos;
-                        if hp_vis {
-                            sync_pip_headphones_position(&app);
-                        }
-                        if bub_vis {
-                            sync_pip_bubble_position(&app);
-                        }
-                    }
-                }
-            }
-
-            power_ticks = power_ticks.saturating_add(if cursor_near_now { 1 } else { 5 });
-            if power_ticks >= 20 {
-                power_ticks = 0;
-                if let Some(curr) = native_window::get_system_power_snapshot() {
-                    let (changed, evt) = {
-                        let power_state = app.state::<PipPowerState>();
-                        let mut guard = power_state.0.lock().unwrap();
-                        let prev = *guard;
-                        let chg = prev != Some(curr);
-                        let event = if chg {
-                            native_window::classify_battery_event(prev, curr)
-                        } else {
-                            None
-                        };
-                        if chg {
-                            *guard = Some(curr);
-                        }
-                        (chg, event)
-                    };
-                    if changed {
-                        let _ = app.emit_to(
-                            "chat_pill",
-                            "pip-power-update",
-                            serde_json::json!({
-                                "hasBattery": curr.has_battery,
-                                "pluggedIn": curr.plugged_in,
-                                "percent": curr.percent,
-                                "event": evt,
-                            }),
-                        );
-                    }
-                }
-            }
-
-            std::thread::sleep(Duration::from_millis(if cursor_near_now { 22 } else { 120 }));
-        }
-    });
+/// Writes the bundled app icon RGBA buffer to `%LOCALAPPDATA%\AIDEN\cache\aiden_toast_icon.png`
+/// so native Windows Toast Notifications display AIDEN's logo cleanly.
+fn ensure_toast_icon_png(icon: &tauri::image::Image<'_>) -> Option<PathBuf> {
+    let cache_dir = get_user_cache_dir();
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let out_path = cache_dir.join("aiden_toast_icon.png");
+    let file = std::fs::File::create(&out_path).ok()?;
+    let w = std::io::BufWriter::new(file);
+    let mut encoder = png::Encoder::new(w, icon.width(), icon.height());
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().ok()?;
+    writer.write_image_data(icon.rgba()).ok()?;
+    Some(out_path)
 }
 
-fn compute_pip_dock_rect(
-    app: &AppHandle,
-    pill_win: &WebviewWindow,
-    pip_logical: f64,
-) -> (i32, i32, i32, i32, f64) {
-    let scale = pill_win.scale_factor().unwrap_or(1.0);
-    let pip_w = (pip_logical * scale).round() as i32;
-    let pip_h = pip_w;
+fn apply_tray_activity_state(app: &AppHandle, working: bool, label: Option<&str>) {
+    let state = app.state::<TrayActivityState>();
+    let prev = state.is_working.swap(working, Ordering::SeqCst);
 
-    let monitor = app
-        .primary_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| pill_win.primary_monitor().ok().flatten());
+    let clean_label = label
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let truncated: String = s.chars().take(36).collect();
+            if s.chars().count() > 36 {
+                format!("{}...", truncated.trim_end())
+            } else {
+                truncated
+            }
+        });
 
-    let (default_x, default_y) = if let Some(mon) = monitor {
-        let wa = mon.work_area();
-        let margin_r = (40.0 * scale).round() as i32;
-        let margin_b = (48.0 * scale).round() as i32;
-        (
-            wa.position.x + wa.size.width as i32 - pip_w - margin_r,
-            wa.position.y + wa.size.height as i32 - pip_h - margin_b,
-        )
+    let menu_text = if working {
+        match clean_label.as_deref() {
+            Some(l) => format!("● AIDEN is working — {}", l),
+            None => "● AIDEN is working...".to_string(),
+        }
     } else {
-        (900, 700)
+        "Open Chat".to_string()
     };
 
-    #[cfg(target_os = "windows")]
-    {
-        let bounds = native_window::get_virtual_screen_bounds();
-        let pad = (8.0 * scale).round() as i32;
-        let morph_state = app.state::<MorpherState>();
-        if let Ok(guard) = morph_state.0.lock() {
-            if let Some(morpher) = guard.as_ref() {
-                if let Some((sx, sy)) = morpher.get_saved_pip_pos() {
-                    let (cx, cy) = native_window::clamp_origin_to_bounds(sx, sy, pip_w, pip_h, bounds, pad);
-                    return (cx, cy, pip_w, pip_h, scale);
-                }
-            }
+    if let Ok(guard) = state.status_item.lock() {
+        if let Some(item) = guard.as_ref() {
+            let _ = item.set_text(&menu_text);
         }
     }
 
-    (default_x, default_y, pip_w, pip_h, scale)
-}
-
-#[tauri::command]
-fn minimize_to_pip(app: AppHandle, size: Option<f64>) -> Result<serde_json::Value, String> {
-    close_inbuilt_browser_internal(&app);
-    hide_search_drawer_immediately(&app);
-    let pip_logical = size.unwrap_or(68.0).clamp(48.0, 120.0);
-    let pill_win = app
-        .get_webview_window("chat_pill")
-        .ok_or_else(|| "chat_pill window not found".to_string())?;
-
-    let (target_x, target_y, pip_w, pip_h, scale) = compute_pip_dock_rect(&app, &pill_win, pip_logical);
-
-    #[cfg(target_os = "windows")]
-    {
-        let morph_state = app.state::<MorpherState>();
-        let mut hwnd_raw: isize = 0;
-
-        if let Ok(guard) = morph_state.0.lock() {
-            if let Some(morpher) = guard.as_ref() {
-                morpher.set_pip_active(true);
-                morpher.morph_to_rect(
-                    native_window::RectTarget {
-                        x: target_x,
-                        y: target_y,
-                        width: pip_w,
-                        height: pip_h,
-                    },
-                    310,
-                    native_window::MorphEasing::QuarticOut,
-                );
-                hwnd_raw = morpher.hwnd_raw();
+    if let Some(tray) = app.tray_by_id("aiden-tray") {
+        if prev != working {
+            let icon_opt = if working {
+                state.working_icon.lock().ok().and_then(|g| g.clone())
+            } else {
+                state.base_icon.lock().ok().and_then(|g| g.clone())
+            };
+            if let Some(icon) = icon_opt {
+                let _ = tray.set_icon(Some(icon));
             }
         }
-
-        if hwnd_raw != 0 {
-            spawn_pip_cursor_watcher(app.clone(), hwnd_raw, scale);
-        }
-
-        restore_previous_foreground(&app);
-
-        return Ok(serde_json::json!({
-            "x": target_x,
-            "y": target_y,
-            "width": pip_logical,
-            "height": pip_logical,
-        }));
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = pill_win.set_size(LogicalSize::new(pip_logical, pip_logical));
-        let _ = pill_win.set_position(Position::Physical(PhysicalPosition {
-            x: target_x,
-            y: target_y,
-        }));
-        Ok(serde_json::json!({
-            "x": target_x,
-            "y": target_y,
-            "width": pip_logical,
-            "height": pip_logical,
-        }))
+        let tooltip = if working {
+            match clean_label.as_deref() {
+                Some(l) => format!("AIDEN — {}", l),
+                None => "AIDEN — Working...".to_string(),
+            }
+        } else {
+            "AIDEN".to_string()
+        };
+        let _ = tray.set_tooltip(Some(tooltip));
     }
 }
 
-#[tauri::command]
-fn enter_asleep_square(app: AppHandle, size: Option<f64>) -> Result<serde_json::Value, String> {
-    close_inbuilt_browser_internal(&app);
-    hide_search_drawer_immediately(&app);
-    let pip_logical = size.unwrap_or(68.0).clamp(48.0, 120.0);
-    let pill_win = app
-        .get_webview_window("chat_pill")
-        .ok_or_else(|| "chat_pill window not found".to_string())?;
-
-    let (target_x, target_y, pip_w, pip_h, scale) = compute_pip_dock_rect(&app, &pill_win, pip_logical);
-    let was_visible = pill_win.is_visible().unwrap_or(false);
-    let _ = pill_win.set_ignore_cursor_events(false);
-    let _ = pill_win.set_always_on_top(true);
-
-    #[cfg(target_os = "windows")]
-    {
-        let morph_state = app.state::<MorpherState>();
-        let mut hwnd_raw: isize = 0;
-        let mut morphed_from_open_pill = false;
-        let mut should_show_window = false;
-
-        if let Ok(guard) = morph_state.0.lock() {
-            if let Some(morpher) = guard.as_ref() {
-                morpher.set_awake_flag(false);
-                let live = morpher.live_rect();
-                let already_square = was_visible
-                    && morpher.is_pip_active()
-                    && (live.width - pip_w).abs() <= 4
-                    && (live.height - pip_h).abs() <= 4;
-
-                morpher.set_pip_active(true);
-                if already_square {
-                    // Already sitting cleanly as the paused square: keep eyes & position uninterrupted
-                } else if was_visible {
-                    morphed_from_open_pill = true;
-                    morpher.morph_to_rect(
-                        native_window::RectTarget {
-                            x: target_x,
-                            y: target_y,
-                            width: pip_w,
-                            height: pip_h,
-                        },
-                        310,
-                        native_window::MorphEasing::QuarticOut,
-                    );
-                } else {
-                    morpher.snap_to_rect(native_window::RectTarget {
-                        x: target_x,
-                        y: target_y,
-                        width: pip_w,
-                        height: pip_h,
-                    });
-                    should_show_window = true;
-                }
-                hwnd_raw = morpher.hwnd_raw();
-            }
-        }
-
-        // Release MorpherState BEFORE showing/raising the window so background watcher/bop
-        // threads can never collide with Win32 ShowWindow/SetWindowPos message dispatch.
-        if should_show_window {
-            let _ = pill_win.show();
-            let _ = pill_win.set_always_on_top(true);
-        }
-
-        if hwnd_raw != 0 {
-            spawn_pip_cursor_watcher(app.clone(), hwnd_raw, scale);
-        }
-        if morphed_from_open_pill {
-            restore_previous_foreground(&app);
-        }
-
-        return Ok(serde_json::json!({
-            "x": target_x,
-            "y": target_y,
-            "width": pip_logical,
-            "height": pip_logical,
-        }));
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = pill_win.set_size(LogicalSize::new(pip_logical, pip_logical));
-        let _ = pill_win.set_position(Position::Physical(PhysicalPosition {
-            x: target_x,
-            y: target_y,
-        }));
-        let _ = pill_win.show();
-        Ok(serde_json::json!({
-            "x": target_x,
-            "y": target_y,
-            "width": pip_logical,
-            "height": pip_logical,
-        }))
-    }
-}
-
-#[tauri::command]
-fn maximize_from_pip(app: AppHandle, width: Option<f64>, height: Option<f64>) -> Result<(), String> {
-    capture_previous_foreground(&app);
-    stop_pip_bop_immediately(&app);
-    stop_pip_cursor_watcher(&app);
-    hide_pip_bubble_immediately(&app);
-    hide_pip_headphones_immediately(&app);
-
-    let pill_win = app
-        .get_webview_window("chat_pill")
-        .ok_or_else(|| "chat_pill window not found".to_string())?;
-
+fn compute_pill_rect_for_size(
+    app: &AppHandle,
+    pill_win: &WebviewWindow,
+    target_w_log: f64,
+    target_h_log: f64,
+) -> (i32, i32, i32, i32, f64) {
     let scale = pill_win.scale_factor().unwrap_or(1.0);
-    let target_w_log = width.unwrap_or(466.0);
-    let target_h_log = height.unwrap_or(320.0).clamp(60.0, 640.0);
-
     let monitor = app
         .primary_monitor()
         .ok()
         .flatten()
         .or_else(|| pill_win.primary_monitor().ok().flatten());
 
-    let (rest_x, rest_y, rest_w, rest_h) = if let Some(mon) = monitor {
+    if let Some(mon) = monitor {
         let screen_size = mon.size();
         let monitor_pos = mon.position();
         let wa = mon.work_area();
@@ -3188,149 +1954,172 @@ fn maximize_from_pip(app: AppHandle, width: Option<f64>, height: Option<f64>) ->
         let raw_y = monitor_pos.y + ((screen_size.height as f64 * 0.15) as i32);
         let wa_bottom = wa.position.y + wa.size.height as i32;
         let y = raw_y.min((wa_bottom - h - (16.0 * s).round() as i32).max(wa.position.y + 12));
-        (x, y, w, h)
+        (x, y, w, h, s)
     } else {
         let w = (target_w_log * scale).round() as i32;
         let h = (target_h_log * scale).round() as i32;
-        (480, 140, w, h)
+        (480, 140, w, h, scale)
+    }
+}
+
+/// Soft-hides the Chat Pill (Escape / Minimize) while keeping AIDEN awake, session intact,
+/// and any background agent tasks running cleanly.
+#[tauri::command]
+fn hide_pill_soft(app: AppHandle) -> Result<(), String> {
+    win_hotkey::set_pill_visible(false);
+    close_inbuilt_browser_internal(&app);
+    let Some(pill_win) = app.get_webview_window("chat_pill") else {
+        return Ok(());
     };
+    let was_visible = pill_win.is_visible().unwrap_or(false);
+    let _ = pill_win.set_ignore_cursor_events(true);
+
+    #[cfg(target_os = "windows")]
+    {
+        let scale = pill_win.scale_factor().unwrap_or(1.0);
+        let mut handled = false;
+        let morph_state = app.state::<MorpherState>();
+        if let Ok(guard) = morph_state.0.lock() {
+            if let Some(morpher) = guard.as_ref() {
+                if was_visible {
+                    let live = morpher.live_rect();
+                    morpher.collapse_and_hide(live.x, live.y, live.width, live.height, scale);
+                    handled = true;
+                }
+            }
+        }
+        if !handled {
+            if let Ok(hwnd) = pill_win.hwnd() {
+                native_window::hide_window_clean(windows::Win32::Foundation::HWND(hwnd.0 as *mut _));
+            }
+            let _ = pill_win.hide();
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = pill_win.hide();
+
+    if was_visible {
+        restore_previous_foreground(&app);
+    }
+    Ok(())
+}
+
+/// Smoothly blooms the Chat Pill back onto screen from soft-hide (or Toast click / Tray click).
+#[tauri::command]
+fn restore_pill_soft(app: AppHandle, width: Option<f64>, height: Option<f64>) -> Result<(), String> {
+    capture_previous_foreground(&app);
+    let pill_win = app
+        .get_webview_window("chat_pill")
+        .ok_or_else(|| "chat_pill window not found".to_string())?;
+    let target_w_log = width.unwrap_or(466.0);
+    let target_h_log = height.unwrap_or(60.0).clamp(60.0, 640.0);
+    let (rest_x, rest_y, rest_w, rest_h, scale) =
+        compute_pill_rect_for_size(&app, &pill_win, target_w_log, target_h_log);
+
+    let _ = pill_win.set_always_on_top(true);
+    let _ = pill_win.set_ignore_cursor_events(false);
 
     #[cfg(target_os = "windows")]
     {
         let morph_state = app.state::<MorpherState>();
         if let Ok(guard) = morph_state.0.lock() {
             if let Some(morpher) = guard.as_ref() {
+                morpher.set_awake_flag(true);
                 morpher.set_resting_y(rest_y);
-                morpher.morph_to_rect(
-                    native_window::RectTarget {
-                        x: rest_x,
-                        y: rest_y,
-                        width: rest_w,
-                        height: rest_h,
-                    },
-                    340,
-                    native_window::MorphEasing::DynamicSpring,
-                );
-                drop(guard);
-                focus_chat_pill_native(&app);
-                return Ok(());
+                morpher.prepare_wake_orb(rest_x, rest_y, rest_w, rest_h, scale);
             }
         }
+        let _ = pill_win.show();
+        let _ = pill_win.unminimize();
+        win_hotkey::set_pill_visible(true);
+        focus_chat_pill_native(&app);
+        if let Ok(guard) = morph_state.0.lock() {
+            if let Some(morpher) = guard.as_ref() {
+                morpher.start_wake_bloom(rest_x, rest_y, rest_w, rest_h);
+            }
+        }
+        return Ok(());
     }
 
-    let _ = pill_win.set_position(Position::Physical(PhysicalPosition {
-        x: rest_x,
-        y: rest_y,
-    }));
-    let _ = pill_win.set_size(LogicalSize::new(target_w_log, target_h_log));
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = pill_win.set_position(Position::Physical(PhysicalPosition { x: rest_x, y: rest_y }));
+        let _ = pill_win.set_size(LogicalSize::new(target_w_log, target_h_log));
+        let _ = pill_win.show();
+        win_hotkey::set_pill_visible(true);
+        let _ = pill_win.set_focus();
+        Ok(())
+    }
+}
+
+/// Collapses and hides the Chat Pill when AIDEN enters Full Sleep (clearing session & tasks).
+#[tauri::command]
+fn hide_pill_sleep(app: AppHandle) -> Result<(), String> {
+    win_hotkey::set_pill_visible(false);
+    close_inbuilt_browser_internal(&app);
+    apply_tray_activity_state(&app, false, None);
+    let Some(pill_win) = app.get_webview_window("chat_pill") else {
+        return Ok(());
+    };
+    let was_visible = pill_win.is_visible().unwrap_or(false);
+    let _ = pill_win.set_ignore_cursor_events(true);
+
+    #[cfg(target_os = "windows")]
+    {
+        let scale = pill_win.scale_factor().unwrap_or(1.0);
+        let mut handled = false;
+        let morph_state = app.state::<MorpherState>();
+        if let Ok(guard) = morph_state.0.lock() {
+            if let Some(morpher) = guard.as_ref() {
+                morpher.set_awake_flag(false);
+                if was_visible {
+                    let live = morpher.live_rect();
+                    morpher.collapse_and_hide(live.x, live.y, live.width, live.height, scale);
+                    handled = true;
+                }
+            }
+        }
+        if !handled {
+            if let Ok(hwnd) = pill_win.hwnd() {
+                native_window::hide_window_clean(windows::Win32::Foundation::HWND(hwnd.0 as *mut _));
+            }
+            let _ = pill_win.hide();
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = pill_win.hide();
+
+    if was_visible {
+        restore_previous_foreground(&app);
+    }
     Ok(())
 }
 
 #[tauri::command]
-fn begin_pip_drag(app: AppHandle) -> Result<serde_json::Value, String> {
-    let pip_watch = app.state::<PipWatchState>();
-    pip_watch.is_dragging.store(true, Ordering::Release);
-    if let Ok(mut guard) = app.state::<PipBopState>().home_pos.lock() {
-        *guard = None;
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let scale = app
-            .get_webview_window("chat_pill")
-            .and_then(|w| w.scale_factor().ok())
-            .unwrap_or(1.0);
-        let morph_state = app.state::<MorpherState>();
-        if let Ok(guard) = morph_state.0.lock() {
-            if let Some(morpher) = guard.as_ref() {
-                if let Some((ox, oy, cx, cy)) = morpher.begin_pip_drag() {
-                    return Ok(serde_json::json!({
-                        "originX": ox,
-                        "originY": oy,
-                        "cursorX": cx,
-                        "cursorY": cy,
-                        "scale": scale,
-                    }));
-                }
-            }
-        }
-    }
-    Ok(serde_json::json!({ "ok": false }))
+fn set_tray_activity(app: AppHandle, working: bool, label: Option<String>) -> Result<(), String> {
+    apply_tray_activity_state(&app, working, label.as_deref());
+    Ok(())
 }
 
 #[tauri::command]
-fn step_pip_drag(app: AppHandle) -> Result<serde_json::Value, String> {
-    #[cfg(target_os = "windows")]
-    {
-        let scale = app
-            .get_webview_window("chat_pill")
-            .and_then(|w| w.scale_factor().ok())
-            .unwrap_or(1.0);
-        let morph_state = app.state::<MorpherState>();
-        if let Ok(guard) = morph_state.0.lock() {
-            if let Some(morpher) = guard.as_ref() {
-                if let Some((x, y, cx, cy)) = morpher.step_pip_drag() {
-                    drop(guard);
-                    sync_pip_headphones_position(&app);
-                    sync_pip_bubble_position(&app);
-                    return Ok(serde_json::json!({
-                        "x": x,
-                        "y": y,
-                        "cursorX": cx,
-                        "cursorY": cy,
-                        "scale": scale,
-                    }));
-                }
-            }
+fn show_aiden_toast(app: AppHandle, title: String, body: String) -> Result<(), String> {
+    let icon_path = app
+        .state::<TrayActivityState>()
+        .toast_icon_path
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let app_for_click = app.clone();
+    std::thread::spawn(move || {
+        #[cfg(target_os = "windows")]
+        let _mta = native_window::WinRtMtaGuard::enter();
+        if let Err(err) = toast_notify::show_toast(&title, &body, icon_path.as_deref(), move || {
+            let _ = app_for_click.emit_to("chat_pill", "aiden-restore-chat", serde_json::json!({}));
+        }) {
+            eprintln!("[TOAST] Failed to display Windows notification: {}", err);
         }
-    }
-    Ok(serde_json::json!({ "ok": false }))
-}
-
-#[tauri::command]
-fn end_pip_drag(app: AppHandle) -> Result<serde_json::Value, String> {
-    #[cfg(target_os = "windows")]
-    {
-        let morph_state = app.state::<MorpherState>();
-        if let Ok(guard) = morph_state.0.lock() {
-            if let Some(morpher) = guard.as_ref() {
-                if let Some((x, y)) = morpher.end_pip_drag() {
-                    drop(guard);
-                    if let Ok(mut hp) = app.state::<PipBopState>().home_pos.lock() {
-                        *hp = Some((x, y));
-                    }
-                    let pip_watch = app.state::<PipWatchState>();
-                    pip_watch.is_dragging.store(false, Ordering::Release);
-                    sync_pip_headphones_position(&app);
-                    sync_pip_bubble_position(&app);
-                    return Ok(serde_json::json!({ "x": x, "y": y }));
-                }
-            }
-        }
-    }
-    let pip_watch = app.state::<PipWatchState>();
-    pip_watch.is_dragging.store(false, Ordering::Release);
-    Ok(serde_json::json!({ "ok": true }))
-}
-
-#[tauri::command]
-fn get_pip_cursor_delta(app: AppHandle) -> Result<serde_json::Value, String> {
-    #[cfg(target_os = "windows")]
-    {
-        let scale = app
-            .get_webview_window("chat_pill")
-            .and_then(|w| w.scale_factor().ok())
-            .unwrap_or(1.0);
-        let morph_state = app.state::<MorpherState>();
-        if let Ok(guard) = morph_state.0.lock() {
-            if let Some(morpher) = guard.as_ref() {
-                if let Some((dx, dy, dist)) = morpher.cursor_delta_logical(scale) {
-                    return Ok(serde_json::json!({ "dx": dx, "dy": dy, "dist": dist }));
-                }
-            }
-        }
-    }
-    Ok(serde_json::json!({ "dx": -9999.0, "dy": -9999.0, "dist": 9999.0 }))
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -3341,12 +2130,6 @@ fn set_chat_pill_state(
     reply: Option<String>,
     expanded: Option<bool>,
 ) -> Result<(), String> {
-    if is_awake.is_some() {
-        stop_pip_bop_immediately(&app);
-        stop_pip_cursor_watcher(&app);
-        hide_pip_bubble_immediately(&app);
-        hide_pip_headphones_immediately(&app);
-    }
     if let Some(pill_win) = app.get_webview_window("chat_pill") {
         let _ = pill_win.set_always_on_top(true);
         if let Some(is_dark) = is_dark_mode {
@@ -3380,6 +2163,7 @@ fn set_chat_pill_state(
 
                 let _ = pill_win.show();
                 let _ = pill_win.unminimize();
+                win_hotkey::set_pill_visible(true);
                 focus_chat_pill_native(&app);
 
                 #[cfg(target_os = "windows")]
@@ -3392,6 +2176,7 @@ fn set_chat_pill_state(
                     }
                 }
             } else {
+                win_hotkey::set_pill_visible(false);
                 let _ = pill_win.set_ignore_cursor_events(true);
                 #[cfg(target_os = "windows")]
                 {
@@ -3604,40 +2389,14 @@ pub fn run() {
     tauri::Builder::default()
         .manage(BackendState(Mutex::new(None)))
         .manage(MorpherState(std::sync::Mutex::new(None)))
-        .manage(PipWatchState {
-            generation: Arc::new(AtomicU64::new(0)),
-            is_dragging: Arc::new(AtomicBool::new(false)),
-        })
-        .manage(PipBubbleState {
-            visible: Arc::new(AtomicBool::new(false)),
-            generation: Arc::new(AtomicU64::new(0)),
-            last_flip_right: Arc::new(AtomicBool::new(false)),
-        })
-        .manage(PipHeadphonesState {
-            visible: Arc::new(AtomicBool::new(false)),
-            generation: Arc::new(AtomicU64::new(0)),
-        })
-        .manage(PipBopState {
-            generation: Arc::new(AtomicU64::new(0)),
-            running: Arc::new(AtomicBool::new(false)),
-            target_active: Arc::new(AtomicBool::new(false)),
-            track_reset_seq: Arc::new(AtomicU64::new(0)),
-            home_pos: Arc::new(Mutex::new(None)),
+        .manage(TrayActivityState {
+            status_item: Mutex::new(None),
+            base_icon: Mutex::new(None),
+            working_icon: Mutex::new(None),
+            toast_icon_path: Mutex::new(None),
+            is_working: AtomicBool::new(false),
         })
         .manage(PrevForegroundState(Mutex::new(None)))
-        .manage(SearchIndexState(search_index::SearchIndexManager::new(
-            get_user_data_dir(),
-            get_user_cache_dir(),
-        )))
-        .manage(SearchDrawerState {
-            visible: Arc::new(AtomicBool::new(false)),
-            generation: Arc::new(AtomicU64::new(0)),
-            current_h_phys: Arc::new(AtomicI32::new(0)),
-            height_gen: Arc::new(AtomicU64::new(0)),
-            last_payload: Mutex::new(None),
-        })
-        .manage(PipPowerState(Mutex::new(None)))
-        .manage(PipSpotifyState(Mutex::new(None)))
         .manage(AidenBrowserState {
             generation: Arc::new(AtomicU64::new(0)),
             is_fullscreen: Arc::new(AtomicBool::new(false)),
@@ -3690,60 +2449,34 @@ pub fn run() {
                 }
             }
 
-            if let Some(bubble_win) = app.get_webview_window("pip_bubble") {
-                let _ = bubble_win.set_always_on_top(true);
-                let _ = bubble_win.set_ignore_cursor_events(true);
-                let _ = bubble_win.hide();
-                #[cfg(target_os = "windows")]
-                {
-                    if let Ok(hwnd) = bubble_win.hwnd() {
-                        native_window::make_noactivate_tool_window(hwnd);
-                    }
-                }
-            }
-
-            if let Some(hp_win) = app.get_webview_window("pip_headphones") {
-                let _ = hp_win.set_always_on_top(true);
-                let _ = hp_win.set_ignore_cursor_events(true);
-                let _ = hp_win.hide();
-                #[cfg(target_os = "windows")]
-                {
-                    if let Ok(hwnd) = hp_win.hwnd() {
-                        native_window::make_noactivate_tool_window(hwnd);
-                    }
-                }
-            }
-
-            if let Some(drawer_win) = app.get_webview_window("search_drawer") {
-                let _ = drawer_win.set_always_on_top(true);
-                let _ = drawer_win.set_ignore_cursor_events(false);
-                let _ = drawer_win.hide();
-                #[cfg(target_os = "windows")]
-                {
-                    if let Ok(hwnd) = drawer_win.hwnd() {
-                        native_window::make_noactivate_interactive_tool_window(hwnd);
-                        let _ = native_window::apply_native_drawer_chrome(hwnd, true);
-                    }
-                }
-            }
-
-            // Native Left-Win solo-tap hook: Awake <-> Minimize AIDEN (preserves Win+* combos & Right Win)
+            // Native Alt+Space (Toggle: Wake/Restore/Sleep) & Esc (Standby while visible) hook
             {
                 let win_app_handle = app.handle().clone();
                 let toggle_seq = Arc::new(AtomicU64::new(0));
-                win_hotkey::start_hook(move || {
-                    capture_previous_foreground(&win_app_handle);
-                    let seq = toggle_seq.fetch_add(1, Ordering::Relaxed) + 1;
-                    let _ = win_app_handle.emit_to(
-                        "chat_pill",
-                        "aiden-win-key-toggle",
-                        serde_json::json!({ "seq": seq }),
-                    );
+                win_hotkey::start_hook(move |ev| match ev {
+                    win_hotkey::HotkeyEvent::Toggle => {
+                        capture_previous_foreground(&win_app_handle);
+                        let seq = toggle_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                        let _ = win_app_handle.emit_to(
+                            "chat_pill",
+                            "aiden-win-key-toggle",
+                            serde_json::json!({ "seq": seq }),
+                        );
+                    }
+                    win_hotkey::HotkeyEvent::Standby => {
+                        win_hotkey::set_pill_visible(false);
+                        let _ = win_app_handle.emit_to(
+                            "chat_pill",
+                            "aiden-esc-standby",
+                            serde_json::json!({}),
+                        );
+                    }
                 });
             }
 
-            // Context menu with Open, quick engine controls (Boot up, Restart, Shutdown), and Exit
-            let open_item = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
+            // Context menu with Open, Active Agent status/Open Chat, quick engine controls, and Exit
+            let open_item = MenuItem::with_id(app, "open", "Open Launcher", true, None::<&str>)?;
+            let activity_item = MenuItem::with_id(app, "tray_activity", "Open Chat", true, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
             let boot_item = MenuItem::with_id(app, "boot_up", "Boot up", true, None::<&str>)?;
             let restart_item = MenuItem::with_id(app, "restart", "Restart", true, None::<&str>)?;
@@ -3754,6 +2487,7 @@ pub fn run() {
                 app,
                 &[
                     &open_item,
+                    &activity_item,
                     &sep1,
                     &boot_item,
                     &restart_item,
@@ -3763,7 +2497,11 @@ pub fn run() {
                 ],
             )?;
 
-            let mut tray_builder = TrayIconBuilder::new()
+            if let Ok(mut guard) = app.state::<TrayActivityState>().status_item.lock() {
+                *guard = Some(activity_item.clone());
+            }
+
+            let mut tray_builder = TrayIconBuilder::with_id("aiden-tray")
                 .tooltip("AIDEN")
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
@@ -3775,6 +2513,9 @@ pub fn run() {
                             let _ = window.set_always_on_top(true);
                             let _ = window.set_focus();
                         }
+                    }
+                    "tray_activity" => {
+                        let _ = app.emit_to("chat_pill", "aiden-restore-chat", serde_json::json!({}));
                     }
                     "boot_up" => {
                         let app_handle = app.clone();
@@ -3807,22 +2548,8 @@ pub fn run() {
                     "exit" => {
                         win_hotkey::stop_hook();
                         close_inbuilt_browser_internal(app);
-                        stop_pip_bop_immediately(app);
-                        stop_pip_cursor_watcher(app);
-                        hide_pip_bubble_immediately(app);
-                        hide_search_drawer_immediately(app);
-                        hide_pip_headphones_immediately(app);
                         let state = app.state::<BackendState>();
                         stop_all_aiden_processes(&state);
-                        if let Some(drawer_win) = app.get_webview_window("search_drawer") {
-                            let _ = drawer_win.destroy();
-                        }
-                        if let Some(hp_win) = app.get_webview_window("pip_headphones") {
-                            let _ = hp_win.destroy();
-                        }
-                        if let Some(bubble_win) = app.get_webview_window("pip_bubble") {
-                            let _ = bubble_win.destroy();
-                        }
                         if let Some(pill_win) = app.get_webview_window("chat_pill") {
                             let _ = pill_win.destroy();
                         }
@@ -3852,7 +2579,27 @@ pub fn run() {
                 });
 
             if let Some(icon) = app.default_window_icon() {
-                tray_builder = tray_builder.icon(icon.clone());
+                let owned_base = tauri::image::Image::new_owned(
+                    icon.rgba().to_vec(),
+                    icon.width(),
+                    icon.height(),
+                );
+                let working_icon = build_working_tray_icon(&owned_base);
+                let toast_icon_path = ensure_toast_icon_png(&owned_base);
+                toast_notify::ensure_aumid_registered(toast_icon_path.as_deref());
+                {
+                    let tray_state = app.state::<TrayActivityState>();
+                    if let Ok(mut g) = tray_state.base_icon.lock() {
+                        *g = Some(owned_base.clone());
+                    }
+                    if let Ok(mut g) = tray_state.working_icon.lock() {
+                        *g = Some(working_icon);
+                    }
+                    if let Ok(mut g) = tray_state.toast_icon_path.lock() {
+                        *g = toast_icon_path;
+                    }
+                }
+                tray_builder = tray_builder.icon(owned_base);
             }
 
             let _tray = tray_builder.build(app)?;
@@ -3887,26 +2634,13 @@ pub fn run() {
             resize_chat_pill,
             set_chat_pill_size,
             animate_chat_pill_shape,
-            minimize_to_pip,
-            enter_asleep_square,
-            maximize_from_pip,
-            begin_pip_drag,
-            step_pip_drag,
-            end_pip_drag,
-            get_pip_cursor_delta,
-            set_pip_bubble,
-            set_pip_headphones,
-            set_pip_music_bop,
+            hide_pill_soft,
+            restore_pill_soft,
+            hide_pill_sleep,
+            set_tray_activity,
+            show_aiden_toast,
             set_win_key_override,
             get_win_key_override,
-            search_unified,
-            launch_search_item,
-            sync_search_drawer,
-            get_search_drawer_state,
-            notify_search_drawer_hover,
-            refresh_search_index,
-            get_pip_power_status,
-            get_pip_spotify_status,
             boot_aiden,
             shutdown_aiden,
             restart_aiden,

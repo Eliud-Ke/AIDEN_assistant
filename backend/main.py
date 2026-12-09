@@ -345,7 +345,7 @@ def _strip_images_from_user_message(msg: dict) -> dict:
 
 
 def flush_console_buffer():
-    """Drains any stray keystrokes (e.g., Spacebar from Win+Space) from the Windows console buffer."""
+    """Drains any stray keystrokes (e.g., Spacebar from Alt+Space) from the Windows console buffer."""
     if IS_INTERACTIVE_TTY and msvcrt:
         while msvcrt.kbhit():
             try:
@@ -514,11 +514,6 @@ async def main_loop():
         server.set_ui_pip_minimized(True)
         system_ans.set_awake(False)
 
-        # Ensure Voice Engine is disarmed during sleep so its Shift monitor stays parked at 0 wakeups
-        ve = server.get_voice_engine()
-        if ve and ve.is_armed:
-            ve.disarm()
-
         detector = get_shortcut_detector()
         if detector:
             detector.set_state("sleeping")
@@ -562,12 +557,27 @@ async def main_loop():
                 stop_event.set()
                 break
 
-            # ⚡ PHYSICAL SHORTCUT SLEEP TOGGLE ⚡
+            # ⚡ PHYSICAL SHORTCUT SLEEP TOGGLE (Full Sleep: kill active tasks & clear session) ⚡
             if shortcut_sleep_event.is_set() or raw_command is None:
                 shortcut_sleep_event.clear()
-                print("\n💤 [SHORTCUT] Physical sleep toggle triggered. Entering Sleep Cycle...")
+                print("\n💤 [SHORTCUT] Sleep triggered — cancelling active tasks & clearing session...")
                 server.set_ui_pip_minimized(True)
                 system_ans.set_awake(False)
+
+                # Kill any active background agent tasks (Antigravity jobs/plans & File Agent hunts)
+                try:
+                    import tools_antigravity
+                    tools_antigravity.agy_cancel_task("")
+                    tools_antigravity.agy_cancel_plan_run("")
+                except Exception:
+                    pass
+                try:
+                    import file_agent
+                    file_agent.stop_file_hunt("")
+                except Exception:
+                    pass
+
+                server.clear_pending_ui_commands()
                 server.clear_transient_system_turns_on_sleep()
                 await server.broadcast_state_async(is_awake=False)
                 if session_history:
@@ -575,17 +585,7 @@ async def main_loop():
                     memory_manager.trigger_consolidation(session_history)
                     session_history.clear()
                 working_memory.clear()
-
-                # Preserve 'antigravity_work' connector across Sleep/Wake if a job is still active or unreported
-                keep_antigravity = False
-                try:
-                    import tools_antigravity
-                    keep_antigravity = tools_antigravity.has_active_or_unreported_job()
-                except Exception:
-                    keep_antigravity = False
                 active_connectors.clear()
-                if keep_antigravity:
-                    active_connectors.add("antigravity_work")
 
                 base_persona = config.get_assembled_persona()
                 fresh_memory = memory_manager.get_memory_context()
@@ -681,7 +681,6 @@ async def main_loop():
                 await server.broadcast_ui_tag_async("Thinking")
 
             try:
-                system_ans.set_turn_active(True)
                 # ⚡ DYNAMIC CONSCIOUSNESS READ (EVERY TURN) - Instant RAM Access
                 try:
                     dynamic_consciousness = system_ans.get_consciousness_prompt()
@@ -1104,8 +1103,6 @@ async def main_loop():
                     "type": "error",
                     "message": f"Error: {str(e)}",
                 })
-            finally:
-                system_ans.set_turn_active(False)
 
     await server.stop_ws_server()
 
