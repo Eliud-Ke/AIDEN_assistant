@@ -1,0 +1,432 @@
+#include "app_state.h"
+#include "pill_renderer.h"
+#include "ws_client.h"
+
+#include <objbase.h>
+#include <shellapi.h>
+#include <cstring>
+#include <string>
+
+namespace {
+
+struct AppContext {
+    HWND hwnd = nullptr;
+    HWND prevForeground = nullptr;
+    PillRenderer renderer;
+    WsClient ws;
+    bool managedByLauncher = false;
+    bool lastKnownBackendAwake = false;
+    bool trackingMouse = false;
+};
+
+AppContext* g_app = nullptr;
+HHOOK g_standaloneHook = nullptr;
+bool g_altDown = false;
+bool g_spaceSwallowed = false;
+
+void restorePreviousForeground(AppContext* app) {
+    if (!app || !app->prevForeground) return;
+    if (IsWindow(app->prevForeground) && app->prevForeground != app->hwnd) {
+        SetForegroundWindow(app->prevForeground);
+    }
+    app->prevForeground = nullptr;
+}
+
+void forceFocusWindow(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    HWND fg = GetForegroundWindow();
+    DWORD curTid = GetCurrentThreadId();
+    DWORD fgTid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+
+    bool attached = false;
+    if (fgTid != 0 && fgTid != curTid) {
+        attached = AttachThreadInput(fgTid, curTid, TRUE) != 0;
+    }
+    BringWindowToTop(hwnd);
+    SetForegroundWindow(hwnd);
+    SetActiveWindow(hwnd);
+    SetFocus(hwnd);
+    if (attached) {
+        AttachThreadInput(fgTid, curTid, FALSE);
+    }
+}
+
+void wakePill(AppContext* app, bool notifyBackendWake) {
+    if (!app) return;
+    HWND fg = GetForegroundWindow();
+    if (fg && fg != app->hwnd) {
+        app->prevForeground = fg;
+    }
+
+    POINT pt{};
+    GetCursorPos(&pt);
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+
+    app->renderer.wakeToInput(mon, app->ws.isConnected());
+    forceFocusWindow(app->hwnd);
+    if (notifyBackendWake) {
+        app->ws.sendWake();
+    }
+}
+
+void dismissPill(AppContext* app, bool notifyBackendSleep) {
+    if (!app) return;
+    app->renderer.hideAnimated();
+    if (notifyBackendSleep) {
+        app->ws.sendSleep();
+    }
+    restorePreviousForeground(app);
+}
+
+void togglePill(AppContext* app) {
+    if (!app) return;
+    if (app->renderer.phase() == PillPhase::Hidden) {
+        wakePill(app, true);
+    } else {
+        dismissPill(app, true);
+    }
+}
+
+// Lightweight standalone Alt+Space / Esc hook (only installed when NOT managed by Tauri Launcher)
+LRESULT CALLBACK standaloneKeyboardHook(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (nCode == HC_ACTION && g_app && g_app->hwnd) {
+        auto* kb = reinterpret_cast<KBDLLHOOKSTRUCT*>(lParam);
+        if (kb && !(kb->flags & LLKHF_INJECTED)) {
+            bool isDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
+            bool isUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
+            DWORD vk = kb->vkCode;
+
+            if (vk == VK_LMENU || vk == VK_RMENU || vk == VK_MENU) {
+                if (isDown) g_altDown = true;
+                else if (isUp) { g_altDown = false; g_spaceSwallowed = false; }
+            } else if (vk == VK_SPACE) {
+                bool altHeld = g_altDown || ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
+                bool otherMod = ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) ||
+                                ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) ||
+                                ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
+                                ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0);
+                if (isDown && altHeld && !otherMod) {
+                    if (!g_spaceSwallowed) {
+                        g_spaceSwallowed = true;
+                        // Suppress Alt menu bar activation on key release
+                        INPUT inp{};
+                        inp.type = INPUT_KEYBOARD;
+                        inp.ki.wVk = 0xFF;
+                        inp.ki.dwFlags = KEYEVENTF_KEYUP;
+                        SendInput(1, &inp, sizeof(INPUT));
+                        PostMessageW(g_app->hwnd, WM_AIDEN_TOGGLE, 0, 0);
+                    }
+                    return 1;
+                } else if (isUp && g_spaceSwallowed) {
+                    g_spaceSwallowed = false;
+                    return 1;
+                }
+            } else if (vk == VK_ESCAPE && isDown) {
+                if (g_app->renderer.phase() != PillPhase::Hidden) {
+                    PostMessageW(g_app->hwnd, WM_AIDEN_HIDE, 0, 0);
+                    return 1;
+                }
+            }
+        }
+    }
+    return CallNextHookEx(g_standaloneHook, nCode, wParam, lParam);
+}
+
+void processWsEvents(AppContext* app) {
+    if (!app) return;
+    auto events = app->ws.drainEvents();
+    for (const auto& ev : events) {
+        if (ev.type == "_ws_connected") {
+            app->renderer.setBackendConnected(true);
+        } else if (ev.type == "_ws_disconnected") {
+            app->renderer.setBackendConnected(false);
+        } else if (ev.type == "state") {
+            app->renderer.setBackendConnected(ev.backendOnline);
+            if (ev.hasIsAwake) {
+                if (ev.isAwake && !app->lastKnownBackendAwake) {
+                    if (app->renderer.phase() == PillPhase::Hidden) {
+                        wakePill(app, false);
+                    }
+                } else if (!ev.isAwake && app->lastKnownBackendAwake) {
+                    if (app->renderer.phase() != PillPhase::Hidden) {
+                        dismissPill(app, false);
+                    }
+                }
+                app->lastKnownBackendAwake = ev.isAwake;
+            }
+        } else if (ev.type == "ui_tag") {
+            app->renderer.updateStatusTag(ev.text, ev.connector);
+        } else if (ev.type == "stream_start") {
+            app->renderer.beginResponseStream();
+        } else if (ev.type == "stream_chunk") {
+            app->renderer.updateResponseText(ev.text, false);
+        } else if (ev.type == "stream_end") {
+            app->renderer.updateResponseText(ev.text, true);
+        } else if (ev.type == "error") {
+            app->renderer.showErrorText(ev.text.empty() ? "Something went wrong." : ev.text);
+        } else if (ev.type == "clear_response") {
+            if (app->renderer.phase() == PillPhase::Responding) {
+                POINT pt{};
+                GetCursorPos(&pt);
+                app->renderer.wakeToInput(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), app->ws.isConnected());
+            }
+        }
+    }
+}
+
+LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    AppContext* app = g_app;
+
+    switch (msg) {
+        case WM_AIDEN_TOGGLE:
+            togglePill(app);
+            return 0;
+
+        case WM_AIDEN_SHOW:
+            if (app && app->renderer.phase() == PillPhase::Hidden) {
+                wakePill(app, true);
+            } else if (app) {
+                SetForegroundWindow(hwnd);
+                SetFocus(hwnd);
+            }
+            return 0;
+
+        case WM_AIDEN_HIDE:
+            if (app && app->renderer.phase() != PillPhase::Hidden) {
+                dismissPill(app, true);
+            }
+            return 0;
+
+        case WM_AIDEN_WS_EVENT:
+            processWsEvents(app);
+            return 0;
+
+        case WM_AIDEN_SHUTDOWN:
+            DestroyWindow(hwnd);
+            return 0;
+
+        case WM_SYSCOMMAND: {
+            UINT cmd = (UINT)(wParam & 0xFFF0);
+            if (cmd == SC_KEYMENU || cmd == SC_MOUSEMENU) {
+                return 0;
+            }
+            break;
+        }
+
+        case WM_SETCURSOR:
+            if (LOWORD(lParam) == HTCLIENT) {
+                SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+                return TRUE;
+            }
+            break;
+
+        case WM_CHAR:
+            if (app) {
+                app->renderer.onChar((wchar_t)wParam);
+            }
+            return 0;
+
+        case WM_KEYDOWN:
+            if (app) {
+                if (wParam == VK_ESCAPE) {
+                    dismissPill(app, true);
+                    return 0;
+                }
+                std::string submitted;
+                if (app->renderer.onKeyDown(wParam, submitted) && !submitted.empty()) {
+                    app->ws.sendCommand(submitted);
+                }
+            }
+            return 0;
+
+        case WM_MOUSEMOVE:
+            if (app) {
+                if (!app->trackingMouse) {
+                    TRACKMOUSEEVENT tme{};
+                    tme.cbSize = sizeof(tme);
+                    tme.dwFlags = TME_LEAVE;
+                    tme.hwndTrack = hwnd;
+                    TrackMouseEvent(&tme);
+                    app->trackingMouse = true;
+                }
+                int x = (int)(short)LOWORD(lParam);
+                int y = (int)(short)HIWORD(lParam);
+                app->renderer.onMouseMove(x, y);
+            }
+            return 0;
+
+        case WM_MOUSELEAVE:
+            if (app) {
+                app->trackingMouse = false;
+                app->renderer.onMouseLeave();
+            }
+            return 0;
+
+        case WM_LBUTTONDOWN:
+            if (app) {
+                SetFocus(hwnd);
+                int x = (int)(short)LOWORD(lParam);
+                int y = (int)(short)HIWORD(lParam);
+                std::string submitted;
+                bool reqSleep = false;
+                if (app->renderer.onMouseDown(x, y, submitted, reqSleep)) {
+                    if (!submitted.empty()) {
+                        app->ws.sendCommand(submitted);
+                    }
+                } else if (reqSleep) {
+                    dismissPill(app, true);
+                }
+            }
+            return 0;
+
+        case WM_LBUTTONUP:
+            if (app) {
+                int x = (int)(short)LOWORD(lParam);
+                int y = (int)(short)HIWORD(lParam);
+                app->renderer.onMouseUp(x, y);
+            }
+            return 0;
+
+        case WM_CAPTURECHANGED:
+            if (app) {
+                app->renderer.onCaptureChanged();
+            }
+            return 0;
+
+        case WM_MOUSEWHEEL:
+            if (app) {
+                app->renderer.onMouseWheel(GET_WHEEL_DELTA_WPARAM(wParam));
+            }
+            return 0;
+
+        case WM_DESTROY:
+            PostQuitMessage(0);
+            return 0;
+
+        default:
+            break;
+    }
+
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+    bool managedByLauncher = false;
+    bool showImmediately = false;
+    if (lpCmdLine) {
+        std::wstring args(lpCmdLine);
+        if (args.find(L"--managed-by-launcher") != std::wstring::npos) {
+            managedByLauncher = true;
+        }
+        if (args.find(L"--show") != std::wstring::npos) {
+            showImmediately = true;
+        }
+    }
+
+    // Single-instance guard
+    HANDLE hMutex = CreateMutexW(nullptr, TRUE, L"Local\\AidenGlassHudSingleInstance");
+    if (hMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+        HWND existing = FindWindowW(AIDEN_HUD_WINDOW_CLASS, AIDEN_HUD_WINDOW_TITLE);
+        if (existing && showImmediately) {
+            PostMessageW(existing, WM_AIDEN_SHOW, 0, 0);
+        }
+        CloseHandle(hMutex);
+        CoUninitialize();
+        return 0;
+    }
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = hInstance;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = AIDEN_HUD_WINDOW_CLASS;
+
+    if (!RegisterClassExW(&wc)) {
+        if (hMutex) CloseHandle(hMutex);
+        CoUninitialize();
+        return 1;
+    }
+
+    HWND hwnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+        AIDEN_HUD_WINDOW_CLASS,
+        AIDEN_HUD_WINDOW_TITLE,
+        WS_POPUP,
+        0, 0, 540, 128,
+        nullptr,
+        nullptr,
+        hInstance,
+        nullptr
+    );
+
+    if (!hwnd) {
+        if (hMutex) CloseHandle(hMutex);
+        CoUninitialize();
+        return 1;
+    }
+
+    AppContext app;
+    app.hwnd = hwnd;
+    app.managedByLauncher = managedByLauncher;
+    g_app = &app;
+
+    if (!app.renderer.init(hwnd)) {
+        DestroyWindow(hwnd);
+        if (hMutex) CloseHandle(hMutex);
+        CoUninitialize();
+        return 2;
+    }
+
+    app.ws.start(hwnd, L"127.0.0.1", 8765);
+
+    if (!managedByLauncher) {
+        g_standaloneHook = SetWindowsHookExW(WH_KEYBOARD_LL, standaloneKeyboardHook, hInstance, 0);
+    }
+
+    if (showImmediately) {
+        wakePill(&app, true);
+    }
+
+    // Zero-idle-CPU message loop:
+    // Blocks on GetMessageW when hidden; runs VSync-paced Direct3D render loop only while visible.
+    MSG msg{};
+    bool running = true;
+    while (running) {
+        if (!app.renderer.isVisibleOnScreen() && app.renderer.phase() == PillPhase::Hidden) {
+            BOOL res = GetMessageW(&msg, nullptr, 0, 0);
+            if (res <= 0) break;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        } else {
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) {
+                    running = false;
+                    break;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if (!running) break;
+            app.renderer.tickAndRender();
+        }
+    }
+
+    if (g_standaloneHook) {
+        UnhookWindowsHookEx(g_standaloneHook);
+        g_standaloneHook = nullptr;
+    }
+    app.ws.stop();
+    app.renderer.shutdown();
+    g_app = nullptr;
+
+    if (hMutex) CloseHandle(hMutex);
+    CoUninitialize();
+    return 0;
+}

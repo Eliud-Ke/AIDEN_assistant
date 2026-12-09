@@ -32,7 +32,7 @@ connectors_registry_schema = CONNECTORS_SCHEMA
 from settings_schema import get_setting_identifiers
 
 # ⚡ Core Modules (In-Memory Refactored)
-from configuration import config
+from configuration import config, ENABLE_UI_CARDS, ENABLE_INBUILT_BROWSER
 from ans import system_ans, run_ans
 from app_registry import update_registry, get_all_app_identifiers
 import memory_manager
@@ -759,6 +759,17 @@ async def main_loop():
                                 raw_tools.extend(
                                     connectors_registry_schema[stack_name]["tools"])
 
+                        disabled_tools = set()
+                        if not ENABLE_UI_CARDS:
+                            disabled_tools.add("render_a2ui_surface")
+                        if not ENABLE_INBUILT_BROWSER:
+                            disabled_tools.update({"browser_navigate", "browser_scroll", "browser_close"})
+                        if disabled_tools:
+                            raw_tools = [
+                                t for t in raw_tools
+                                if (t.get("function", t).get("name") not in disabled_tools)
+                            ]
+
                         current_turn_tools = to_responses_tools(raw_tools)
 
                     # Construct stateful or initial Responses API payload
@@ -921,7 +932,15 @@ async def main_loop():
 
                                 full_ai_msg += token
                                 print(token, end="", flush=True)
-                                await server.broadcast_stream_chunk(token, full_ai_msg)
+                                ui_stream_text = full_ai_msg
+                                if not ENABLE_UI_CARDS:
+                                    ui_stream_text = re.sub(
+                                        r"::[a-z0-9_-]+\[[\s\S]*?(?:\]::|$)",
+                                        "",
+                                        ui_stream_text,
+                                        flags=re.IGNORECASE,
+                                    ).strip()
+                                await server.broadcast_stream_chunk(token, ui_stream_text)
                                 await asyncio.sleep(0)
 
                         elif event_type == "response.completed":
@@ -994,50 +1013,69 @@ async def main_loop():
                     else:
                         print()  # Clean newline after stream finishes
                         ui_full_msg = full_ai_msg
-                        try:
-                            import tools_a2ui
-                            pending_surfaces = tools_a2ui.pop_pending_surfaces()
-                            if pending_surfaces:
-                                # Strip any accidental raw/partial ::a2ui-card tags the model echoed
-                                cleaned_prose = re.sub(
-                                    r"::a2ui-card\[[\s\S]*?(?:\]::|$)",
-                                    "",
-                                    ui_full_msg or "",
-                                    flags=re.IGNORECASE,
-                                ).strip()
-                                surface_tags = "\n".join(
-                                    tools_a2ui.serialize_a2ui_card_tag(surf)
-                                    for surf in pending_surfaces
-                                )
-                                ui_full_msg = (
-                                    f"{cleaned_prose}\n\n{surface_tags}"
-                                    if cleaned_prose
-                                    else surface_tags
-                                )
-                        except Exception as a2ui_err:
-                            print(f"⚠️ [A2UI SIDE-CHANNEL] Attachment error: {a2ui_err}")
+                        if ENABLE_UI_CARDS:
+                            try:
+                                import tools_a2ui
+                                pending_surfaces = tools_a2ui.pop_pending_surfaces()
+                                if pending_surfaces:
+                                    # Strip any accidental raw/partial ::a2ui-card tags the model echoed
+                                    cleaned_prose = re.sub(
+                                        r"::a2ui-card\[[\s\S]*?(?:\]::|$)",
+                                        "",
+                                        ui_full_msg or "",
+                                        flags=re.IGNORECASE,
+                                    ).strip()
+                                    surface_tags = "\n".join(
+                                        tools_a2ui.serialize_a2ui_card_tag(surf)
+                                        for surf in pending_surfaces
+                                    )
+                                    ui_full_msg = (
+                                        f"{cleaned_prose}\n\n{surface_tags}"
+                                        if cleaned_prose
+                                        else surface_tags
+                                    )
+                            except Exception as a2ui_err:
+                                print(f"⚠️ [A2UI SIDE-CHANNEL] Attachment error: {a2ui_err}")
 
-                        try:
-                            import tools_youtube
-                            pending_yt = tools_youtube.pop_pending_youtube_cards()
-                            if pending_yt:
-                                cleaned_yt_prose = re.sub(
-                                    r"::youtube-card\[[\s\S]*?(?:\]::|$)",
-                                    "",
-                                    ui_full_msg or "",
-                                    flags=re.IGNORECASE,
-                                ).strip()
-                                yt_tags = "\n".join(
-                                    tools_youtube.serialize_youtube_card_tag(card)
-                                    for card in pending_yt
-                                )
-                                ui_full_msg = (
-                                    f"{cleaned_yt_prose}\n\n{yt_tags}"
-                                    if cleaned_yt_prose
-                                    else yt_tags
-                                )
-                        except Exception as yt_err:
-                            print(f"⚠️ [YOUTUBE SIDE-CHANNEL] Attachment error: {yt_err}")
+                            try:
+                                import tools_youtube
+                                pending_yt = tools_youtube.pop_pending_youtube_cards()
+                                if pending_yt:
+                                    cleaned_yt_prose = re.sub(
+                                        r"::youtube-card\[[\s\S]*?(?:\]::|$)",
+                                        "",
+                                        ui_full_msg or "",
+                                        flags=re.IGNORECASE,
+                                    ).strip()
+                                    yt_tags = "\n".join(
+                                        tools_youtube.serialize_youtube_card_tag(card)
+                                        for card in pending_yt
+                                    )
+                                    ui_full_msg = (
+                                        f"{cleaned_yt_prose}\n\n{yt_tags}"
+                                        if cleaned_yt_prose
+                                        else yt_tags
+                                    )
+                            except Exception as yt_err:
+                                print(f"⚠️ [YOUTUBE SIDE-CHANNEL] Attachment error: {yt_err}")
+                        else:
+                            # Drain any side-channel queues and strip stray visual card tags
+                            try:
+                                import tools_a2ui
+                                tools_a2ui.clear_pending_surfaces()
+                            except Exception:
+                                pass
+                            try:
+                                import tools_youtube
+                                tools_youtube.clear_pending_youtube_cards()
+                            except Exception:
+                                pass
+                            ui_full_msg = re.sub(
+                                r"::[a-z0-9_-]+\[[\s\S]*?(?:\]::|$)",
+                                "",
+                                ui_full_msg or "",
+                                flags=re.IGNORECASE,
+                            ).strip()
 
                         await server.broadcast_stream_end(
                             ui_full_msg,

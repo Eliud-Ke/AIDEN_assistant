@@ -58,8 +58,16 @@ def open_in_browser(url: str, mode: str = "inbuilt") -> str:
     except ValueError as e:
         return f"Invalid URL: {e}"
 
+    try:
+        from configuration import ENABLE_INBUILT_BROWSER
+    except ImportError:
+        try:
+            from backend.configuration import ENABLE_INBUILT_BROWSER  # type: ignore
+        except Exception:
+            ENABLE_INBUILT_BROWSER = True
+
     chosen_mode = (mode or "inbuilt").strip().lower()
-    if chosen_mode in ("external", "system", "chrome", "edge", "default"):
+    if not ENABLE_INBUILT_BROWSER or chosen_mode in ("external", "system", "chrome", "edge", "default"):
         try:
             print(f"\n🌐 [BROWSER] Opening externally: {clean_url}")
             if webbrowser.open(clean_url):

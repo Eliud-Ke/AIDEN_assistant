@@ -35,6 +35,9 @@ frontend/src-tauri/target/
 frontend/src-tauri/gen/schemas/
 **/*.rs.bk
 
+# Native C++ Direct3D HUD
+native_ui/build/
+
 # Secrets & Environment
 .env
 .env.local

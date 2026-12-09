@@ -80,6 +80,10 @@ USER_PREFS_FILE = USER_DATA_DIR / "user_preferences.json"
 # ---------------------------------------------------------
 AGENT_NAME = "Aiden"
 
+# Philosophy Shift feature flags (temporarily disable WebView UI cards & inbuilt browser)
+ENABLE_UI_CARDS = False
+ENABLE_INBUILT_BROWSER = False
+
 FORMATTING_VIBE = (
     "FORMATTING GUIDELINES:\n"
     "1. LISTS & BULLETS: For plain prose lists, standardize bullet points using clean dashes (- ). Strictly NEVER use asterisks (*) or unicode bullet symbols (•). For sequential instructions, use standard numbered lists (1., 2., 3.). However, whenever the user asks for an interactive checklist, packing list, or to-do list, call `render_a2ui_surface` instead of a static text list!\n"
@@ -195,14 +199,53 @@ class ConfigurationManager:
         self._load_user_preferences()
 
         clean_vibe = _strip_locked_name_prefix(self.prefs.identity_vibe)
+        formatting_vibe = FORMATTING_VIBE
+        if not ENABLE_UI_CARDS:
+            formatting_vibe = (
+                "FORMATTING GUIDELINES:\n"
+                "1. LISTS & BULLETS: Standardize bullet points using clean dashes (- ). Strictly NEVER use asterisks (*) or unicode bullet symbols (•). For sequential instructions, use standard numbered lists (1., 2., 3.).\n"
+                "2. NO EM DASHES: Strictly NEVER use em dashes (—) or en dashes (–) anywhere in your writing. Use standard commas, periods, or spaced hyphens ( - ) instead.\n"
+                "3. CLEAN TEXT & LIGHT MARKDOWN: Keep answers crisp, conversational, and easy to scan in a compact floating glass pill. Bold (**word**) and clean headings (##, ###) are welcome.\n"
+                "4. CODE BLOCKS: Wrap code or terminal commands in fenced code blocks with the language identifier.\n"
+                "5. EMOJIS: Use emojis naturally to express your personality and mood."
+            )
+
         prompt = (
-            f"PERSONA:\nYou are {AGENT_NAME}. {clean_vibe}\n{FORMATTING_VIBE}\n\n"
+            f"PERSONA:\nYou are {AGENT_NAME}. {clean_vibe}\n{formatting_vibe}\n\n"
             "CRITICAL RULES:\n"
         )
 
-        # Inject the locked engine rules
+        # Inject the locked engine rules (filtered when UI cards or inbuilt browser are temporarily disabled)
+        card_rule_prefixes = (
+            "A2UI INTERACTIVE SURFACES",
+            "UI CARDS DISPLAY",
+            "HARDWARE SLIDERS:",
+            "WEATHER FORECAST:",
+            "LOCATION REPORTING:",
+            "YOUTUBE CORE TOOLS",
+        )
         for rule in CORE_OPERATIONAL_RULES:
+            if not ENABLE_UI_CARDS and rule.startswith(card_rule_prefixes):
+                continue
+            if not ENABLE_INBUILT_BROWSER and rule.startswith("APP LAUNCHING VS AIDEN INBUILT BROWSER"):
+                continue
             prompt += f"- {rule}\n"
+
+        if not ENABLE_UI_CARDS:
+            prompt += (
+                "- TEXT-ONLY GLASS PILL MODE (UI CARDS TEMPORARILY DISABLED): "
+                "Interactive visual UI cards (A2UI, Weather, Gmail, Calendar, Spotify, Location, YouTube, System Sliders) "
+                "are temporarily disabled. NEVER emit ANY `::...-card[...]::` or `::system-slider[...]::` tags or raw JSON blocks. "
+                "Even if a tool result includes a `::...-card[...]::` tag, strip/ignore the tag completely and answer the user directly "
+                "in crisp, natural, well-structured prose (including key temperatures, emails, schedule times, tracks, or confirmations directly in your text).\n"
+            )
+
+        if not ENABLE_INBUILT_BROWSER:
+            prompt += (
+                "- APP LAUNCHING & EXTERNAL BROWSER (AIDEN INBUILT BROWSER TEMPORARILY DISABLED): "
+                "Use `launch_app` for desktop/Store/PWA apps. When opening websites or web links, call `open_in_browser(url, mode='external')` "
+                "to launch the user's external system browser directly.\n"
+            )
 
         # Inject the user's custom rules (if any exist)
         if self.prefs.extra_rules:

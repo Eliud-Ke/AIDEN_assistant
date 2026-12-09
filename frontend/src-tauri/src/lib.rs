@@ -28,6 +28,149 @@ use tauri::{
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 struct BackendState(Mutex<Option<Child>>);
+struct NativeHudState(Mutex<Option<Child>>);
+
+#[cfg(target_os = "windows")]
+const WM_AIDEN_TOGGLE: u32 = 0x8000 + 101;
+#[cfg(target_os = "windows")]
+const WM_AIDEN_HIDE: u32 = 0x8000 + 102;
+#[cfg(target_os = "windows")]
+const WM_AIDEN_SHOW: u32 = 0x8000 + 103;
+#[cfg(target_os = "windows")]
+const WM_AIDEN_SHUTDOWN: u32 = 0x8000 + 111;
+
+fn find_native_hud_exe() -> Option<PathBuf> {
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            let bundled = [
+                exe_dir.join("aiden-hud.exe"),
+                exe_dir.join("resources").join("aiden-hud.exe"),
+            ];
+            for candidate in bundled {
+                if candidate.exists() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        let mut dir = Some(cwd.as_path());
+        while let Some(d) = dir {
+            roots.push(d.to_path_buf());
+            dir = d.parent();
+        }
+    }
+    if let Ok(exe_path) = std::env::current_exe() {
+        let mut dir = exe_path.parent();
+        while let Some(d) = dir {
+            roots.push(d.to_path_buf());
+            dir = d.parent();
+        }
+    }
+
+    for root in roots {
+        let candidates = [
+            root.join("native_ui").join("build").join("Release").join("aiden-hud.exe"),
+            root.join("native_ui").join("build").join("Debug").join("aiden-hud.exe"),
+            root.join("native_ui").join("build").join("aiden-hud.exe"),
+        ];
+        for candidate in candidates {
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn find_native_hud_hwnd() -> Option<windows::Win32::Foundation::HWND> {
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    unsafe {
+        let hwnd = FindWindowW(w!("AidenGlassHudWindowClass"), w!("AIDEN Glass HUD")).ok()?;
+        if !hwnd.0.is_null() {
+            Some(hwnd)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn post_native_hud_message(msg: u32) -> bool {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, PostMessageW, ASFW_ANY};
+    if let Some(hwnd) = find_native_hud_hwnd() {
+        unsafe {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(0)).is_ok()
+        }
+    } else {
+        false
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn post_native_hud_message(_msg: u32) -> bool {
+    false
+}
+
+fn ensure_native_hud_running(hud_state: &NativeHudState) {
+    #[cfg(target_os = "windows")]
+    if find_native_hud_hwnd().is_some() {
+        return;
+    }
+
+    if let Ok(mut guard) = hud_state.0.lock() {
+        if let Some(child) = guard.as_mut() {
+            if let Ok(None) = child.try_wait() {
+                return;
+            }
+            *guard = None;
+        }
+        if let Some(exe) = find_native_hud_exe() {
+            let mut cmd = Command::new(&exe);
+            cmd.arg("--managed-by-launcher")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            #[cfg(target_os = "windows")]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            match cmd.spawn() {
+                Ok(child) => {
+                    println!("[HUD] Launched native C++ Direct3D glass pill (PID: {})", child.id());
+                    *guard = Some(child);
+                }
+                Err(e) => {
+                    eprintln!("[HUD] Failed to launch aiden-hud.exe: {}", e);
+                }
+            }
+        } else {
+            eprintln!("[HUD] Could not locate native aiden-hud.exe binary.");
+        }
+    }
+}
+
+fn stop_native_hud(hud_state: &NativeHudState) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = post_native_hud_message(WM_AIDEN_SHUTDOWN);
+    }
+    if let Ok(mut guard) = hud_state.0.lock() {
+        if let Some(mut child) = guard.take() {
+            std::thread::sleep(Duration::from_millis(80));
+            if let Ok(None) = child.try_wait() {
+                let pid = child.id();
+                kill_pid_tree(pid);
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        }
+    }
+}
 
 struct TrayActivityState {
     status_item: Mutex<Option<MenuItem<tauri::Wry>>>,
@@ -236,6 +379,8 @@ fn is_tracked_backend_alive(state: &BackendState) -> bool {
 fn reset_chat_pill_on_stop(app: &AppHandle) {
     close_inbuilt_browser_internal(app);
     apply_tray_activity_state(app, false, None);
+    let hud_state = app.state::<NativeHudState>();
+    stop_native_hud(&hud_state);
     #[cfg(target_os = "windows")]
     {
         let morph_state = app.state::<MorpherState>();
@@ -261,8 +406,10 @@ fn reset_chat_pill_on_stop(app: &AppHandle) {
     );
 }
 
-fn perform_boot_aiden(state: &BackendState) -> Result<serde_json::Value, String> {
+fn perform_boot_aiden(app: &AppHandle, state: &BackendState) -> Result<serde_json::Value, String> {
     win_hotkey::set_engine_paused(false);
+    let hud_state = app.state::<NativeHudState>();
+    ensure_native_hud_running(&hud_state);
     if is_tracked_backend_alive(state) || is_port_8765_active() {
         return Ok(serde_json::json!({
             "ok": true,
@@ -303,6 +450,8 @@ fn perform_restart_aiden(app: &AppHandle, state: &BackendState) -> Result<serde_
     std::thread::sleep(Duration::from_millis(400));
 
     let pid = spawn_aiden_backend(state)?;
+    let hud_state = app.state::<NativeHudState>();
+    ensure_native_hud_running(&hud_state);
     Ok(serde_json::json!({
         "ok": true,
         "running": true,
@@ -316,7 +465,7 @@ fn perform_restart_aiden(app: &AppHandle, state: &BackendState) -> Result<serde_
 async fn boot_aiden(app: AppHandle) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<BackendState>();
-        perform_boot_aiden(&state)
+        perform_boot_aiden(&app, &state)
     })
     .await
     .map_err(|e| format!("Boot background task error: {}", e))?
@@ -2388,6 +2537,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(BackendState(Mutex::new(None)))
+        .manage(NativeHudState(Mutex::new(None)))
         .manage(MorpherState(std::sync::Mutex::new(None)))
         .manage(TrayActivityState {
             status_item: Mutex::new(None),
@@ -2404,7 +2554,7 @@ pub fn run() {
         })
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            // Auto-boot Aiden backend automatically on app launch
+            // Auto-boot Aiden backend & native C++ Direct3D Glass HUD automatically on app launch
             let state = app.state::<BackendState>();
             if !is_port_8765_active() {
                 match spawn_aiden_backend(&state) {
@@ -2412,6 +2562,8 @@ pub fn run() {
                     Err(e) => eprintln!("[BOOT] Failed to auto-boot Aiden backend on launch: {}", e),
                 }
             }
+            let hud_state = app.state::<NativeHudState>();
+            ensure_native_hud_running(&hud_state);
 
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_always_on_top(true);
@@ -2449,27 +2601,34 @@ pub fn run() {
                 }
             }
 
-            // Native Alt+Space (Toggle: Wake/Restore/Sleep) & Esc (Standby while visible) hook
+            // Native Alt+Space (Toggle: Wake/Sleep) & Esc (Hide) routed directly to C++ Direct3D Glass HUD
             {
                 let win_app_handle = app.handle().clone();
-                let toggle_seq = Arc::new(AtomicU64::new(0));
                 win_hotkey::start_hook(move |ev| match ev {
                     win_hotkey::HotkeyEvent::Toggle => {
-                        capture_previous_foreground(&win_app_handle);
-                        let seq = toggle_seq.fetch_add(1, Ordering::Relaxed) + 1;
-                        let _ = win_app_handle.emit_to(
-                            "chat_pill",
-                            "aiden-win-key-toggle",
-                            serde_json::json!({ "seq": seq }),
-                        );
+                        let hud_state = win_app_handle.state::<NativeHudState>();
+                        ensure_native_hud_running(&hud_state);
+                        #[cfg(target_os = "windows")]
+                        {
+                            if !post_native_hud_message(WM_AIDEN_TOGGLE) {
+                                // Give freshly spawned HUD a brief moment to register its window
+                                std::thread::spawn(move || {
+                                    for _ in 0..15 {
+                                        std::thread::sleep(Duration::from_millis(40));
+                                        if post_native_hud_message(WM_AIDEN_SHOW) {
+                                            break;
+                                        }
+                                    }
+                                });
+                            }
+                        }
                     }
                     win_hotkey::HotkeyEvent::Standby => {
                         win_hotkey::set_pill_visible(false);
-                        let _ = win_app_handle.emit_to(
-                            "chat_pill",
-                            "aiden-esc-standby",
-                            serde_json::json!({}),
-                        );
+                        #[cfg(target_os = "windows")]
+                        {
+                            let _ = post_native_hud_message(WM_AIDEN_HIDE);
+                        }
                     }
                 });
             }
@@ -2515,13 +2674,18 @@ pub fn run() {
                         }
                     }
                     "tray_activity" => {
-                        let _ = app.emit_to("chat_pill", "aiden-restore-chat", serde_json::json!({}));
+                        let hud_state = app.state::<NativeHudState>();
+                        ensure_native_hud_running(&hud_state);
+                        #[cfg(target_os = "windows")]
+                        {
+                            let _ = post_native_hud_message(WM_AIDEN_SHOW);
+                        }
                     }
                     "boot_up" => {
                         let app_handle = app.clone();
                         std::thread::spawn(move || {
                             let state = app_handle.state::<BackendState>();
-                            match perform_boot_aiden(&state) {
+                            match perform_boot_aiden(&app_handle, &state) {
                                 Ok(res) => println!("[TRAY] Boot up: {}", res["status"]),
                                 Err(e) => eprintln!("[TRAY] Boot up failed: {}", e),
                             }
@@ -2548,6 +2712,8 @@ pub fn run() {
                     "exit" => {
                         win_hotkey::stop_hook();
                         close_inbuilt_browser_internal(app);
+                        let hud_state = app.state::<NativeHudState>();
+                        stop_native_hud(&hud_state);
                         let state = app.state::<BackendState>();
                         stop_all_aiden_processes(&state);
                         if let Some(pill_win) = app.get_webview_window("chat_pill") {

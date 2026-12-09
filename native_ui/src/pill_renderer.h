@@ -1,0 +1,216 @@
+#pragma once
+
+#include "app_state.h"
+#include "desktop_capture.h"
+#include "icon_cache.h"
+#include "warp_overlay.h"
+
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <dcomp.h>
+#include <d2d1_1.h>
+#include <dwrite_1.h>
+#include <wrl/client.h>
+
+#include <string>
+#include <vector>
+
+struct MarkdownStyleSpan {
+    UINT32 start = 0;
+    UINT32 length = 0;
+    bool bold = false;
+    bool italic = false;
+    bool code = false;
+    bool link = false;
+    float fontSize = 0.0f; // 0 = inherit
+};
+
+class PillRenderer {
+public:
+    static constexpr float kCanvasLogicalW = 760.0f;
+    static constexpr float kCanvasLogicalH = 660.0f;
+    static constexpr float kShadowPadLogical = 4.0f;
+
+    PillRenderer() = default;
+    ~PillRenderer() { shutdown(); }
+
+    bool init(HWND hwnd);
+    void shutdown();
+
+    // State transitions
+    void wakeToInput(HMONITOR targetMonitor, bool connectedToBackend);
+    void hideAnimated();
+    void hideImmediate();
+    void enterThinking(const std::string& tag, const std::string& connector = "");
+    void updateStatusTag(const std::string& tag, const std::string& connector = "");
+    void beginResponseStream();
+    void updateResponseText(const std::string& utf8Markdown, bool isFinal);
+    void showErrorText(const std::string& utf8Error);
+    void setBackendConnected(bool connected);
+
+    // Input handling (returns true if command should be submitted via WS)
+    bool onChar(wchar_t ch);
+    bool onKeyDown(WPARAM vk, std::string& outSubmittedCommand);
+    void onMouseMove(int clientX, int clientY);
+    bool onMouseDown(int clientX, int clientY, std::string& outSubmittedCommand, bool& outRequestSleep);
+    void onMouseUp(int clientX, int clientY);
+    void onCaptureChanged();
+    void onMouseWheel(int delta);
+    void onMouseLeave();
+
+    // Frame tick: advances springs, captures desktop backdrop, renders D3D11 glass + D2D UI
+    // Returns true if the HUD is still visible / animating, false when completely parked hidden.
+    bool tickAndRender();
+
+    PillPhase phase() const { return m_phase; }
+    bool isVisibleOnScreen() const { return m_windowShown; }
+
+private:
+    bool createDeviceAndShaders();
+    bool createSwapChainAndTargets(UINT physW, UINT physH);
+    bool createTextFormats();
+    void updateMonitorGeometry(HMONITOR monitor);
+    void updateWindowPlacement(float pillW, float pillH);
+
+    void rebuildResponseLayout();
+    void rebuildInputLayout();
+    void rebuildThinkingLayout();
+    void parseLiteMarkdown(const std::wstring& src, std::wstring& outPlain, std::vector<MarkdownStyleSpan>& outSpans);
+
+    void runDualKawaseBlur();
+    void renderGlassPass(float pillW, float pillH, float cornerR, float opacity, float thinkingAmt);
+    void renderUiOverlay(float pillW, float pillH, float cornerR, float opacity);
+
+    void pasteFromClipboard();
+    void copyToClipboard();
+
+    HWND m_hwnd = nullptr;
+    HMONITOR m_monitor = nullptr;
+    RECT m_monitorFullRect{};
+    RECT m_monitorWorkArea{};
+    float m_dpiScale = 1.0f;
+
+    UINT m_canvasPhysW = 0;
+    UINT m_canvasPhysH = 0;
+    int m_canvasScreenLeft = 0;
+    int m_canvasScreenTop = 0;
+    int m_lastWinX = 0;
+    int m_lastWinY = 0;
+    int m_lastWinW = 0;
+    int m_lastWinH = 0;
+
+    // D3D11 core
+    Microsoft::WRL::ComPtr<ID3D11Device> m_d3dDevice;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> m_d3dContext;
+    Microsoft::WRL::ComPtr<IDXGISwapChain1> m_swapChain;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> m_backbufferRTV;
+
+    // Shaders & pipeline state
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> m_vsFullscreen;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psKawaseDown;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psKawaseUp;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psLiquidGlass;
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> m_linearClampSampler;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbBlur;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbGlass;
+
+    // Backdrop & Dual-Kawase blur chain textures
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_backdropSharpTex;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_backdropSharpSRV;
+
+    struct BlurTarget {
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
+        Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+        UINT width = 0;
+        UINT height = 0;
+    };
+    BlurTarget m_blurHalf;
+    BlurTarget m_blurQuarter;
+    BlurTarget m_blurOut;
+
+    // DirectComposition
+    Microsoft::WRL::ComPtr<IDCompositionDevice> m_dcompDevice;
+    Microsoft::WRL::ComPtr<IDCompositionTarget> m_dcompTarget;
+    Microsoft::WRL::ComPtr<IDCompositionVisual> m_dcompVisual;
+
+    // Direct2D & DirectWrite
+    Microsoft::WRL::ComPtr<ID2D1Factory1> m_d2dFactory;
+    Microsoft::WRL::ComPtr<ID2D1Device> m_d2dDevice;
+    Microsoft::WRL::ComPtr<ID2D1DeviceContext> m_d2dContext;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> m_d2dTargetBitmap;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_brush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_boldBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_codeBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_linkBrush;
+    Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> m_caretCoolGlowBrush;
+    Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> m_caretWarmGlowBrush;
+    std::wstring m_uiFontFamily = L"Segoe UI";
+    std::wstring m_monoFontFamily = L"Cascadia Code";
+
+    Microsoft::WRL::ComPtr<IDWriteFactory> m_dwriteFactory;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_inputFormat;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_thinkingFormat;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_responseFormat;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_closeIconFormat;
+
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> m_inputLayout;
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> m_thinkingLayout;
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> m_prevThinkingLayout;
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> m_responseLayout;
+
+    DesktopCapture m_capture;
+    WarpOverlay m_warpOverlay;
+    IconCache m_icons;
+
+    // UI State
+    PillPhase m_phase = PillPhase::Hidden;
+    bool m_windowShown = false;
+    bool m_waitingForWarpBurst = false;
+    bool m_backendConnected = false;
+    bool m_backdropDirty = true;
+
+    // Text input state
+    std::wstring m_inputText;
+    size_t m_caretPos = 0;
+    bool m_selectAll = false;
+    float m_caretBlinkTime = 0.0f;
+    float m_inputScrollX = 0.0f;
+
+    // Thinking state
+    std::string m_statusTagUtf8 = "Thinking";
+    std::string m_activeConnector;
+    std::wstring m_statusTextW = L"Thinking";
+    float m_statusFade = 1.0f;
+    float m_iconMorph = 0.0f; // 0 = constellation spinner, 1 = connector icon
+    float m_thinkingMeasuredW = 90.0f;
+
+    // Response state
+    std::wstring m_responseRawW;
+    float m_responseContentH = 44.0f;
+    float m_responseScrollY = 0.0f;
+    float m_responseTargetScrollY = 0.0f;
+    bool m_isStreaming = false;
+
+    // Hover & drag state
+    bool m_hoverCloseBtn = false;
+    bool m_hoverSendBtn = false;
+    bool m_pointerDown = false;
+    bool m_isDragging = false;
+    bool m_positionDirty = false;
+    POINT m_dragStartScreenPt{};
+    int m_dragStartCanvasLeft = 0;
+    int m_dragStartCanvasTop = 0;
+
+    // Spring animations
+    SpringFloat m_pillW;
+    SpringFloat m_pillH;
+    SpringFloat m_cornerR;
+    SpringFloat m_opacity;
+    SpringFloat m_thinkingBlend;
+    SpringFloat m_responseFade;
+
+    LARGE_INTEGER m_qpcFreq{};
+    LARGE_INTEGER m_lastFrameQpc{};
+    float m_elapsedTime = 0.0f;
+};
