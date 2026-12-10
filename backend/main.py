@@ -270,6 +270,91 @@ def execute_and_intercept(tc_id, func_name, arguments_str):
     }
 
 
+_NATIVE_CARD_TAG_MAP = {
+    "weather-card": "weather",
+    "system-slider": "system_slider",
+    "location-card": "location",
+    "calendar-card": "calendar",
+    "gmail-card": "gmail",
+    "spotify-tracks-card": "spotify_tracks",
+    "spotify-artist-card": "spotify_artist",
+    "spotify-albums-card": "spotify_albums",
+    "spotify-playlists-card": "spotify_playlists",
+    "spotify-library-playlists-card": "spotify_library_playlists",
+    "youtube-card": "youtube",
+}
+
+_CARD_TAG_REGEX = re.compile(
+    r"::([a-z0-9_-]+)\[([\s\S]*?)\]::",
+    flags=re.IGNORECASE,
+)
+
+
+def _parse_pipe_kv_payload(raw_payload: str) -> dict:
+    """Parses legacy `key=value | key2=value2` payloads (used by system-slider and location-card)."""
+    out = {}
+    for token in raw_payload.split("|"):
+        if "=" not in token:
+            continue
+        k, v = token.split("=", 1)
+        key = k.strip().lower()
+        val = v.strip()
+        if not key:
+            continue
+        if val.lower() in ("true", "false"):
+            out[key] = (val.lower() == "true")
+        else:
+            try:
+                if "." in val:
+                    out[key] = float(val)
+                else:
+                    out[key] = int(val)
+            except ValueError:
+                out[key] = val
+    return out
+
+
+def _extract_native_cards(raw_text: str) -> tuple[str, list]:
+    """
+    Extracts dedicated `::*-card[...]::` and `::system-slider[...]::` tags from
+    model prose into structured native C++ HUD card payloads, returning
+    `(cleaned_prose, cards_list)`.
+    """
+    if not raw_text:
+        return "", []
+
+    cards = []
+
+    def _collect(match: re.Match) -> str:
+        tag_name = match.group(1).strip().lower()
+        raw_payload = match.group(2).strip()
+        card_type = _NATIVE_CARD_TAG_MAP.get(tag_name)
+        if not card_type:
+            return ""
+        parsed = None
+        if raw_payload.startswith("{") or raw_payload.startswith("["):
+            try:
+                parsed = json.loads(raw_payload)
+            except Exception:
+                try:
+                    parsed = json.loads(re.sub(r"[\r\n]+", " ", raw_payload))
+                except Exception:
+                    parsed = None
+        elif card_type in ("system_slider", "location"):
+            parsed = _parse_pipe_kv_payload(raw_payload)
+
+        if isinstance(parsed, dict):
+            cards.append({"cardType": card_type, "card": parsed})
+        elif isinstance(parsed, list) and card_type == "youtube":
+            cards.append({"cardType": "youtube", "card": {"mode": "search", "videos": parsed}})
+        return ""
+
+    cleaned = _CARD_TAG_REGEX.sub(_collect, raw_text)
+    # Strip any trailing/partial unclosed ::...-card[ tags so raw JSON never leaks into prose
+    cleaned = re.sub(r"::[a-z0-9_-]+\[[\s\S]*$", "", cleaned, flags=re.IGNORECASE).strip()
+    return cleaned, cards
+
+
 def _sanitize_for_token_audit(obj):
     """Strips heavy Base64 data URLs before approximate JSON char token logging."""
     if isinstance(obj, dict):
@@ -853,14 +938,12 @@ async def main_loop():
 
                                 full_ai_msg += token
                                 print(token, end="", flush=True)
-                                ui_stream_text = full_ai_msg
-                                if not ENABLE_UI_CARDS:
-                                    ui_stream_text = re.sub(
-                                        r"::[a-z0-9_-]+\[[\s\S]*?(?:\]::|$)",
-                                        "",
-                                        ui_stream_text,
-                                        flags=re.IGNORECASE,
-                                    ).strip()
+                                ui_stream_text = re.sub(
+                                    r"::[a-z0-9_-]+\[[\s\S]*?(?:\]::|$)",
+                                    "",
+                                    full_ai_msg,
+                                    flags=re.IGNORECASE,
+                                ).strip()
                                 await server.broadcast_stream_chunk(token, ui_stream_text)
                                 await asyncio.sleep(0)
 
@@ -933,63 +1016,22 @@ async def main_loop():
                             break
                     else:
                         print()  # Clean newline after stream finishes
-                        ui_full_msg = full_ai_msg
+                        ui_full_msg = full_ai_msg or ""
+                        native_ui_cards = []
                         native_a2ui_surfaces = []
-                        if ENABLE_UI_CARDS:
-                            try:
-                                import tools_a2ui
-                                pending_surfaces = tools_a2ui.pop_pending_surfaces()
-                                if pending_surfaces:
-                                    # Strip any accidental raw/partial ::a2ui-card tags the model echoed
-                                    cleaned_prose = re.sub(
-                                        r"::a2ui-card\[[\s\S]*?(?:\]::|$)",
-                                        "",
-                                        ui_full_msg or "",
-                                        flags=re.IGNORECASE,
-                                    ).strip()
-                                    surface_tags = "\n".join(
-                                        tools_a2ui.serialize_a2ui_card_tag(surf)
-                                        for surf in pending_surfaces
-                                    )
-                                    ui_full_msg = (
-                                        f"{cleaned_prose}\n\n{surface_tags}"
-                                        if cleaned_prose
-                                        else surface_tags
-                                    )
-                            except Exception as a2ui_err:
-                                print(f"⚠️ [A2UI SIDE-CHANNEL] Attachment error: {a2ui_err}")
 
+                        if ENABLE_UI_CARDS:
+                            ui_full_msg, native_ui_cards = _extract_native_cards(ui_full_msg)
                             try:
                                 import tools_youtube
                                 pending_yt = tools_youtube.pop_pending_youtube_cards()
-                                if pending_yt:
-                                    cleaned_yt_prose = re.sub(
-                                        r"::youtube-card\[[\s\S]*?(?:\]::|$)",
-                                        "",
-                                        ui_full_msg or "",
-                                        flags=re.IGNORECASE,
-                                    ).strip()
-                                    yt_tags = "\n".join(
-                                        tools_youtube.serialize_youtube_card_tag(card)
-                                        for card in pending_yt
-                                    )
-                                    ui_full_msg = (
-                                        f"{cleaned_yt_prose}\n\n{yt_tags}"
-                                        if cleaned_yt_prose
-                                        else yt_tags
-                                    )
+                                has_inline_yt = any(c.get("cardType") == "youtube" for c in native_ui_cards)
+                                if pending_yt and not has_inline_yt:
+                                    for card in pending_yt:
+                                        native_ui_cards.append({"cardType": "youtube", "card": card})
                             except Exception as yt_err:
-                                print(f"⚠️ [YOUTUBE SIDE-CHANNEL] Attachment error: {yt_err}")
+                                print(f"⚠️ [YOUTUBE NATIVE] Card pop error: {yt_err}")
                         else:
-                            # Pop validated A2UI surfaces for native C++ HUD rendering, or drain if disabled
-                            try:
-                                import tools_a2ui
-                                if ENABLE_A2UI:
-                                    native_a2ui_surfaces = tools_a2ui.pop_pending_surfaces()
-                                else:
-                                    tools_a2ui.clear_pending_surfaces()
-                            except Exception as a2ui_err:
-                                print(f"⚠️ [A2UI NATIVE] Surface pop error: {a2ui_err}")
                             try:
                                 import tools_youtube
                                 tools_youtube.clear_pending_youtube_cards()
@@ -998,15 +1040,31 @@ async def main_loop():
                             ui_full_msg = re.sub(
                                 r"::[a-z0-9_-]+\[[\s\S]*?(?:\]::|$)",
                                 "",
-                                ui_full_msg or "",
+                                ui_full_msg,
                                 flags=re.IGNORECASE,
                             ).strip()
+
+                        # Pop validated A2UI surfaces for native C++ HUD rendering, or drain if disabled
+                        try:
+                            import tools_a2ui
+                            if ENABLE_A2UI:
+                                native_a2ui_surfaces = tools_a2ui.pop_pending_surfaces()
+                            else:
+                                tools_a2ui.clear_pending_surfaces()
+                        except Exception as a2ui_err:
+                            print(f"⚠️ [A2UI NATIVE] Surface pop error: {a2ui_err}")
 
                         await server.broadcast_stream_end(
                             ui_full_msg,
                             connectors=sorted(list(active_turn_connectors)),
                             proactive_kind=proactive_kind,
                         )
+                        for card_item in native_ui_cards:
+                            await server.broadcast_event_async({
+                                "type": "ui_card",
+                                "cardType": card_item["cardType"],
+                                "card": card_item["card"],
+                            })
                         for surf in native_a2ui_surfaces:
                             await server.broadcast_event_async({
                                 "type": "a2ui_surface",

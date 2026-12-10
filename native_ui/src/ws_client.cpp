@@ -154,6 +154,8 @@ WsIncomingEvent WsClient::parseJsonMessage(const std::string& raw) {
                 }
             } else if (key == "connector") {
                 ev.connector = std::move(val);
+            } else if (key == "cardType") {
+                ev.cardType = std::move(val);
             }
         } else if (raw.compare(i, 4, "true") == 0) {
             i += 4;
@@ -168,6 +170,8 @@ WsIncomingEvent WsClient::parseJsonMessage(const std::string& raw) {
             skipJsonValue(raw, i);
             if (key == "surface" && i > startIdx) {
                 ev.surfaceJson = raw.substr(startIdx, i - startIdx);
+            } else if (key == "card" && i > startIdx) {
+                ev.cardJson = raw.substr(startIdx, i - startIdx);
             }
         }
     }
@@ -243,6 +247,25 @@ void WsClient::sendA2uiAction(
         "\"label\":\"" + escapeJsonString(label) + "\","
         "\"context\":" + ctx +
         "}}";
+    sendRawJson(payload);
+}
+
+void WsClient::sendHardwareControl(const std::string& action, int level, bool hasLevel, bool muted, bool hasMuted) {
+    std::string payload = "{\"type\":\"hardware_control\",\"action\":\"" + escapeJsonString(action) + "\"";
+    if (hasLevel) {
+        payload += ",\"level\":" + std::to_string(level);
+    }
+    if (hasMuted) {
+        payload += std::string(",\"muted\":") + (muted ? "true" : "false");
+    }
+    payload += "}";
+    sendRawJson(payload);
+}
+
+void WsClient::sendSpotifyPlay(const std::string& spotifyId, const std::string& itemType) {
+    std::string payload =
+        "{\"type\":\"spotify_play\",\"spotifyId\":\"" + escapeJsonString(spotifyId) +
+        "\",\"itemType\":\"" + escapeJsonString(itemType) + "\"}";
     sendRawJson(payload);
 }
 

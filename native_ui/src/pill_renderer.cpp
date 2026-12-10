@@ -137,6 +137,7 @@ bool PillRenderer::init(HWND hwnd) {
     m_warpOverlay.init(m_d3dDevice.Get(), m_d3dContext.Get(), m_dcompDevice.Get());
     m_captureFx.init(m_d3dDevice.Get(), m_d3dContext.Get(), m_dcompDevice.Get());
     m_icons.init(m_d2dContext.Get());
+    m_images.start();
 
     m_pillW.snap(kInputPillW);
     m_pillH.snap(kInputPillH);
@@ -156,11 +157,13 @@ void PillRenderer::shutdown() {
     m_warpOverlay.shutdown();
     m_capture.release();
     m_icons.clear();
+    m_images.shutdown();
 
     m_inputLayout.Reset();
     m_thinkingLayout.Reset();
     m_prevThinkingLayout.Reset();
     m_responseDoc.clear();
+    m_cards.clear();
     m_a2ui.clear();
     m_inputFormat.Reset();
     m_thinkingFormat.Reset();
@@ -172,6 +175,7 @@ void PillRenderer::shutdown() {
     m_a2uiBodyFormat.Reset();
     m_a2uiCaptionFormat.Reset();
     m_a2uiMetricFormat.Reset();
+    m_heroTempFormat.Reset();
     m_dwriteFactory.Reset();
 
     m_brush.Reset();
@@ -488,6 +492,13 @@ bool PillRenderer::createTextFormats() {
     }
     m_a2uiMetricFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
 
+    if (FAILED(m_dwriteFactory->CreateTextFormat(
+            fontName, nullptr, DWRITE_FONT_WEIGHT_SEMI_LIGHT, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, 46.0f, L"en-us", &m_heroTempFormat))) {
+        return false;
+    }
+    m_heroTempFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+
     return true;
 }
 
@@ -751,6 +762,7 @@ void PillRenderer::wakeToInput(HMONITOR targetMonitor, bool connectedToBackend) 
     m_followupDeploy.snap(0.0f);
     m_responseRawW.clear();
     m_responseDoc.clear();
+    m_cards.clear();
     m_a2ui.clear();
     m_responseScrollY = 0.0f;
     m_responseTargetScrollY = 0.0f;
@@ -897,6 +909,7 @@ void PillRenderer::enterThinking(const std::string& tag, const std::string& conn
     m_followupDeploy.snap(0.0f);
     m_responseRawW.clear();
     m_responseDoc.clear();
+    m_cards.clear();
     m_a2ui.clear();
     m_responseScrollY = 0.0f;
     m_responseTargetScrollY = 0.0f;
@@ -1052,19 +1065,63 @@ A2UIResources PillRenderer::makeA2uiResources() const {
     return r;
 }
 
-float PillRenderer::a2uiSectionOffsetY() const {
+CardRenderResources PillRenderer::makeCardResources() {
+    CardRenderResources r;
+    r.dwriteFactory = m_dwriteFactory.Get();
+    r.brush = m_brush.Get();
+    r.titleFormat = m_a2uiTitleFormat.Get();
+    r.bodyFormat = m_a2uiBodyFormat.Get();
+    r.captionFormat = m_a2uiCaptionFormat.Get();
+    r.metricFormat = m_a2uiMetricFormat.Get();
+    r.heroTempFormat = m_heroTempFormat.Get();
+    r.imageCache = &m_images;
+    r.iconCache = &m_icons;
+    return r;
+}
+
+float PillRenderer::cardsSectionOffsetY() const {
     float mdH = m_responseDoc.empty() ? 0.0f : std::ceil(m_responseDoc.totalHeight());
     return (mdH > 0.5f) ? (mdH + 12.0f) : 0.0f;
 }
 
+float PillRenderer::a2uiSectionOffsetY() const {
+    float cur = m_responseDoc.empty() ? 0.0f : std::ceil(m_responseDoc.totalHeight());
+    float cardsH = m_cards.empty() ? 0.0f : std::ceil(m_cards.totalHeight());
+    if (cardsH > 0.5f) {
+        cur = (cur > 0.5f) ? (cur + 12.0f + cardsH) : cardsH;
+    }
+    return (cur > 0.5f) ? (cur + 12.0f) : 0.0f;
+}
+
 void PillRenderer::updateResponseMetrics() {
     float mdH = m_responseDoc.empty() ? 0.0f : std::ceil(m_responseDoc.totalHeight());
+    float cardsH = m_cards.empty() ? 0.0f : std::ceil(m_cards.totalHeight());
     float a2uiH = m_a2ui.empty() ? 0.0f : std::ceil(m_a2ui.totalHeight());
     float combined = mdH;
+    if (cardsH > 0.5f) {
+        combined = (combined > 0.5f) ? (combined + 12.0f + cardsH) : cardsH;
+    }
     if (a2uiH > 0.5f) {
-        combined = (mdH > 0.5f) ? (mdH + 12.0f + a2uiH) : a2uiH;
+        combined = (combined > 0.5f) ? (combined + 12.0f + a2uiH) : a2uiH;
     }
     m_responseContentH = std::max(kResponseMinViewportH, combined + 4.0f);
+}
+
+void PillRenderer::addUiCard(const std::string& cardType, const std::string& utf8CardJson) {
+    if (m_phase == PillPhase::Hidden || cardType.empty() || utf8CardJson.empty()) return;
+    if (m_phase != PillPhase::Responding) {
+        beginResponseStream();
+    }
+    float textBoxW = kResponsePillW - kResponseSidePad * 2.0f;
+    if (m_cards.addCardJson(cardType, utf8CardJson, textBoxW, makeCardResources())) {
+        updateResponseMetrics();
+        float viewportH = std::clamp(m_responseContentH, kResponseMinViewportH, kResponseMaxViewportH);
+        m_pillW.target = kResponsePillW;
+        m_pillH.target = kResponseTopPad + viewportH + kResponseBottomPad;
+        m_cornerR.target = kResponseCornerR;
+        m_thinkingBlend.target = 0.0f;
+        m_responseFade.target = 1.0f;
+    }
 }
 
 void PillRenderer::addA2uiSurface(const std::string& utf8SurfaceJson) {
@@ -1423,8 +1480,9 @@ bool PillRenderer::onKeyDown(WPARAM vk, std::string& outSubmittedCommand) {
     }
 }
 
-void PillRenderer::onMouseMove(int clientX, int clientY) {
-    if (m_phase == PillPhase::Hidden) return;
+bool PillRenderer::onMouseMove(int clientX, int clientY, CardAction& outCardAction) {
+    outCardAction = {};
+    if (m_phase == PillPhase::Hidden) return false;
 
     if (m_pointerDown) {
         POINT curPt{};
@@ -1453,7 +1511,7 @@ void PillRenderer::onMouseMove(int clientX, int clientY) {
             float spanW = fg.active ? std::max(m_pillW.value, fg.width) : m_pillW.value;
             float spanH = fg.active ? std::max(m_pillH.value, (fg.centerY + fg.height * 0.5f) - (kShadowPadLogical + std::max(0.0f, (kInputPillH - m_pillH.value) * 0.5f))) : m_pillH.value;
             updateWindowPlacement(spanW, spanH);
-            return;
+            return false;
         }
     }
 
@@ -1468,11 +1526,17 @@ void PillRenderer::onMouseMove(int clientX, int clientY) {
 
     // Track hover anywhere on the glass response bubble to reveal the internal command pill
     if (m_phase == PillPhase::Responding) {
+        if (m_cards.isDraggingSlider()) {
+            float docX = cx - (pillLeft + kResponseSidePad);
+            float docY = cy - (pillTop + kResponseTopPad) + m_responseScrollY;
+            m_cards.onMouseMove(docX, docY - cardsSectionOffsetY(), makeCardResources(), outCardAction);
+            return outCardAction.kind != CardAction::Kind::None;
+        }
         if (m_a2ui.isDraggingSlider()) {
             float docX = cx - (pillLeft + kResponseSidePad);
             float docY = cy - (pillTop + kResponseTopPad) + m_responseScrollY;
             m_a2ui.onMouseMove(docX, docY - a2uiSectionOffsetY(), makeA2uiResources());
-            return;
+            return false;
         }
         m_hoverFollowupZone = (cx >= pillLeft && cx <= pillLeft + pillW &&
                                cy >= pillTop && cy <= pillTop + pillH);
@@ -1484,11 +1548,18 @@ void PillRenderer::onMouseMove(int clientX, int clientY) {
             float docX = cx - (pillLeft + kResponseSidePad);
             float docY = cy - (pillTop + kResponseTopPad) + m_responseScrollY;
             m_responseDoc.onHover(docX, docY);
+            if (!m_cards.empty()) {
+                m_cards.onMouseMove(docX, docY - cardsSectionOffsetY(), makeCardResources(), outCardAction);
+            }
             if (!m_a2ui.empty()) {
                 m_a2ui.onMouseMove(docX, docY - a2uiSectionOffsetY(), makeA2uiResources());
             }
         } else {
             m_responseDoc.onHover(-1000.0f, -1000.0f);
+            if (!m_cards.empty()) {
+                CardAction dummy{};
+                m_cards.onMouseMove(-1000.0f, -1000.0f, makeCardResources(), dummy);
+            }
             if (!m_a2ui.empty()) {
                 m_a2ui.onMouseMove(-1000.0f, -1000.0f, makeA2uiResources());
             }
@@ -1496,15 +1567,18 @@ void PillRenderer::onMouseMove(int clientX, int clientY) {
     } else {
         m_hoverFollowupZone = false;
     }
+    return outCardAction.kind != CardAction::Kind::None;
 }
 
-bool PillRenderer::onMouseDown(int clientX, int clientY, std::string& outSubmittedCommand, A2UIAction& outA2uiAction) {
+bool PillRenderer::onMouseDown(int clientX, int clientY, std::string& outSubmittedCommand, A2UIAction& outA2uiAction, CardAction& outCardAction) {
     outSubmittedCommand.clear();
     outA2uiAction = {};
-    onMouseMove(clientX, clientY);
+    outCardAction = {};
+    CardAction hoverAct{};
+    onMouseMove(clientX, clientY, hoverAct);
 
-    // Check inline A2UI widget interaction first (outside the floating follow-up command bar)
-    if (m_phase == PillPhase::Responding && !m_a2ui.empty()) {
+    // Check dedicated native cards & inline A2UI widget interaction first (outside the floating follow-up command bar)
+    if (m_phase == PillPhase::Responding && (!m_cards.empty() || !m_a2ui.empty())) {
         float offsetX = ((float)m_canvasPhysW - (float)m_lastWinW) * 0.5f;
         float cx = ((float)clientX + offsetX) / m_dpiScale;
         float cy = (float)clientY / m_dpiScale;
@@ -1521,28 +1595,57 @@ bool PillRenderer::onMouseDown(int clientX, int clientY, std::string& outSubmitt
         if (!inFloatingPill) {
             float docX = cx - (pillLeft + kResponseSidePad);
             float docY = cy - (pillTop + kResponseTopPad) + m_responseScrollY;
-            A2UIAction action;
-            std::wstring copyTxt, prefillTxt;
-            if (m_a2ui.onMouseDown(docX, docY - a2uiSectionOffsetY(), makeA2uiResources(), action, copyTxt, prefillTxt)) {
-                updateResponseMetrics();
-                if (m_a2ui.isDraggingSlider()) {
-                    SetCapture(m_hwnd);
+
+            if (!m_cards.empty()) {
+                CardAction cAct{};
+                if (m_cards.onMouseDown(docX, docY - cardsSectionOffsetY(), m_elapsedTime, makeCardResources(), cAct)) {
+                    updateResponseMetrics();
+                    if (m_cards.isDraggingSlider()) {
+                        SetCapture(m_hwnd);
+                    }
+                    if (cAct.kind == CardAction::Kind::CopyText && !cAct.text.empty()) {
+                        copyTextToClipboard(utf8_to_wide(cAct.text));
+                        return false;
+                    }
+                    if (cAct.kind == CardAction::Kind::OpenUrl && !cAct.text.empty()) {
+                        std::wstring u = utf8_to_wide(cAct.text);
+                        if (u.rfind(L"http://", 0) == 0 || u.rfind(L"https://", 0) == 0) {
+                            ShellExecuteW(nullptr, L"open", u.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                        }
+                        return false;
+                    }
+                    if (cAct.kind != CardAction::Kind::None) {
+                        outCardAction = std::move(cAct);
+                        return true;
+                    }
+                    return false;
                 }
-                if (!copyTxt.empty()) {
-                    copyTextToClipboard(copyTxt);
+            }
+
+            if (!m_a2ui.empty()) {
+                A2UIAction action;
+                std::wstring copyTxt, prefillTxt;
+                if (m_a2ui.onMouseDown(docX, docY - a2uiSectionOffsetY(), makeA2uiResources(), action, copyTxt, prefillTxt)) {
+                    updateResponseMetrics();
+                    if (m_a2ui.isDraggingSlider()) {
+                        SetCapture(m_hwnd);
+                    }
+                    if (!copyTxt.empty()) {
+                        copyTextToClipboard(copyTxt);
+                    }
+                    if (!prefillTxt.empty()) {
+                        m_inputText = prefillTxt;
+                        m_caretPos = m_inputText.size();
+                        m_selectAll = false;
+                        m_followupTypingOpen = true;
+                        rebuildInputLayout();
+                    }
+                    if (!action.actionId.empty()) {
+                        outA2uiAction = std::move(action);
+                        return true;
+                    }
+                    return false;
                 }
-                if (!prefillTxt.empty()) {
-                    m_inputText = prefillTxt;
-                    m_caretPos = m_inputText.size();
-                    m_selectAll = false;
-                    m_followupTypingOpen = true;
-                    rebuildInputLayout();
-                }
-                if (!action.actionId.empty()) {
-                    outA2uiAction = std::move(action);
-                    return true;
-                }
-                return false;
             }
         } else {
             m_a2ui.clearFocus();
@@ -1559,11 +1662,24 @@ bool PillRenderer::onMouseDown(int clientX, int clientY, std::string& outSubmitt
     return false;
 }
 
-void PillRenderer::onMouseUp(int clientX, int clientY) {
+bool PillRenderer::onMouseUp(int clientX, int clientY, CardAction& outCardAction) {
+    outCardAction = {};
+    if (m_cards.isDraggingSlider()) {
+        float offsetX = ((float)m_canvasPhysW - (float)m_lastWinW) * 0.5f;
+        float cx = ((float)clientX + offsetX) / m_dpiScale;
+        float cy = (float)clientY / m_dpiScale;
+        float pillLeft = (kCanvasLogicalW - m_pillW.value) * 0.5f;
+        float pillTop = kShadowPadLogical + std::max(0.0f, (kInputPillH - m_pillH.value) * 0.5f);
+        float docX = cx - (pillLeft + kResponseSidePad);
+        float docY = cy - (pillTop + kResponseTopPad) + m_responseScrollY;
+        m_cards.onMouseUp(docX, docY - cardsSectionOffsetY(), makeCardResources(), outCardAction);
+        if (GetCapture() == m_hwnd) ReleaseCapture();
+        return outCardAction.kind != CardAction::Kind::None;
+    }
     if (m_a2ui.isDraggingSlider()) {
         m_a2ui.onMouseUp();
         if (GetCapture() == m_hwnd) ReleaseCapture();
-        return;
+        return false;
     }
     bool wasDragging = m_isDragging;
     if (m_pointerDown) {
@@ -1599,7 +1715,7 @@ void PillRenderer::onMouseUp(int clientX, int clientY) {
                                (clickedUrl.rfind(L"http://", 0) == 0 || clickedUrl.rfind(L"https://", 0) == 0)) {
                         ShellExecuteW(nullptr, L"open", clickedUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                     }
-                    return;
+                    return false;
                 }
             }
         }
@@ -1612,7 +1728,7 @@ void PillRenderer::onMouseUp(int clientX, int clientY) {
             float barH = m_pillH.value;
             if (m_phase == PillPhase::Responding) {
                 FollowupGeom fg = computeFollowupGeom(m_pillW.value, m_pillH.value);
-                if (!fg.active) return;
+                if (!fg.active) return false;
                 barLeft = fg.centerX - fg.width * 0.5f;
                 barTop = fg.centerY - fg.height * 0.5f;
                 barH = fg.height;
@@ -1630,11 +1746,16 @@ void PillRenderer::onMouseUp(int clientX, int clientY) {
             }
         }
     }
+    return false;
 }
 
 void PillRenderer::onCaptureChanged() {
     m_pointerDown = false;
     m_isDragging = false;
+    if (m_cards.isDraggingSlider()) {
+        CardAction dummy{};
+        m_cards.onMouseUp(0.0f, 0.0f, makeCardResources(), dummy);
+    }
     m_a2ui.onMouseUp();
 }
 
@@ -1653,6 +1774,10 @@ void PillRenderer::onMouseWheel(int delta) {
 void PillRenderer::onMouseLeave() {
     m_hoverFollowupZone = false;
     m_responseDoc.onHover(-1000.0f, -1000.0f);
+    if (!m_cards.empty()) {
+        CardAction dummy{};
+        m_cards.onMouseMove(-1000.0f, -1000.0f, makeCardResources(), dummy);
+    }
     if (!m_a2ui.empty()) {
         m_a2ui.onMouseMove(-1000.0f, -1000.0f, makeA2uiResources());
     }
@@ -1788,11 +1913,11 @@ void PillRenderer::renderResponseAndFloatingGlass(float pillW, float pillH, floa
     float viewportTop = pillTop + kResponseTopPad;
     float viewportBottom = std::max(viewportTop + 20.0f, pillTop + pillH - kResponseBottomPad);
 
-    // 1. Render structured Markdown + inline A2UI widgets onto the offscreen layer
+    // 1. Render structured Markdown + dedicated native cards + inline A2UI widgets onto the offscreen layer
     m_d2dContext->SetTarget(m_responseLayerBitmap.Get());
     m_d2dContext->BeginDraw();
     m_d2dContext->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-    if (!m_responseDoc.empty() || !m_a2ui.empty()) {
+    if (!m_responseDoc.empty() || !m_cards.empty() || !m_a2ui.empty()) {
         float clipTop = pillTop + 4.0f;
         float clipBot = pillTop + pillH - 4.0f;
         m_d2dContext->PushAxisAlignedClip(
@@ -1809,6 +1934,18 @@ void PillRenderer::renderResponseAndFloatingGlass(float pillW, float pillH, floa
                 mdRes,
                 pillLeft + kResponseSidePad,
                 viewportTop - m_responseScrollY,
+                clipTop,
+                clipBot,
+                m_elapsedTime
+            );
+        }
+        if (!m_cards.empty()) {
+            CardRenderResources cardRes = makeCardResources();
+            m_cards.draw(
+                m_d2dContext.Get(),
+                cardRes,
+                pillLeft + kResponseSidePad,
+                viewportTop - m_responseScrollY + cardsSectionOffsetY(),
                 clipTop,
                 clipBot,
                 m_elapsedTime

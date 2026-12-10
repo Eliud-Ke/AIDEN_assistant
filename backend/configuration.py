@@ -81,10 +81,11 @@ USER_PREFS_FILE = USER_DATA_DIR / "user_preferences.json"
 AGENT_NAME = "Aiden"
 
 # Philosophy Shift feature flags
-# Native C++ Direct2D A2UI widgets are enabled inline inside the glass bubble;
-# legacy WebView-only card tags & inbuilt browser remain disabled.
+# Native C++ Direct2D dedicated cards (Weather, Spotify, Calendar, Gmail, Location,
+# YouTube, System Sliders) AND A2UI widgets are both enabled inline inside the glass HUD;
+# inbuilt WebView browser remains disabled (links open in the system browser).
 ENABLE_A2UI = True
-ENABLE_UI_CARDS = False
+ENABLE_UI_CARDS = True
 ENABLE_INBUILT_BROWSER = False
 
 FORMATTING_VIBE = (

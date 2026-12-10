@@ -3,8 +3,10 @@
 #include "a2ui_renderer.h"
 #include "app_state.h"
 #include "capture_fx_overlay.h"
+#include "cards_renderer.h"
 #include "desktop_capture.h"
 #include "icon_cache.h"
+#include "image_loader.h"
 #include "markdown_renderer.h"
 #include "warp_overlay.h"
 
@@ -39,16 +41,17 @@ public:
     void beginResponseStream();
     void updateResponseText(const std::string& utf8Markdown, bool isFinal);
     void addA2uiSurface(const std::string& utf8SurfaceJson);
+    void addUiCard(const std::string& cardType, const std::string& utf8CardJson);
     void showErrorText(const std::string& utf8Error);
     void setBackendConnected(bool connected);
     void triggerCaptureFx(HMONITOR targetMonitor);
 
-    // Input handling (returns true if command should be submitted via WS)
+    // Input handling (returns true if command/action should be dispatched via WS)
     bool onChar(wchar_t ch);
     bool onKeyDown(WPARAM vk, std::string& outSubmittedCommand);
-    void onMouseMove(int clientX, int clientY);
-    bool onMouseDown(int clientX, int clientY, std::string& outSubmittedCommand, A2UIAction& outA2uiAction);
-    void onMouseUp(int clientX, int clientY);
+    bool onMouseMove(int clientX, int clientY, CardAction& outCardAction);
+    bool onMouseDown(int clientX, int clientY, std::string& outSubmittedCommand, A2UIAction& outA2uiAction, CardAction& outCardAction);
+    bool onMouseUp(int clientX, int clientY, CardAction& outCardAction);
     void onCaptureChanged();
     void onMouseWheel(int delta);
     void onMouseLeave();
@@ -76,6 +79,8 @@ private:
     void rebuildThinkingLayout();
     MarkdownResources makeMarkdownResources() const;
     A2UIResources makeA2uiResources() const;
+    CardRenderResources makeCardResources();
+    float cardsSectionOffsetY() const;
     float a2uiSectionOffsetY() const;
 
     struct FollowupGeom {
@@ -189,12 +194,15 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_a2uiBodyFormat;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_a2uiCaptionFormat;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_a2uiMetricFormat;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_heroTempFormat;
 
     Microsoft::WRL::ComPtr<IDWriteTextLayout> m_inputLayout;
     Microsoft::WRL::ComPtr<IDWriteTextLayout> m_thinkingLayout;
     Microsoft::WRL::ComPtr<IDWriteTextLayout> m_prevThinkingLayout;
     MarkdownDocument m_responseDoc;
+    NativeCardHost m_cards;
     A2UISurfaceHost m_a2ui;
+    AsyncImageCache m_images;
 
     DesktopCapture m_capture;
     WarpOverlay m_warpOverlay;

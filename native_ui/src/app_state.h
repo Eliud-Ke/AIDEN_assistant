@@ -63,6 +63,8 @@ struct WsIncomingEvent {
     std::string text;       // fullContent, tag, message, etc.
     std::string connector;  // optional connector key
     std::string surfaceJson;// raw JSON object for a2ui_surface
+    std::string cardType;   // dedicated native card type for ui_card
+    std::string cardJson;   // raw JSON object for ui_card
     bool isAwake = false;
     bool hasIsAwake = false;
     bool backendOnline = true;

@@ -164,6 +164,8 @@ void processWsEvents(AppContext* app) {
             app->renderer.updateResponseText(ev.text, true);
         } else if (ev.type == "a2ui_surface") {
             app->renderer.addA2uiSurface(ev.surfaceJson);
+        } else if (ev.type == "ui_card") {
+            app->renderer.addUiCard(ev.cardType, ev.cardJson);
         } else if (ev.type == "error") {
             app->renderer.showErrorText(ev.text.empty() ? "Something went wrong." : ev.text);
         } else if (ev.type == "screen_capture_fx") {
@@ -177,6 +179,25 @@ void processWsEvents(AppContext* app) {
                 app->renderer.wakeToInput(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), app->ws.isConnected());
             }
         }
+    }
+}
+
+void dispatchCardAction(AppContext* app, const CardAction& act) {
+    if (!app || act.kind == CardAction::Kind::None) return;
+    switch (act.kind) {
+        case CardAction::Kind::HardwareControl:
+            app->ws.sendHardwareControl(act.hwAction, act.hwLevel, act.hwHasLevel, act.hwMuted, act.hwHasMuted);
+            break;
+        case CardAction::Kind::SpotifyPlay:
+            app->ws.sendSpotifyPlay(act.spotifyId, act.spotifyItemType);
+            break;
+        case CardAction::Kind::SendCommand:
+            if (!act.text.empty()) {
+                app->ws.sendCommand(act.text);
+            }
+            break;
+        default:
+            break;
     }
 }
 
@@ -265,7 +286,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 }
                 int x = (int)(short)LOWORD(lParam);
                 int y = (int)(short)HIWORD(lParam);
-                app->renderer.onMouseMove(x, y);
+                CardAction cardAction;
+                if (app->renderer.onMouseMove(x, y, cardAction)) {
+                    dispatchCardAction(app, cardAction);
+                }
             }
             return 0;
 
@@ -283,7 +307,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 int y = (int)(short)HIWORD(lParam);
                 std::string submitted;
                 A2UIAction a2uiAction;
-                if (app->renderer.onMouseDown(x, y, submitted, a2uiAction)) {
+                CardAction cardAction;
+                if (app->renderer.onMouseDown(x, y, submitted, a2uiAction, cardAction)) {
                     if (!submitted.empty()) {
                         app->ws.sendCommand(submitted);
                     } else if (!a2uiAction.actionId.empty()) {
@@ -293,6 +318,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                             a2uiAction.label,
                             a2uiAction.contextJson
                         );
+                    } else if (cardAction.kind != CardAction::Kind::None) {
+                        dispatchCardAction(app, cardAction);
                     }
                 }
             }
@@ -302,7 +329,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (app) {
                 int x = (int)(short)LOWORD(lParam);
                 int y = (int)(short)HIWORD(lParam);
-                app->renderer.onMouseUp(x, y);
+                CardAction cardAction;
+                if (app->renderer.onMouseUp(x, y, cardAction)) {
+                    dispatchCardAction(app, cardAction);
+                }
             }
             return 0;
 
