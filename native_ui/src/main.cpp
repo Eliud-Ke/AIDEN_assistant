@@ -5,6 +5,7 @@
 #include <objbase.h>
 #include <shellapi.h>
 #include <cstring>
+#include <filesystem>
 #include <string>
 
 namespace {
@@ -17,6 +18,8 @@ struct AppContext {
     bool managedByLauncher = false;
     bool lastKnownBackendAwake = false;
     bool trackingMouse = false;
+    bool toastIconActive = false;
+    HICON toastIconHandle = nullptr;
 };
 
 AppContext* g_app = nullptr;
@@ -51,8 +54,103 @@ void forceFocusWindow(HWND hwnd) {
     }
 }
 
+HICON loadAidenToastIcon() {
+    wchar_t exePath[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    std::filesystem::path cur = std::filesystem::path(exePath).parent_path();
+    for (int depth = 0; depth < 7 && !cur.empty(); ++depth) {
+        std::filesystem::path candidates[] = {
+            cur / L"icon.ico",
+            cur / L"icons" / L"icon.ico",
+            cur / L"resources" / L"icon.ico",
+            cur / L"frontend" / L"src-tauri" / L"icons" / L"icon.ico",
+            cur / L"frontend" / L"public" / L"favicon.ico",
+        };
+        for (const auto& p : candidates) {
+            std::error_code ec;
+            if (std::filesystem::exists(p, ec)) {
+                HICON ico = (HICON)LoadImageW(nullptr, p.wstring().c_str(), IMAGE_ICON, 64, 64, LR_LOADFROMFILE);
+                if (ico) return ico;
+            }
+        }
+        cur = cur.parent_path();
+    }
+    return LoadIconW(nullptr, IDI_APPLICATION);
+}
+
+std::wstring summarizeForToast(const std::string& utf8Text) {
+    std::string clean;
+    clean.reserve(utf8Text.size());
+    bool lastSpace = true;
+    for (size_t i = 0; i < utf8Text.size(); ++i) {
+        char c = utf8Text[i];
+        if (c == '*' || c == '`' || c == '#' || c == '_') continue;
+        if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+        if (c == ' ') {
+            if (!lastSpace) clean.push_back(' ');
+            lastSpace = true;
+        } else {
+            clean.push_back(c);
+            lastSpace = false;
+        }
+        if (clean.size() >= 180) break;
+    }
+    while (!clean.empty() && clean.back() == ' ') clean.pop_back();
+    if (clean.empty()) {
+        return L"Finished! Click or press Alt+Space to view.";
+    }
+    std::wstring w = utf8_to_wide(clean);
+    if (w.size() > 140) {
+        w.resize(137);
+        w += L"...";
+    }
+    return w;
+}
+
+void dismissCompletionToast(AppContext* app) {
+    if (!app || !app->toastIconActive) return;
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = app->hwnd;
+    nid.uID = 4201;
+    Shell_NotifyIconW(NIM_DELETE, &nid);
+    app->toastIconActive = false;
+}
+
+void showCompletionToast(AppContext* app, const std::wstring& title, const std::string& utf8Body) {
+    if (!app || !app->hwnd) return;
+    if (!app->toastIconHandle) {
+        app->toastIconHandle = loadAidenToastIcon();
+    }
+    std::wstring body = summarizeForToast(utf8Body);
+
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = app->hwnd;
+    nid.uID = 4201;
+    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_INFO;
+    nid.uCallbackMessage = WM_AIDEN_TOAST_CB;
+    nid.hIcon = app->toastIconHandle;
+    nid.hBalloonIcon = app->toastIconHandle;
+    nid.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+    wcsncpy_s(nid.szTip, L"AIDEN Assistant", _TRUNCATE);
+    wcsncpy_s(nid.szInfoTitle, title.c_str(), _TRUNCATE);
+    wcsncpy_s(nid.szInfo, body.c_str(), _TRUNCATE);
+
+    if (!app->toastIconActive) {
+        if (Shell_NotifyIconW(NIM_ADD, &nid)) {
+            nid.uVersion = NOTIFYICON_VERSION_4;
+            Shell_NotifyIconW(NIM_SETVERSION, &nid);
+            app->toastIconActive = true;
+        }
+    } else {
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+}
+
 void wakePill(AppContext* app, bool notifyBackendWake) {
     if (!app) return;
+    dismissCompletionToast(app);
     HWND fg = GetForegroundWindow();
     if (fg && fg != app->hwnd) {
         app->prevForeground = fg;
@@ -64,14 +162,42 @@ void wakePill(AppContext* app, bool notifyBackendWake) {
 
     app->renderer.wakeToInput(mon, app->ws.isConnected());
     forceFocusWindow(app->hwnd);
+    app->ws.sendUiSurface(false);
     if (notifyBackendWake) {
         app->ws.sendWake();
     }
 }
 
-void dismissPill(AppContext* app, bool notifyBackendSleep) {
+void softHidePill(AppContext* app) {
     if (!app) return;
+    if (app->renderer.phase() == PillPhase::Hidden) return;
+    app->renderer.softHideAnimated();
+    app->ws.sendUiSurface(true);
+    restorePreviousForeground(app);
+}
+
+void restoreSoftHiddenPill(AppContext* app) {
+    if (!app) return;
+    dismissCompletionToast(app);
+    HWND fg = GetForegroundWindow();
+    if (fg && fg != app->hwnd) {
+        app->prevForeground = fg;
+    }
+
+    POINT pt{};
+    GetCursorPos(&pt);
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+
+    app->renderer.restoreFromSoftHide(mon, app->ws.isConnected());
+    forceFocusWindow(app->hwnd);
+    app->ws.sendUiSurface(false);
+}
+
+void hardSleepPill(AppContext* app, bool notifyBackendSleep) {
+    if (!app) return;
+    dismissCompletionToast(app);
     app->renderer.hideAnimated();
+    app->ws.sendUiSurface(true);
     if (notifyBackendSleep) {
         app->ws.sendSleep();
     }
@@ -81,9 +207,14 @@ void dismissPill(AppContext* app, bool notifyBackendSleep) {
 void togglePill(AppContext* app) {
     if (!app) return;
     if (app->renderer.phase() == PillPhase::Hidden) {
-        wakePill(app, true);
+        if (app->renderer.isSoftHidden()) {
+            restoreSoftHiddenPill(app);
+        } else {
+            wakePill(app, true);
+        }
     } else {
-        dismissPill(app, true);
+        // Alt+Space while visible = Hard Sleep & Cancel active turn
+        hardSleepPill(app, true);
     }
 }
 
@@ -148,8 +279,8 @@ void processWsEvents(AppContext* app) {
                         wakePill(app, false);
                     }
                 } else if (!ev.isAwake && app->lastKnownBackendAwake) {
-                    if (app->renderer.phase() != PillPhase::Hidden) {
-                        dismissPill(app, false);
+                    if (app->renderer.phase() != PillPhase::Hidden || app->renderer.isSoftHidden()) {
+                        hardSleepPill(app, false);
                     }
                 }
                 app->lastKnownBackendAwake = ev.isAwake;
@@ -161,13 +292,22 @@ void processWsEvents(AppContext* app) {
         } else if (ev.type == "stream_chunk") {
             app->renderer.updateResponseText(ev.text, false);
         } else if (ev.type == "stream_end") {
+            bool wasSoftHidden = app->renderer.isSoftHidden();
             app->renderer.updateResponseText(ev.text, true);
+            if (wasSoftHidden) {
+                showCompletionToast(app, L"AIDEN · Done", ev.text);
+            }
         } else if (ev.type == "a2ui_surface") {
             app->renderer.addA2uiSurface(ev.surfaceJson);
         } else if (ev.type == "ui_card") {
             app->renderer.addUiCard(ev.cardType, ev.cardJson);
         } else if (ev.type == "error") {
-            app->renderer.showErrorText(ev.text.empty() ? "Something went wrong." : ev.text);
+            bool wasSoftHidden = app->renderer.isSoftHidden();
+            std::string errMsg = ev.text.empty() ? "Something went wrong." : ev.text;
+            app->renderer.showErrorText(errMsg);
+            if (wasSoftHidden) {
+                showCompletionToast(app, L"AIDEN · Attention", errMsg);
+            }
         } else if (ev.type == "screen_capture_fx") {
             POINT pt{};
             GetCursorPos(&pt);
@@ -211,7 +351,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         case WM_AIDEN_SHOW:
             if (app && app->renderer.phase() == PillPhase::Hidden) {
-                wakePill(app, true);
+                if (app->renderer.isSoftHidden()) {
+                    restoreSoftHiddenPill(app);
+                } else {
+                    wakePill(app, true);
+                }
             } else if (app) {
                 SetForegroundWindow(hwnd);
                 SetFocus(hwnd);
@@ -220,9 +364,29 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         case WM_AIDEN_HIDE:
             if (app && app->renderer.phase() != PillPhase::Hidden) {
-                dismissPill(app, true);
+                // Esc = Soft Hide (keep backend request & session running in background)
+                softHidePill(app);
             }
             return 0;
+
+        case WM_AIDEN_TOAST_CB: {
+            UINT notifyEvent = LOWORD(lParam);
+            if (notifyEvent == NIN_BALLOONUSERCLICK || notifyEvent == WM_LBUTTONUP) {
+                if (app) {
+                    if (app->renderer.phase() == PillPhase::Hidden && app->renderer.isSoftHidden()) {
+                        restoreSoftHiddenPill(app);
+                    } else if (app->renderer.phase() == PillPhase::Hidden) {
+                        wakePill(app, true);
+                    } else {
+                        forceFocusWindow(hwnd);
+                        dismissCompletionToast(app);
+                    }
+                }
+            } else if (notifyEvent == NIN_BALLOONTIMEOUT || notifyEvent == NIN_BALLOONHIDE) {
+                dismissCompletionToast(app);
+            }
+            return 0;
+        }
 
         case WM_AIDEN_CAPTURE_FX:
             if (app) {
@@ -264,7 +428,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_KEYDOWN:
             if (app) {
                 if (wParam == VK_ESCAPE) {
-                    dismissPill(app, true);
+                    softHidePill(app);
                     return 0;
                 }
                 std::string submitted;
@@ -349,6 +513,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_DESTROY:
+            dismissCompletionToast(app);
+            if (app && app->toastIconHandle) {
+                DestroyIcon(app->toastIconHandle);
+                app->toastIconHandle = nullptr;
+            }
             PostQuitMessage(0);
             return 0;
 

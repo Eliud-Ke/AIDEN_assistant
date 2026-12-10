@@ -18,6 +18,7 @@ constexpr UINT WM_AIDEN_SHOW = WM_APP + 103;        // Explicit wake / restore
 constexpr UINT WM_AIDEN_CAPTURE_FX = WM_APP + 104;  // Standalone screenshot arch wave FX
 constexpr UINT WM_AIDEN_WS_EVENT = WM_APP + 110;    // WebSocket message arrived on worker thread
 constexpr UINT WM_AIDEN_SHUTDOWN = WM_APP + 111;    // Clean shutdown from Launcher
+constexpr UINT WM_AIDEN_TOAST_CB = WM_APP + 112;    // Native Windows toast click/dismiss callback
 
 // Window class and title for cross-process lookup from Tauri Launcher
 constexpr const wchar_t* AIDEN_HUD_WINDOW_CLASS = L"AidenGlassHudWindowClass";

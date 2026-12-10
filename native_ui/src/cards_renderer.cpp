@@ -7,7 +7,6 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
-#include <sstream>
 
 using Microsoft::WRL::ComPtr;
 
@@ -24,6 +23,25 @@ std::string toLowerStr(std::string s) {
         return (char)std::tolower(c);
     });
     return s;
+}
+
+// =============================================================================
+// Shared Direct2D Polish Primitives (Round Stroke, Typography, Shimmer, Icons)
+// =============================================================================
+
+ComPtr<ID2D1StrokeStyle> makeRoundStroke(ID2D1DeviceContext* ctx) {
+    ComPtr<ID2D1Factory> fac;
+    ctx->GetFactory(&fac);
+    if (!fac) return nullptr;
+    D2D1_STROKE_STYLE_PROPERTIES props = D2D1::StrokeStyleProperties(
+        D2D1_CAP_STYLE_ROUND,
+        D2D1_CAP_STYLE_ROUND,
+        D2D1_CAP_STYLE_ROUND,
+        D2D1_LINE_JOIN_ROUND
+    );
+    ComPtr<ID2D1StrokeStyle> style;
+    fac->CreateStrokeStyle(props, nullptr, 0, &style);
+    return style;
 }
 
 float measureTextH(
@@ -76,18 +94,114 @@ void drawEllipsizedLine(
     ctx->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), layout.Get(), brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
+void drawWrappedEllipsized(
+    ID2D1DeviceContext* ctx,
+    IDWriteFactory* fac,
+    IDWriteTextFormat* fmt,
+    ID2D1SolidColorBrush* brush,
+    const std::wstring& text,
+    const D2D1_RECT_F& rect
+) {
+    if (!ctx || !fac || !fmt || !brush || text.empty()) return;
+    float w = std::max(8.0f, rect.right - rect.left);
+    float h = std::max(14.0f, rect.bottom - rect.top);
+
+    ComPtr<IDWriteTextLayout> layout;
+    if (FAILED(fac->CreateTextLayout(text.c_str(), (UINT32)text.size(), fmt, w, h, &layout))) {
+        return;
+    }
+    layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    ComPtr<IDWriteInlineObject> ellipsis;
+    if (SUCCEEDED(fac->CreateEllipsisTrimmingSign(fmt, &ellipsis))) {
+        DWRITE_TRIMMING trimming{ DWRITE_TRIMMING_GRANULARITY_WORD, 0, 0 };
+        layout->SetTrimming(&trimming, ellipsis.Get());
+    }
+    ctx->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), layout.Get(), brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+
+void drawCenteredText(
+    ID2D1DeviceContext* ctx,
+    IDWriteFactory* fac,
+    IDWriteTextFormat* fmt,
+    ID2D1SolidColorBrush* brush,
+    const std::wstring& text,
+    const D2D1_RECT_F& rect,
+    float xOffset = 0.0f
+) {
+    if (!ctx || !fac || !fmt || !brush || text.empty()) return;
+    float maxW = std::max(8.0f, rect.right - rect.left);
+    float tw = 0.0f;
+    float th = measureTextH(fac, fmt, text, maxW, &tw);
+    float cx = rect.left + std::max(2.0f, (maxW - tw) * 0.5f) + xOffset;
+    float cy = rect.top + ((rect.bottom - rect.top) - th) * 0.5f;
+    drawEllipsizedLine(ctx, fac, fmt, brush, text, D2D1::RectF(cx, cy, rect.right - 2.0f, rect.bottom));
+}
+
 void drawGlassCardShell(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, const D2D1_RECT_F& r, float radius) {
-    brush->SetColor(D2D1::ColorF(0.06f, 0.08f, 0.13f, 0.24f));
+    brush->SetColor(D2D1::ColorF(0.055f, 0.075f, 0.125f, 0.28f));
     ctx->FillRoundedRectangle(D2D1::RoundedRect(r, radius, radius), brush);
 
-    brush->SetColor(D2D1::ColorF(0.88f, 0.92f, 1.0f, 0.12f));
+    brush->SetColor(D2D1::ColorF(0.88f, 0.93f, 1.0f, 0.13f));
     ctx->DrawRoundedRectangle(D2D1::RoundedRect(r, radius, radius), brush, 0.9f);
 
-    // Subtle Apple top/bottom specular rim catch
-    brush->SetColor(D2D1::ColorF(0.95f, 0.98f, 1.0f, 0.22f));
-    ctx->DrawLine(D2D1::Point2F(r.left + radius, r.top + 0.5f), D2D1::Point2F(r.right - radius, r.top + 0.5f), brush, 0.9f);
+    // Subtle Apple directional top/bottom specular rim catch
+    brush->SetColor(D2D1::ColorF(0.96f, 0.98f, 1.0f, 0.24f));
+    ctx->DrawLine(D2D1::Point2F(r.left + radius, r.top + 0.5f), D2D1::Point2F(r.right - radius, r.top + 0.5f), brush, 0.95f);
     brush->SetColor(D2D1::ColorF(0.86f, 0.92f, 1.0f, 0.12f));
     ctx->DrawLine(D2D1::Point2F(r.left + radius, r.bottom - 0.5f), D2D1::Point2F(r.right - radius, r.bottom - 0.5f), brush, 0.85f);
+}
+
+void fillRoundedLinearGradient(
+    ID2D1DeviceContext* ctx,
+    const D2D1_RECT_F& r,
+    float radius,
+    D2D1_POINT_2F p0,
+    D2D1_POINT_2F p1,
+    const D2D1_GRADIENT_STOP* stops,
+    UINT32 stopCount
+) {
+    ComPtr<ID2D1GradientStopCollection> coll;
+    if (FAILED(ctx->CreateGradientStopCollection(stops, stopCount, &coll))) return;
+    ComPtr<ID2D1LinearGradientBrush> grad;
+    if (FAILED(ctx->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(p0, p1), coll.Get(), &grad))) return;
+    ctx->FillRoundedRectangle(D2D1::RoundedRect(r, radius, radius), grad.Get());
+}
+
+void drawRadialGlowEllipse(
+    ID2D1DeviceContext* ctx,
+    float cx,
+    float cy,
+    float rx,
+    float ry,
+    D2D1_COLOR_F innerCol,
+    D2D1_COLOR_F midCol
+) {
+    D2D1_GRADIENT_STOP stops[3] = {
+        { 0.0f, innerCol },
+        { 0.52f, midCol },
+        { 1.0f, D2D1::ColorF(midCol.r, midCol.g, midCol.b, 0.0f) }
+    };
+    ComPtr<ID2D1GradientStopCollection> coll;
+    if (FAILED(ctx->CreateGradientStopCollection(stops, 3, &coll))) return;
+    ComPtr<ID2D1RadialGradientBrush> rad;
+    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES rp = D2D1::RadialGradientBrushProperties(
+        D2D1::Point2F(cx, cy), D2D1::Point2F(0.0f, 0.0f), rx, ry
+    );
+    if (FAILED(ctx->CreateRadialGradientBrush(rp, coll.Get(), &rad))) return;
+    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rx, ry), rad.Get());
+}
+
+void drawShimmerRect(ID2D1DeviceContext* ctx, const D2D1_RECT_F& r, float radius, float t, D2D1_COLOR_F baseCol) {
+    float w = std::max(1.0f, r.right - r.left);
+    float sweep = std::fmod(t * 0.85f, 1.8f) - 0.4f; // -0.4 .. 1.4
+    float x0 = r.left + (sweep - 0.35f) * w;
+    float x1 = r.left + (sweep + 0.35f) * w;
+    D2D1_GRADIENT_STOP stops[3] = {
+        { 0.0f, baseCol },
+        { 0.5f, D2D1::ColorF(std::min(1.0f, baseCol.r + 0.14f), std::min(1.0f, baseCol.g + 0.16f), std::min(1.0f, baseCol.b + 0.20f), std::min(1.0f, baseCol.a + 0.14f)) },
+        { 1.0f, baseCol }
+    };
+    fillRoundedLinearGradient(ctx, r, radius, D2D1::Point2F(x0, r.top), D2D1::Point2F(x1, r.bottom), stops, 3);
 }
 
 void drawBitmapCoverRounded(
@@ -134,21 +248,9 @@ void drawBitmapCoverRounded(
     }
 }
 
-void fillRoundedLinearGradient(
-    ID2D1DeviceContext* ctx,
-    const D2D1_RECT_F& r,
-    float radius,
-    D2D1_POINT_2F p0,
-    D2D1_POINT_2F p1,
-    const D2D1_GRADIENT_STOP* stops,
-    UINT32 stopCount
-) {
-    ComPtr<ID2D1GradientStopCollection> coll;
-    if (FAILED(ctx->CreateGradientStopCollection(stops, stopCount, &coll))) return;
-    ComPtr<ID2D1LinearGradientBrush> grad;
-    if (FAILED(ctx->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(p0, p1), coll.Get(), &grad))) return;
-    ctx->FillRoundedRectangle(D2D1::RoundedRect(r, radius, radius), grad.Get());
-}
+// =============================================================================
+// Crisp Vector Icons (Direct2D PathGeometries & Round-Capped Strokes)
+// =============================================================================
 
 void drawPlayTriangle(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, float cx, float cy, float size) {
     ComPtr<ID2D1Factory> fac;
@@ -159,8 +261,8 @@ void drawPlayTriangle(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, floa
     ComPtr<ID2D1GeometrySink> sink;
     if (FAILED(path->Open(&sink))) return;
 
-    float halfH = size * 0.54f;
-    float left = cx - size * 0.36f;
+    float halfH = size * 0.52f;
+    float left = cx - size * 0.34f;
     float right = cx + size * 0.54f;
     sink->BeginFigure(D2D1::Point2F(left, cy - halfH), D2D1_FIGURE_BEGIN_FILLED);
     sink->AddLine(D2D1::Point2F(right, cy));
@@ -170,92 +272,449 @@ void drawPlayTriangle(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, floa
     ctx->FillGeometry(path.Get(), brush);
 }
 
+void drawExternalLinkIcon(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, ID2D1StrokeStyle* st, float cx, float cy, float s) {
+    // Diagonal arrow pointing top-right + corner L-frame
+    ctx->DrawLine(D2D1::Point2F(cx - s * 0.45f, cy + s * 0.45f), D2D1::Point2F(cx + s * 0.45f, cy - s * 0.45f), brush, 1.55f, st);
+    ctx->DrawLine(D2D1::Point2F(cx - s * 0.05f, cy - s * 0.45f), D2D1::Point2F(cx + s * 0.45f, cy - s * 0.45f), brush, 1.55f, st);
+    ctx->DrawLine(D2D1::Point2F(cx + s * 0.45f, cy - s * 0.45f), D2D1::Point2F(cx + s * 0.45f, cy + s * 0.05f), brush, 1.55f, st);
+}
+
+void drawCheckIcon(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, ID2D1StrokeStyle* st, float cx, float cy, float s, float strokeW = 1.9f) {
+    ctx->DrawLine(D2D1::Point2F(cx - s * 0.48f, cy + s * 0.04f), D2D1::Point2F(cx - s * 0.12f, cy + s * 0.42f), brush, strokeW, st);
+    ctx->DrawLine(D2D1::Point2F(cx - s * 0.12f, cy + s * 0.42f), D2D1::Point2F(cx + s * 0.52f, cy - s * 0.36f), brush, strokeW, st);
+}
+
+void drawChevronIcon(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, ID2D1StrokeStyle* st, float cx, float cy, float s, bool right) {
+    float dir = right ? 1.0f : -1.0f;
+    ctx->DrawLine(D2D1::Point2F(cx - dir * s * 0.25f, cy - s * 0.46f), D2D1::Point2F(cx + dir * s * 0.28f, cy), brush, 2.0f, st);
+    ctx->DrawLine(D2D1::Point2F(cx + dir * s * 0.28f, cy), D2D1::Point2F(cx - dir * s * 0.25f, cy + s * 0.46f), brush, 2.0f, st);
+}
+
+void drawShuffleIcon(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, ID2D1StrokeStyle* st, float cx, float cy, float s) {
+    // Upper-left to lower-right crossing + arrowheads
+    ctx->DrawLine(D2D1::Point2F(cx - s * 0.50f, cy - s * 0.34f), D2D1::Point2F(cx - s * 0.18f, cy - s * 0.34f), brush, 1.45f, st);
+    ctx->DrawLine(D2D1::Point2F(cx - s * 0.18f, cy - s * 0.34f), D2D1::Point2F(cx + s * 0.18f, cy + s * 0.34f), brush, 1.45f, st);
+    ctx->DrawLine(D2D1::Point2F(cx + s * 0.18f, cy + s * 0.34f), D2D1::Point2F(cx + s * 0.50f, cy + s * 0.34f), brush, 1.45f, st);
+
+    // Lower-left to upper-right crossing
+    ctx->DrawLine(D2D1::Point2F(cx - s * 0.50f, cy + s * 0.34f), D2D1::Point2F(cx - s * 0.18f, cy + s * 0.34f), brush, 1.45f, st);
+    ctx->DrawLine(D2D1::Point2F(cx - s * 0.18f, cy + s * 0.34f), D2D1::Point2F(cx + s * 0.18f, cy - s * 0.34f), brush, 1.45f, st);
+    ctx->DrawLine(D2D1::Point2F(cx + s * 0.18f, cy - s * 0.34f), D2D1::Point2F(cx + s * 0.50f, cy - s * 0.34f), brush, 1.45f, st);
+
+    // Arrow tips
+    ctx->DrawLine(D2D1::Point2F(cx + s * 0.32f, cy - s * 0.52f), D2D1::Point2F(cx + s * 0.50f, cy - s * 0.34f), brush, 1.45f, st);
+    ctx->DrawLine(D2D1::Point2F(cx + s * 0.32f, cy - s * 0.16f), D2D1::Point2F(cx + s * 0.50f, cy - s * 0.34f), brush, 1.45f, st);
+    ctx->DrawLine(D2D1::Point2F(cx + s * 0.32f, cy + s * 0.16f), D2D1::Point2F(cx + s * 0.50f, cy + s * 0.34f), brush, 1.45f, st);
+    ctx->DrawLine(D2D1::Point2F(cx + s * 0.32f, cy + s * 0.52f), D2D1::Point2F(cx + s * 0.50f, cy + s * 0.34f), brush, 1.45f, st);
+}
+
+void drawSpeakerVectorIcon(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, ID2D1StrokeStyle* st, float cx, float cy, int level, bool muted) {
+    ComPtr<ID2D1Factory> fac;
+    ctx->GetFactory(&fac);
+    if (!fac) return;
+
+    // Speaker body polygon
+    ComPtr<ID2D1PathGeometry> body;
+    if (SUCCEEDED(fac->CreatePathGeometry(&body))) {
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(body->Open(&sink))) {
+            sink->BeginFigure(D2D1::Point2F(cx - 7.5f, cy - 3.0f), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine(D2D1::Point2F(cx - 3.8f, cy - 3.0f));
+            sink->AddLine(D2D1::Point2F(cx + 0.8f, cy - 6.8f));
+            sink->AddLine(D2D1::Point2F(cx + 0.8f, cy + 6.8f));
+            sink->AddLine(D2D1::Point2F(cx - 3.8f, cy + 3.0f));
+            sink->AddLine(D2D1::Point2F(cx - 7.5f, cy + 3.0f));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink->Close();
+            ctx->FillGeometry(body.Get(), brush);
+        }
+    }
+
+    if (muted || level <= 0) {
+        ctx->DrawLine(D2D1::Point2F(cx + 3.4f, cy - 3.2f), D2D1::Point2F(cx + 8.6f, cy + 3.2f), brush, 1.75f, st);
+        ctx->DrawLine(D2D1::Point2F(cx + 8.6f, cy - 3.2f), D2D1::Point2F(cx + 3.4f, cy + 3.2f), brush, 1.75f, st);
+        return;
+    }
+
+    auto drawWaveArc = [&](float rx, float ry, float xOff) {
+        ComPtr<ID2D1PathGeometry> arc;
+        if (FAILED(fac->CreatePathGeometry(&arc))) return;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (FAILED(arc->Open(&sink))) return;
+        sink->BeginFigure(D2D1::Point2F(cx + xOff, cy - ry * 0.72f), D2D1_FIGURE_BEGIN_HOLLOW);
+        sink->AddArc(D2D1::ArcSegment(
+            D2D1::Point2F(cx + xOff, cy + ry * 0.72f),
+            D2D1::SizeF(rx, ry),
+            0.0f,
+            D2D1_SWEEP_DIRECTION_CLOCKWISE,
+            D2D1_ARC_SIZE_SMALL
+        ));
+        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        sink->Close();
+        ctx->DrawGeometry(arc.Get(), brush, 1.65f, st);
+    };
+
+    drawWaveArc(4.2f, 4.6f, 3.2f);
+    if (level >= 45) {
+        drawWaveArc(7.2f, 7.8f, 5.2f);
+    }
+}
+
+void drawSunVectorIcon(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, ID2D1StrokeStyle* st, float cx, float cy, float r) {
+    ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r * 0.44f, r * 0.44f), brush, 1.75f, st);
+    for (int i = 0; i < 8; ++i) {
+        float ang = (float)i * (float)(kPi / 4.0);
+        float c = std::cos(ang), s = std::sin(ang);
+        ctx->DrawLine(
+            D2D1::Point2F(cx + c * r * 0.70f, cy + s * r * 0.70f),
+            D2D1::Point2F(cx + c * r * 0.98f, cy + s * r * 0.98f),
+            brush, 1.75f, st
+        );
+    }
+}
+
+void drawTeardropPin(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, float tipX, float tipY, float scale) {
+    ComPtr<ID2D1Factory> fac;
+    ctx->GetFactory(&fac);
+    if (!fac) return;
+
+    // Soft ground shadow
+    brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.34f));
+    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(tipX, tipY + 1.2f * scale), 6.5f * scale, 2.2f * scale), brush);
+
+    // Smooth cubic-Bezier teardrop silhouette (exact Google Maps pin proportions)
+    ComPtr<ID2D1PathGeometry> pin;
+    if (SUCCEEDED(fac->CreatePathGeometry(&pin))) {
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(pin->Open(&sink))) {
+            float topY = tipY - 30.0f * scale;
+            sink->BeginFigure(D2D1::Point2F(tipX, tipY), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddBezier(D2D1::BezierSegment(
+                D2D1::Point2F(tipX - 2.0f * scale, tipY - 5.0f * scale),
+                D2D1::Point2F(tipX - 11.5f * scale, tipY - 12.2f * scale),
+                D2D1::Point2F(tipX - 11.5f * scale, tipY - 18.8f * scale)
+            ));
+            sink->AddBezier(D2D1::BezierSegment(
+                D2D1::Point2F(tipX - 11.5f * scale, topY + 4.4f * scale),
+                D2D1::Point2F(tipX - 6.4f * scale, topY),
+                D2D1::Point2F(tipX, topY)
+            ));
+            sink->AddBezier(D2D1::BezierSegment(
+                D2D1::Point2F(tipX + 6.4f * scale, topY),
+                D2D1::Point2F(tipX + 11.5f * scale, topY + 4.4f * scale),
+                D2D1::Point2F(tipX + 11.5f * scale, tipY - 18.8f * scale)
+            ));
+            sink->AddBezier(D2D1::BezierSegment(
+                D2D1::Point2F(tipX + 11.5f * scale, tipY - 12.2f * scale),
+                D2D1::Point2F(tipX + 2.0f * scale, tipY - 5.0f * scale),
+                D2D1::Point2F(tipX, tipY)
+            ));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink->Close();
+
+            // Rich red gradient fill
+            D2D1_GRADIENT_STOP stops[2] = {
+                { 0.0f, D2D1::ColorF(0.96f, 0.32f, 0.26f, 1.0f) },
+                { 1.0f, D2D1::ColorF(0.78f, 0.16f, 0.14f, 1.0f) }
+            };
+            ComPtr<ID2D1GradientStopCollection> coll;
+            ComPtr<ID2D1LinearGradientBrush> grad;
+            if (SUCCEEDED(ctx->CreateGradientStopCollection(stops, 2, &coll)) &&
+                SUCCEEDED(ctx->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(tipX, topY), D2D1::Point2F(tipX, tipY)), coll.Get(), &grad))) {
+                ctx->FillGeometry(pin.Get(), grad.Get());
+            } else {
+                brush->SetColor(D2D1::ColorF(0.92f, 0.26f, 0.21f, 0.99f));
+                ctx->FillGeometry(pin.Get(), brush);
+            }
+            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.24f));
+            ctx->DrawGeometry(pin.Get(), brush, 0.85f);
+        }
+    }
+
+    // Crisp white inner circle
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
+    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(tipX, tipY - 18.8f * scale), 4.2f * scale, 4.2f * scale), brush);
+}
+
+void drawVideoCamIcon(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, float cx, float cy, float s) {
+    D2D1_RECT_F body = D2D1::RectF(cx - s * 0.55f, cy - s * 0.34f, cx + s * 0.16f, cy + s * 0.34f);
+    ctx->FillRoundedRectangle(D2D1::RoundedRect(body, 2.0f, 2.0f), brush);
+    ComPtr<ID2D1Factory> fac;
+    ctx->GetFactory(&fac);
+    if (!fac) return;
+    ComPtr<ID2D1PathGeometry> lens;
+    if (SUCCEEDED(fac->CreatePathGeometry(&lens))) {
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(lens->Open(&sink))) {
+            sink->BeginFigure(D2D1::Point2F(cx + s * 0.20f, cy - s * 0.08f), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine(D2D1::Point2F(cx + s * 0.58f, cy - s * 0.30f));
+            sink->AddLine(D2D1::Point2F(cx + s * 0.58f, cy + s * 0.30f));
+            sink->AddLine(D2D1::Point2F(cx + s * 0.20f, cy + s * 0.08f));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink->Close();
+            ctx->FillGeometry(lens.Get(), brush);
+        }
+    }
+}
+
+void drawReplyIcon(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, ID2D1StrokeStyle* st, float cx, float cy, float s) {
+    ctx->DrawLine(D2D1::Point2F(cx - s * 0.48f, cy - s * 0.08f), D2D1::Point2F(cx - s * 0.12f, cy - s * 0.42f), brush, 1.55f, st);
+    ctx->DrawLine(D2D1::Point2F(cx - s * 0.48f, cy - s * 0.08f), D2D1::Point2F(cx - s * 0.12f, cy + s * 0.26f), brush, 1.55f, st);
+    ComPtr<ID2D1Factory> fac;
+    ctx->GetFactory(&fac);
+    if (!fac) return;
+    ComPtr<ID2D1PathGeometry> curve;
+    if (SUCCEEDED(fac->CreatePathGeometry(&curve))) {
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(curve->Open(&sink))) {
+            sink->BeginFigure(D2D1::Point2F(cx - s * 0.44f, cy - s * 0.08f), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink->AddBezier(D2D1::BezierSegment(
+                D2D1::Point2F(cx + s * 0.24f, cy - s * 0.08f),
+                D2D1::Point2F(cx + s * 0.50f, cy + s * 0.06f),
+                D2D1::Point2F(cx + s * 0.48f, cy + s * 0.44f)
+            ));
+            sink->EndFigure(D2D1_FIGURE_END_OPEN);
+            sink->Close();
+            ctx->DrawGeometry(curve.Get(), brush, 1.55f, st);
+        }
+    }
+}
+
+void drawArchiveIcon(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, ID2D1StrokeStyle* st, float cx, float cy, float s) {
+    ctx->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - s * 0.50f, cy - s * 0.42f, cx + s * 0.50f, cy - s * 0.14f), 1.5f, 1.5f), brush, 1.4f, st);
+    ctx->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - s * 0.42f, cy - s * 0.14f, cx + s * 0.42f, cy + s * 0.44f), 1.5f, 1.5f), brush, 1.4f, st);
+    ctx->DrawLine(D2D1::Point2F(cx - s * 0.14f, cy + s * 0.12f), D2D1::Point2F(cx + s * 0.14f, cy + s * 0.12f), brush, 1.5f, st);
+}
+
+void drawCopyIcon(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, ID2D1StrokeStyle* st, float cx, float cy, float s) {
+    ctx->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - s * 0.14f, cy - s * 0.16f, cx + s * 0.46f, cy + s * 0.46f), 2.0f, 2.0f), brush, 1.4f, st);
+    ctx->DrawLine(D2D1::Point2F(cx - s * 0.44f, cy + s * 0.16f), D2D1::Point2F(cx - s * 0.44f, cy - s * 0.44f), brush, 1.4f, st);
+    ctx->DrawLine(D2D1::Point2F(cx - s * 0.44f, cy - s * 0.44f), D2D1::Point2F(cx + s * 0.16f, cy - s * 0.44f), brush, 1.4f, st);
+}
+
+// =============================================================================
+// Apple-Quality Bezier Weather Vector Icons (Zero Primitive Circle Stacking)
+// =============================================================================
+
+void fillSmoothCloudPath(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, float cx, float cy, float s, D2D1_COLOR_F col) {
+    ComPtr<ID2D1Factory> fac;
+    ctx->GetFactory(&fac);
+    if (!fac) return;
+    ComPtr<ID2D1PathGeometry> cloud;
+    if (FAILED(fac->CreatePathGeometry(&cloud))) return;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(cloud->Open(&sink))) return;
+
+    // Single continuous organic Bezier cloud silhouette
+    sink->BeginFigure(D2D1::Point2F(cx - 8.5f * s, cy + 7.2f * s), D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddBezier(D2D1::BezierSegment(
+        D2D1::Point2F(cx - 14.5f * s, cy + 7.2f * s),
+        D2D1::Point2F(cx - 15.2f * s, cy - 1.2f * s),
+        D2D1::Point2F(cx - 9.0f * s, cy - 2.0f * s)
+    ));
+    sink->AddBezier(D2D1::BezierSegment(
+        D2D1::Point2F(cx - 8.4f * s, cy - 9.6f * s),
+        D2D1::Point2F(cx + 2.8f * s, cy - 11.4f * s),
+        D2D1::Point2F(cx + 6.2f * s, cy - 3.6f * s)
+    ));
+    sink->AddBezier(D2D1::BezierSegment(
+        D2D1::Point2F(cx + 13.8f * s, cy - 3.4f * s),
+        D2D1::Point2F(cx + 15.0f * s, cy + 7.2f * s),
+        D2D1::Point2F(cx + 7.8f * s, cy + 7.2f * s)
+    ));
+    sink->AddLine(D2D1::Point2F(cx - 8.5f * s, cy + 7.2f * s));
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    sink->Close();
+
+    brush->SetColor(col);
+    ctx->FillGeometry(cloud.Get(), brush);
+}
+
+void fillCrescentMoonPath(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, float cx, float cy, float s, D2D1_COLOR_F col) {
+    ComPtr<ID2D1Factory> fac;
+    ctx->GetFactory(&fac);
+    if (!fac) return;
+    ComPtr<ID2D1PathGeometry> moon;
+    if (FAILED(fac->CreatePathGeometry(&moon))) return;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(moon->Open(&sink))) return;
+
+    // True crescent path via two opposing circular arcs (no background-colored cutout circle!)
+    float rOut = 9.8f * s;
+    float rIn = 8.4f * s;
+    D2D1_POINT_2F pTop = D2D1::Point2F(cx + 1.8f * s, cy - 9.2f * s);
+    D2D1_POINT_2F pBot = D2D1::Point2F(cx + 7.2f * s, cy + 5.8f * s);
+    sink->BeginFigure(pTop, D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddArc(D2D1::ArcSegment(pBot, D2D1::SizeF(rOut, rOut), 0.0f, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_LARGE));
+    sink->AddArc(D2D1::ArcSegment(pTop, D2D1::SizeF(rIn, rIn), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    sink->Close();
+
+    brush->SetColor(col);
+    ctx->FillGeometry(moon.Get(), brush);
+}
+
+void drawFourPointStar(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, float cx, float cy, float r) {
+    ComPtr<ID2D1Factory> fac;
+    ctx->GetFactory(&fac);
+    if (!fac) return;
+    ComPtr<ID2D1PathGeometry> star;
+    if (FAILED(fac->CreatePathGeometry(&star))) return;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(star->Open(&sink))) return;
+    sink->BeginFigure(D2D1::Point2F(cx, cy - r), D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(cx, cy), D2D1::Point2F(cx + r, cy)));
+    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(cx, cy), D2D1::Point2F(cx, cy + r)));
+    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(cx, cy), D2D1::Point2F(cx - r, cy)));
+    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(cx, cy), D2D1::Point2F(cx, cy - r)));
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    sink->Close();
+    ctx->FillGeometry(star.Get(), brush);
+}
+
 void drawWeatherVectorIcon(
     ID2D1DeviceContext* ctx,
     ID2D1SolidColorBrush* brush,
+    ID2D1StrokeStyle* roundStroke,
     const std::string& key,
     float cx,
     float cy,
-    float scale
+    float s,
+    float t
 ) {
-    auto drawCloud = [&](float ox, float oy, float s, D2D1_COLOR_F col) {
-        brush->SetColor(col);
-        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox - 7.5f * s, oy + 3.0f * s), 7.0f * s, 6.2f * s), brush);
-        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + 0.5f * s, oy - 2.0f * s), 9.2f * s, 8.6f * s), brush);
-        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + 9.0f * s, oy + 3.2f * s), 6.5f * s, 5.8f * s), brush);
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox - 10.5f * s, oy + 2.0f * s, ox + 11.5f * s, oy + 9.2f * s), 4.0f * s, 4.0f * s), brush);
-    };
-
     if (key == "sunny") {
-        brush->SetColor(D2D1::ColorF(1.0f, 0.86f, 0.34f, 0.28f));
-        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 17.0f * scale, 17.0f * scale), brush);
-        brush->SetColor(D2D1::ColorF(1.0f, 0.88f, 0.38f, 0.98f));
-        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 8.6f * scale, 8.6f * scale), brush);
+        // Warm layered radial glow + crisp sun + gently rotating round-capped rays
+        drawRadialGlowEllipse(ctx, cx, cy, 22.0f * s, 22.0f * s, D2D1::ColorF(1.0f, 0.90f, 0.42f, 0.36f), D2D1::ColorF(1.0f, 0.84f, 0.30f, 0.12f));
+        brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.18f));
+        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy + 1.8f * s), 8.2f * s, 8.2f * s), brush);
+
+        D2D1_GRADIENT_STOP stops[2] = {
+            { 0.0f, D2D1::ColorF(1.0f, 0.96f, 0.62f, 1.0f) },
+            { 1.0f, D2D1::ColorF(1.0f, 0.78f, 0.18f, 1.0f) }
+        };
+        ComPtr<ID2D1GradientStopCollection> coll;
+        ComPtr<ID2D1LinearGradientBrush> grad;
+        if (SUCCEEDED(ctx->CreateGradientStopCollection(stops, 2, &coll)) &&
+            SUCCEEDED(ctx->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(cx, cy - 8.0f * s), D2D1::Point2F(cx, cy + 8.0f * s)), coll.Get(), &grad))) {
+            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 8.2f * s, 8.2f * s), grad.Get());
+        }
+        brush->SetColor(D2D1::ColorF(1.0f, 0.92f, 0.46f, 0.96f));
+        float rot = t * 0.14f;
         for (int i = 0; i < 8; ++i) {
-            float ang = (float)i * (float)(kPi / 4.0);
-            float x0 = cx + std::cos(ang) * 11.6f * scale;
-            float y0 = cy + std::sin(ang) * 11.6f * scale;
-            float x1 = cx + std::cos(ang) * 15.6f * scale;
-            float y1 = cy + std::sin(ang) * 15.6f * scale;
-            ctx->DrawLine(D2D1::Point2F(x0, y0), D2D1::Point2F(x1, y1), brush, 2.0f * scale);
+            float ang = rot + (float)i * (float)(kPi / 4.0);
+            float c = std::cos(ang), sn = std::sin(ang);
+            ctx->DrawLine(
+                D2D1::Point2F(cx + c * 11.4f * s, cy + sn * 11.4f * s),
+                D2D1::Point2F(cx + c * 14.6f * s, cy + sn * 14.6f * s),
+                brush, 2.2f * s, roundStroke
+            );
         }
         return;
     }
 
     if (key == "clear-night") {
-        brush->SetColor(D2D1::ColorF(0.86f, 0.92f, 1.0f, 0.96f));
-        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - 1.0f * scale, cy), 9.8f * scale, 9.8f * scale), brush);
-        // Carve crescent shadow
-        brush->SetColor(D2D1::ColorF(0.08f, 0.11f, 0.24f, 0.96f));
-        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + 4.4f * scale, cy - 2.6f * scale), 8.6f * scale, 8.6f * scale), brush);
-        // Two little stars
-        brush->SetColor(D2D1::ColorF(1.0f, 0.96f, 0.82f, 0.92f));
-        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + 10.5f * scale, cy - 8.5f * scale), 1.8f * scale, 1.8f * scale), brush);
-        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + 13.5f * scale, cy - 1.5f * scale), 1.2f * scale, 1.2f * scale), brush);
+        drawRadialGlowEllipse(ctx, cx, cy, 18.0f * s, 18.0f * s, D2D1::ColorF(0.76f, 0.86f, 1.0f, 0.22f), D2D1::ColorF(0.56f, 0.70f, 1.0f, 0.06f));
+        fillCrescentMoonPath(ctx, brush, cx - 1.5f * s, cy + 1.5f * s, s, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.26f));
+        fillCrescentMoonPath(ctx, brush, cx - 1.5f * s, cy, s, D2D1::ColorF(0.94f, 0.96f, 1.0f, 0.98f));
+        float tw = 0.65f + 0.35f * std::sin(t * 2.4f);
+        brush->SetColor(D2D1::ColorF(1.0f, 0.96f, 0.78f, tw));
+        drawFourPointStar(ctx, brush, cx + 10.2f * s, cy - 8.2f * s, 3.6f * s);
+        brush->SetColor(D2D1::ColorF(0.90f, 0.95f, 1.0f, 1.0f - tw * 0.35f));
+        drawFourPointStar(ctx, brush, cx + 13.4f * s, cy - 1.0f * s, 2.2f * s);
         return;
     }
 
     if (key == "windy" || key == "sandstorm") {
-        brush->SetColor(key == "sandstorm" ? D2D1::ColorF(1.0f, 0.88f, 0.56f, 0.95f) : D2D1::ColorF(0.92f, 0.97f, 1.0f, 0.95f));
-        ctx->DrawLine(D2D1::Point2F(cx - 13.0f * scale, cy - 5.0f * scale), D2D1::Point2F(cx + 9.0f * scale, cy - 5.0f * scale), brush, 2.2f * scale);
-        ctx->DrawLine(D2D1::Point2F(cx - 15.0f * scale, cy + 1.0f * scale), D2D1::Point2F(cx + 14.0f * scale, cy + 1.0f * scale), brush, 2.2f * scale);
-        ctx->DrawLine(D2D1::Point2F(cx - 10.0f * scale, cy + 7.0f * scale), D2D1::Point2F(cx + 6.0f * scale, cy + 7.0f * scale), brush, 2.2f * scale);
+        ComPtr<ID2D1Factory> fac;
+        ctx->GetFactory(&fac);
+        D2D1_COLOR_F col = (key == "sandstorm")
+            ? D2D1::ColorF(1.0f, 0.90f, 0.62f, 0.96f)
+            : D2D1::ColorF(0.94f, 0.98f, 1.0f, 0.96f);
+        brush->SetColor(col);
+        auto drawGust = [&](float x0, float y0, float len, float curlDir) {
+            if (!fac) return;
+            ComPtr<ID2D1PathGeometry> pg;
+            if (FAILED(fac->CreatePathGeometry(&pg))) return;
+            ComPtr<ID2D1GeometrySink> sink;
+            if (FAILED(pg->Open(&sink))) return;
+            sink->BeginFigure(D2D1::Point2F(x0, y0), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink->AddLine(D2D1::Point2F(x0 + len, y0));
+            sink->AddBezier(D2D1::BezierSegment(
+                D2D1::Point2F(x0 + len + 4.0f * s, y0),
+                D2D1::Point2F(x0 + len + 4.0f * s, y0 + curlDir * 5.2f * s),
+                D2D1::Point2F(x0 + len - 0.5f * s, y0 + curlDir * 4.8f * s)
+            ));
+            sink->EndFigure(D2D1_FIGURE_END_OPEN);
+            sink->Close();
+            ctx->DrawGeometry(pg.Get(), brush, 2.0f * s, roundStroke);
+        };
+        drawGust(cx - 12.0f * s, cy - 4.5f * s, 18.0f * s, -1.0f);
+        drawGust(cx - 14.0f * s, cy + 1.2f * s, 23.0f * s, 1.0f);
+        drawGust(cx - 8.5f * s, cy + 6.8f * s, 14.0f * s, 1.0f);
         return;
     }
 
     // Cloud-based weather icons
     bool isNight = (key.find("night") != std::string::npos);
     if (key == "cloudy") {
-        brush->SetColor(D2D1::ColorF(1.0f, 0.85f, 0.34f, 0.94f));
-        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + 6.5f * scale, cy - 6.5f * scale), 6.2f * scale, 6.2f * scale), brush);
+        drawRadialGlowEllipse(ctx, cx + 6.5f * s, cy - 6.0f * s, 12.0f * s, 12.0f * s, D2D1::ColorF(1.0f, 0.88f, 0.36f, 0.38f), D2D1::ColorF(1.0f, 0.80f, 0.20f, 0.08f));
+        brush->SetColor(D2D1::ColorF(1.0f, 0.85f, 0.30f, 0.98f));
+        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + 6.5f * s, cy - 6.0f * s), 6.2f * s, 6.2f * s), brush);
     } else if (key == "cloudy-night") {
-        brush->SetColor(D2D1::ColorF(0.84f, 0.90f, 1.0f, 0.86f));
-        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + 7.5f * scale, cy - 6.8f * scale), 5.6f * scale, 5.6f * scale), brush);
+        fillCrescentMoonPath(ctx, brush, cx + 6.2f * s, cy - 6.2f * s, s * 0.68f, D2D1::ColorF(0.92f, 0.95f, 1.0f, 0.92f));
     }
 
-    drawCloud(cx, cy - 1.5f * scale, scale, isNight ? D2D1::ColorF(0.86f, 0.90f, 0.98f, 0.92f) : D2D1::ColorF(0.98f, 0.99f, 1.0f, 0.96f));
+    // Soft drop shadow + crisp single-contour Bezier cloud
+    fillSmoothCloudPath(ctx, brush, cx, cy + 0.8f * s, s, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.24f));
+    fillSmoothCloudPath(ctx, brush, cx, cy - 1.2f * s, s, isNight
+        ? D2D1::ColorF(0.88f, 0.92f, 0.99f, 0.94f)
+        : D2D1::ColorF(0.98f, 0.99f, 1.0f, 0.97f));
 
     if (key.find("rain") != std::string::npos) {
-        brush->SetColor(D2D1::ColorF(0.62f, 0.88f, 1.0f, 0.95f));
+        brush->SetColor(D2D1::ColorF(0.58f, 0.86f, 1.0f, 0.96f));
         for (int i = -1; i <= 1; ++i) {
-            float rx = cx + (float)i * 6.2f * scale;
-            ctx->DrawLine(D2D1::Point2F(rx, cy + 9.5f * scale), D2D1::Point2F(rx - 2.2f * scale, cy + 15.2f * scale), brush, 2.0f * scale);
+            float rx = cx + (float)i * 5.8f * s;
+            float ry = cy + 9.2f * s + (i == 0 ? 1.5f * s : 0.0f);
+            ctx->DrawLine(D2D1::Point2F(rx, ry), D2D1::Point2F(rx - 2.0f * s, ry + 5.4f * s), brush, 2.0f * s, roundStroke);
         }
     } else if (key.find("thunderstorm") != std::string::npos) {
-        brush->SetColor(D2D1::ColorF(1.0f, 0.86f, 0.32f, 0.98f));
-        ctx->DrawLine(D2D1::Point2F(cx + 1.0f * scale, cy + 7.5f * scale), D2D1::Point2F(cx - 2.8f * scale, cy + 13.2f * scale), brush, 2.2f * scale);
-        ctx->DrawLine(D2D1::Point2F(cx - 2.8f * scale, cy + 13.2f * scale), D2D1::Point2F(cx + 1.8f * scale, cy + 13.2f * scale), brush, 2.2f * scale);
-        ctx->DrawLine(D2D1::Point2F(cx + 1.8f * scale, cy + 13.2f * scale), D2D1::Point2F(cx - 1.5f * scale, cy + 19.0f * scale), brush, 2.2f * scale);
+        // Crisp filled golden lightning bolt polygon
+        ComPtr<ID2D1Factory> fac;
+        ctx->GetFactory(&fac);
+        if (fac) {
+            ComPtr<ID2D1PathGeometry> bolt;
+            if (SUCCEEDED(fac->CreatePathGeometry(&bolt))) {
+                ComPtr<ID2D1GeometrySink> sink;
+                if (SUCCEEDED(bolt->Open(&sink))) {
+                    sink->BeginFigure(D2D1::Point2F(cx + 1.4f * s, cy + 4.5f * s), D2D1_FIGURE_BEGIN_FILLED);
+                    sink->AddLine(D2D1::Point2F(cx - 3.6f * s, cy + 11.8f * s));
+                    sink->AddLine(D2D1::Point2F(cx + 0.2f * s, cy + 11.8f * s));
+                    sink->AddLine(D2D1::Point2F(cx - 2.2f * s, cy + 18.2f * s));
+                    sink->AddLine(D2D1::Point2F(cx + 4.6f * s, cy + 9.6f * s));
+                    sink->AddLine(D2D1::Point2F(cx + 0.8f * s, cy + 9.6f * s));
+                    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                    sink->Close();
+                    brush->SetColor(D2D1::ColorF(1.0f, 0.86f, 0.26f, 0.99f));
+                    ctx->FillGeometry(bolt.Get(), brush);
+                }
+            }
+        }
     } else if (key.find("snow") != std::string::npos) {
-        brush->SetColor(D2D1::ColorF(0.94f, 0.98f, 1.0f, 0.96f));
+        brush->SetColor(D2D1::ColorF(0.95f, 0.98f, 1.0f, 0.96f));
         for (int i = -1; i <= 1; ++i) {
-            float sx = cx + (float)i * 6.5f * scale;
-            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(sx, cy + 12.8f * scale), 2.0f * scale, 2.0f * scale), brush);
+            float fx = cx + (float)i * 6.4f * s;
+            float fy = cy + 11.8f * s + (i == 0 ? 1.8f * s : 0.0f);
+            float fr = 2.6f * s;
+            for (int k = 0; k < 3; ++k) {
+                float a = (float)k * (float)(kPi / 3.0);
+                ctx->DrawLine(D2D1::Point2F(fx - std::cos(a) * fr, fy - std::sin(a) * fr), D2D1::Point2F(fx + std::cos(a) * fr, fy + std::sin(a) * fr), brush, 1.25f * s, roundStroke);
+            }
         }
     } else if (key.find("fog") != std::string::npos) {
-        brush->SetColor(D2D1::ColorF(0.88f, 0.92f, 0.98f, 0.78f));
-        ctx->DrawLine(D2D1::Point2F(cx - 11.0f * scale, cy + 11.0f * scale), D2D1::Point2F(cx + 11.0f * scale, cy + 11.0f * scale), brush, 1.9f * scale);
-        ctx->DrawLine(D2D1::Point2F(cx - 8.0f * scale, cy + 14.8f * scale), D2D1::Point2F(cx + 8.0f * scale, cy + 14.8f * scale), brush, 1.9f * scale);
+        brush->SetColor(D2D1::ColorF(0.90f, 0.94f, 0.99f, 0.82f));
+        ctx->DrawLine(D2D1::Point2F(cx - 10.5f * s, cy + 9.8f * s), D2D1::Point2F(cx + 10.5f * s, cy + 9.8f * s), brush, 2.0f * s, roundStroke);
+        brush->SetColor(D2D1::ColorF(0.90f, 0.94f, 0.99f, 0.56f));
+        ctx->DrawLine(D2D1::Point2F(cx - 7.5f * s, cy + 13.6f * s), D2D1::Point2F(cx + 7.5f * s, cy + 13.6f * s), brush, 2.0f * s, roundStroke);
     }
 }
 
@@ -272,6 +731,23 @@ std::string makeInitials(const std::string& name) {
         }
     }
     return out.empty() ? "GM" : out;
+}
+
+std::pair<D2D1_COLOR_F, D2D1_COLOR_F> pickAvatarPalette(const std::string& seed) {
+    static const std::pair<D2D1_COLOR_F, D2D1_COLOR_F> kPalettes[] = {
+        { D2D1::ColorF(0.34f, 0.56f, 0.98f, 0.30f), D2D1::ColorF(0.76f, 0.88f, 1.00f, 0.98f) }, // Sky/Indigo
+        { D2D1::ColorF(0.18f, 0.78f, 0.54f, 0.28f), D2D1::ColorF(0.64f, 0.98f, 0.82f, 0.98f) }, // Emerald
+        { D2D1::ColorF(0.94f, 0.34f, 0.46f, 0.28f), D2D1::ColorF(1.00f, 0.78f, 0.84f, 0.98f) }, // Rose
+        { D2D1::ColorF(0.96f, 0.66f, 0.20f, 0.28f), D2D1::ColorF(1.00f, 0.88f, 0.62f, 0.98f) }, // Amber
+        { D2D1::ColorF(0.66f, 0.44f, 0.98f, 0.30f), D2D1::ColorF(0.86f, 0.78f, 1.00f, 0.98f) }, // Violet
+        { D2D1::ColorF(0.16f, 0.72f, 0.86f, 0.28f), D2D1::ColorF(0.68f, 0.94f, 1.00f, 0.98f) }, // Cyan
+    };
+    unsigned h = 2166136261u;
+    for (unsigned char c : seed) {
+        h ^= c;
+        h *= 16777619u;
+    }
+    return kPalettes[h % 6];
 }
 
 std::string sanitizeUrl(const std::string& url, const std::string& fallback) {
@@ -596,17 +1072,17 @@ void NativeCardHost::prefetchImages(ID2D1DeviceContext* ctx, const CardRenderRes
 float NativeCardHost::measureCard(const CardEntry& c, float w, const CardRenderResources& res) const {
     switch (c.kind) {
         case CardKind::Weather:
-            return 136.0f;
+            return 134.0f;
         case CardKind::SystemSlider:
             return 78.0f;
         case CardKind::Location:
-            return 204.0f;
+            return 208.0f;
         case CardKind::Calendar: {
             const auto& cal = c.calendar;
-            float h = 50.0f; // Header + padding
+            float h = 50.0f;
             if (cal.mode == "created" || cal.mode == "updated" || cal.mode == "deleted") {
                 h += 88.0f;
-                if (cal.hasSingleEvent && !cal.singleEvent.meetLink.empty()) h += 38.0f;
+                if (cal.hasSingleEvent && !cal.singleEvent.meetLink.empty()) h += 40.0f;
             } else if (cal.mode == "availability") {
                 h += 42.0f;
                 if (!cal.isFree) {
@@ -618,7 +1094,7 @@ float NativeCardHost::measureCard(const CardEntry& c, float w, const CardRenderR
                     h += 48.0f;
                 } else {
                     size_t shown = std::min<size_t>(cal.events.size(), 6);
-                    h += (float)shown * 52.0f + 8.0f;
+                    h += (float)shown * 58.0f + 8.0f;
                 }
             }
             return std::max(108.0f, h);
@@ -626,29 +1102,29 @@ float NativeCardHost::measureCard(const CardEntry& c, float w, const CardRenderR
         case CardKind::Gmail: {
             const auto& gm = c.gmail;
             if (gm.mode == "read") {
-                float sumH = measureTextH(res.dwriteFactory, res.bodyFormat, utf8_to_wide(gm.summary), std::max(120.0f, w - 44.0f));
-                return 52.0f + 46.0f + 28.0f + std::min(140.0f, sumH + 14.0f) + 48.0f;
+                float sumH = measureTextH(res.dwriteFactory, res.bodyFormat, utf8_to_wide(gm.summary), std::max(120.0f, w - 52.0f));
+                return 52.0f + 46.0f + 30.0f + std::min(150.0f, sumH + 22.0f) + 52.0f;
             }
             if (gm.emails.empty()) return 104.0f;
             size_t shown = std::min<size_t>(gm.emails.size(), 5);
-            return 52.0f + (float)shown * 60.0f + 10.0f;
+            return 52.0f + (float)shown * 70.0f + 8.0f;
         }
         case CardKind::SpotifyArtist:
-            return 184.0f;
+            return 186.0f;
         case CardKind::SpotifyTracks:
         case CardKind::SpotifyAlbums:
         case CardKind::SpotifyPlaylists:
         case CardKind::SpotifyLibraryPlaylists: {
             const auto& sp = c.spotify;
-            float h = 44.0f; // top bar
+            float h = 44.0f;
             if (sp.listOnly) {
                 size_t rows = std::min<size_t>(sp.items.size(), 6);
-                h += (float)rows * 50.0f + 10.0f;
+                h += (float)rows * 52.0f + 8.0f;
             } else {
-                h += 76.0f; // hero card
+                h += 76.0f;
                 size_t rem = sp.items.size() > 1 ? std::min<size_t>(sp.items.size() - 1, 4) : 0;
                 if (rem > 0) {
-                    h += 24.0f + (float)rem * 48.0f;
+                    h += 24.0f + (float)rem * 50.0f;
                 }
                 h += 10.0f;
             }
@@ -656,7 +1132,7 @@ float NativeCardHost::measureCard(const CardEntry& c, float w, const CardRenderR
         }
         case CardKind::YouTube: {
             float thumbH = std::round(std::clamp(w * 9.0f / 16.0f, 168.0f, 226.0f));
-            return thumbH + 118.0f;
+            return thumbH + 132.0f;
         }
     }
     return 100.0f;
@@ -673,14 +1149,14 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
                 HitRegion muteHit;
                 muteHit.type = HitRegion::ActionType::SliderMuteToggle;
                 muteHit.cardIdx = cardIdx;
-                muteHit.rect = D2D1::RectF(x + 12.0f, y + 18.0f, x + 52.0f, y + 60.0f);
+                muteHit.rect = D2D1::RectF(x + 12.0f, y + 18.0f, x + 54.0f, y + 60.0f);
                 m_hits.push_back(std::move(muteHit));
             }
             HitRegion trHit;
             trHit.type = HitRegion::ActionType::SliderTrack;
             trHit.cardIdx = cardIdx;
-            trHit.trackRect = D2D1::RectF(x + 62.0f, y + 40.0f, x + w - 18.0f, y + 54.0f);
-            trHit.rect = D2D1::RectF(x + 56.0f, y + 26.0f, x + w - 12.0f, y + 68.0f);
+            trHit.trackRect = D2D1::RectF(x + 64.0f, y + 41.0f, x + w - 18.0f, y + 53.0f);
+            trHit.rect = D2D1::RectF(x + 58.0f, y + 26.0f, x + w - 12.0f, y + 68.0f);
             m_hits.push_back(std::move(trHit));
             break;
         }
@@ -692,11 +1168,11 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
             pillHit.type = HitRegion::ActionType::OpenUrl;
             pillHit.cardIdx = cardIdx;
             pillHit.strParam1 = mapUrl;
-            pillHit.rect = D2D1::RectF(x + 12.0f, y + 12.0f, x + std::min(w - 24.0f, 260.0f), y + 42.0f);
+            pillHit.rect = D2D1::RectF(x + 12.0f, y + 12.0f, x + std::min(w - 24.0f, 268.0f), y + 42.0f);
             m_hits.push_back(std::move(pillHit));
 
             float bx = x + w - 42.0f;
-            float by = y + c.height - 102.0f;
+            float by = y + c.height - 104.0f;
             auto addCtrl = [&](HitRegion::ActionType t, float top) {
                 HitRegion hr;
                 hr.type = t;
@@ -705,19 +1181,18 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
                 m_hits.push_back(std::move(hr));
             };
             addCtrl(HitRegion::ActionType::MapZoomIn, by);
-            addCtrl(HitRegion::ActionType::MapZoomOut, by + 30.0f);
-            addCtrl(HitRegion::ActionType::MapRecenter, by + 62.0f);
+            addCtrl(HitRegion::ActionType::MapZoomOut, by + 28.0f);
+            addCtrl(HitRegion::ActionType::MapRecenter, by + 64.0f);
             break;
         }
 
         case CardKind::Calendar: {
             const auto& cal = c.calendar;
-            // Top-right Open Calendar button
             HitRegion openCal;
             openCal.type = HitRegion::ActionType::OpenUrl;
             openCal.cardIdx = cardIdx;
             openCal.strParam1 = "https://calendar.google.com";
-            openCal.rect = D2D1::RectF(x + w - 118.0f, y + 11.0f, x + w - 12.0f, y + 36.0f);
+            openCal.rect = D2D1::RectF(x + w - 114.0f, y + 11.0f, x + w - 12.0f, y + 36.0f);
             m_hits.push_back(std::move(openCal));
 
             if (cal.mode == "created" || cal.mode == "updated" || cal.mode == "deleted") {
@@ -728,7 +1203,7 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
                         mh.type = HitRegion::ActionType::OpenUrl;
                         mh.cardIdx = cardIdx;
                         mh.strParam1 = sanitizeUrl(ev.meetLink, "https://calendar.google.com");
-                        mh.rect = D2D1::RectF(x + 14.0f, y + c.height - 44.0f, x + 152.0f, y + c.height - 12.0f);
+                        mh.rect = D2D1::RectF(x + 14.0f, y + c.height - 44.0f, x + 154.0f, y + c.height - 12.0f);
                         m_hits.push_back(std::move(mh));
                     }
                     if (!ev.htmlLink.empty()) {
@@ -758,9 +1233,9 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
                         HitRegion mh;
                         mh.type = HitRegion::ActionType::OpenUrl;
                         mh.cardIdx = cardIdx;
-                        mh.intParam = (int)i;
+                        mh.intParam = 100 + (int)i;
                         mh.strParam1 = sanitizeUrl(ev.meetLink, "https://calendar.google.com");
-                        mh.rect = D2D1::RectF(x + w - 82.0f, curY + 10.0f, x + w - 18.0f, curY + 36.0f);
+                        mh.rect = D2D1::RectF(x + w - 92.0f, curY + 12.0f, x + w - 20.0f, curY + 40.0f);
                         m_hits.push_back(std::move(mh));
                     }
                     HitRegion rowHit;
@@ -768,9 +1243,9 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
                     rowHit.cardIdx = cardIdx;
                     rowHit.intParam = (int)i;
                     rowHit.strParam1 = sanitizeUrl(!ev.htmlLink.empty() ? ev.htmlLink : ev.meetLink, "https://calendar.google.com");
-                    rowHit.rect = D2D1::RectF(x + 12.0f, curY, x + w - 12.0f, curY + 46.0f);
+                    rowHit.rect = D2D1::RectF(x + 12.0f, curY, x + w - 12.0f, curY + 52.0f);
                     m_hits.push_back(std::move(rowHit));
-                    curY += 52.0f;
+                    curY += 58.0f;
                 }
             }
             break;
@@ -789,14 +1264,14 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
             m_hits.push_back(std::move(openBtn));
 
             if (gm.mode == "read") {
-                float btnY = y + c.height - 42.0f;
+                float btnY = y + c.height - 44.0f;
                 float btnW = (w - 36.0f) * 0.5f;
                 HitRegion replyHit;
                 replyHit.type = HitRegion::ActionType::SendCommand;
                 replyHit.cardIdx = cardIdx;
                 replyHit.intParam = 1;
                 replyHit.strParam1 = "Help me draft a reply to the email from " + gm.sender + " (ID: " + gm.id + ")";
-                replyHit.rect = D2D1::RectF(x + 14.0f, btnY, x + 14.0f + btnW, btnY + 30.0f);
+                replyHit.rect = D2D1::RectF(x + 14.0f, btnY, x + 14.0f + btnW, btnY + 32.0f);
                 m_hits.push_back(std::move(replyHit));
 
                 HitRegion archHit;
@@ -804,7 +1279,7 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
                 archHit.cardIdx = cardIdx;
                 archHit.intParam = 2;
                 archHit.strParam1 = "Archive the email from " + gm.sender + " (ID: " + gm.id + ")";
-                archHit.rect = D2D1::RectF(x + 22.0f + btnW, btnY, x + w - 14.0f, btnY + 30.0f);
+                archHit.rect = D2D1::RectF(x + 22.0f + btnW, btnY, x + w - 14.0f, btnY + 32.0f);
                 m_hits.push_back(std::move(archHit));
             } else {
                 float curY = y + 48.0f;
@@ -816,9 +1291,9 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
                     row.cardIdx = cardIdx;
                     row.intParam = (int)i;
                     row.strParam1 = "Read the email from " + em.sender + " with subject \"" + em.subject + "\" (UID: " + em.id + ")";
-                    row.rect = D2D1::RectF(x + 12.0f, curY, x + w - 12.0f, curY + 54.0f);
+                    row.rect = D2D1::RectF(x + 12.0f, curY, x + w - 12.0f, curY + 64.0f);
                     m_hits.push_back(std::move(row));
-                    curY += 60.0f;
+                    curY += 70.0f;
                 }
             }
             break;
@@ -855,7 +1330,7 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
                     hr.strParam2 = sp.itemType;
                     hr.rect = D2D1::RectF(x + 12.0f, curY, x + w - 12.0f, curY + 46.0f);
                     m_hits.push_back(std::move(hr));
-                    curY += 50.0f;
+                    curY += 52.0f;
                 }
             } else if (!sp.items.empty()) {
                 HitRegion hero;
@@ -877,7 +1352,7 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
                     row.strParam2 = sp.itemType;
                     row.rect = D2D1::RectF(x + 12.0f, curY, x + w - 12.0f, curY + 44.0f);
                     m_hits.push_back(std::move(row));
-                    curY += 48.0f;
+                    curY += 50.0f;
                 }
             }
             break;
@@ -890,16 +1365,15 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
             const auto& vid = yt.videos[idx];
             float thumbH = std::round(std::clamp(w * 9.0f / 16.0f, 168.0f, 226.0f));
 
-            // Carousel dots + prev/next arrows if > 1 video
             if (yt.videos.size() > 1) {
                 float dotRowW = 0.0f;
                 for (size_t i = 0; i < yt.videos.size(); ++i) {
-                    dotRowW += ((int)i == idx ? 26.0f : 12.0f) + (i > 0 ? 6.0f : 0.0f);
+                    dotRowW += ((int)i == idx ? 26.0f : 10.0f) + (i > 0 ? 6.0f : 0.0f);
                 }
                 float dx = x + (w - dotRowW) * 0.5f;
                 float dy = y + 10.0f;
                 for (size_t i = 0; i < yt.videos.size(); ++i) {
-                    float dw = ((int)i == idx) ? 26.0f : 12.0f;
+                    float dw = ((int)i == idx) ? 26.0f : 10.0f;
                     HitRegion dh;
                     dh.type = HitRegion::ActionType::YouTubeSelectIdx;
                     dh.cardIdx = cardIdx;
@@ -912,17 +1386,16 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
                 HitRegion prevH;
                 prevH.type = HitRegion::ActionType::YouTubePrev;
                 prevH.cardIdx = cardIdx;
-                prevH.rect = D2D1::RectF(x + 10.0f, y + thumbH * 0.5f - 18.0f, x + 42.0f, y + thumbH * 0.5f + 18.0f);
+                prevH.rect = D2D1::RectF(x + 10.0f, y + thumbH * 0.5f - 18.0f, x + 44.0f, y + thumbH * 0.5f + 18.0f);
                 m_hits.push_back(std::move(prevH));
 
                 HitRegion nextH;
                 nextH.type = HitRegion::ActionType::YouTubeNext;
                 nextH.cardIdx = cardIdx;
-                nextH.rect = D2D1::RectF(x + w - 42.0f, y + thumbH * 0.5f - 18.0f, x + w - 10.0f, y + thumbH * 0.5f + 18.0f);
+                nextH.rect = D2D1::RectF(x + w - 44.0f, y + thumbH * 0.5f - 18.0f, x + w - 10.0f, y + thumbH * 0.5f + 18.0f);
                 m_hits.push_back(std::move(nextH));
             }
 
-            // Clicking thumbnail opens video
             HitRegion thumbHit;
             thumbHit.type = HitRegion::ActionType::OpenUrl;
             thumbHit.cardIdx = cardIdx;
@@ -931,21 +1404,20 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
             thumbHit.rect = D2D1::RectF(x, y, x + w, y + thumbH);
             m_hits.push_back(std::move(thumbHit));
 
-            // Bottom buttons: Watch Video + Copy Link
             float btnY = y + c.height - 44.0f;
             HitRegion watchBtn;
             watchBtn.type = HitRegion::ActionType::OpenUrl;
             watchBtn.cardIdx = cardIdx;
             watchBtn.intParam = 101;
             watchBtn.strParam1 = sanitizeUrl(vid.url, "https://www.youtube.com");
-            watchBtn.rect = D2D1::RectF(x + 14.0f, btnY, x + w - 120.0f, btnY + 32.0f);
+            watchBtn.rect = D2D1::RectF(x + 14.0f, btnY, x + w - 124.0f, btnY + 32.0f);
             m_hits.push_back(std::move(watchBtn));
 
             HitRegion copyBtn;
             copyBtn.type = HitRegion::ActionType::YouTubeCopyLink;
             copyBtn.cardIdx = cardIdx;
             copyBtn.strParam1 = sanitizeUrl(vid.url, "https://www.youtube.com");
-            copyBtn.rect = D2D1::RectF(x + w - 110.0f, btnY, x + w - 14.0f, btnY + 32.0f);
+            copyBtn.rect = D2D1::RectF(x + w - 114.0f, btnY, x + w - 14.0f, btnY + 32.0f);
             m_hits.push_back(std::move(copyBtn));
             break;
         }
@@ -979,7 +1451,7 @@ bool NativeCardHost::isHitHovered(int cardIdx, HitRegion::ActionType type, int i
 }
 
 // =============================================================================
-// 1. APPLE WEATHER CARD (Atmospheric Gradients + 60fps Particle FX + Vector Icon)
+// 1. APPLE WEATHER CARD (Feathered Radial Cloud Mist + Bezier Icon + Shadows)
 // =============================================================================
 void NativeCardHost::drawWeatherCard(
     ID2D1DeviceContext* ctx,
@@ -993,40 +1465,53 @@ void NativeCardHost::drawWeatherCard(
 ) const {
     const auto& wt = c.weather;
     auto* brush = res.brush;
+    auto roundStroke = makeRoundStroke(ctx);
     D2D1_RECT_F r = D2D1::RectF(x, y, x + w, y + h);
-    constexpr float kR = 18.0f;
+    constexpr float kR = 24.0f;
 
-    // Select Apple Weather atmospheric sky gradient per conditionKey
-    D2D1_COLOR_F cTop = D2D1::ColorF(0.14f, 0.45f, 0.84f, 0.88f);
-    D2D1_COLOR_F cBot = D2D1::ColorF(0.28f, 0.64f, 0.94f, 0.82f);
+    // 1:1 Apple Weather palettes matching ChatPill.css themes
+    D2D1_COLOR_F cTop = D2D1::ColorF(0.12f, 0.46f, 0.81f, 0.92f);
+    D2D1_COLOR_F cBot = D2D1::ColorF(0.24f, 0.64f, 0.92f, 0.88f);
+    bool showClouds = true;
+    bool darkStormClouds = false;
 
     if (wt.conditionKey == "sunny") {
-        cTop = D2D1::ColorF(0.13f, 0.48f, 0.90f, 0.88f);
-        cBot = D2D1::ColorF(0.32f, 0.69f, 0.96f, 0.82f);
-    } else if (wt.conditionKey == "cloudy" || wt.conditionKey == "overcast") {
-        cTop = D2D1::ColorF(0.25f, 0.35f, 0.49f, 0.88f);
-        cBot = D2D1::ColorF(0.41f, 0.51f, 0.64f, 0.82f);
+        cTop = D2D1::ColorF(0.12f, 0.47f, 0.81f, 0.94f);
+        cBot = D2D1::ColorF(0.24f, 0.64f, 0.92f, 0.90f);
+        showClouds = false;
+    } else if (wt.conditionKey == "cloudy") {
+        cTop = D2D1::ColorF(0.08f, 0.28f, 0.47f, 0.94f);
+        cBot = D2D1::ColorF(0.12f, 0.36f, 0.61f, 0.90f);
+    } else if (wt.conditionKey == "overcast") {
+        cTop = D2D1::ColorF(0.26f, 0.33f, 0.39f, 0.94f);
+        cBot = D2D1::ColorF(0.36f, 0.43f, 0.50f, 0.90f);
     } else if (wt.conditionKey == "rain") {
-        cTop = D2D1::ColorF(0.15f, 0.24f, 0.38f, 0.90f);
-        cBot = D2D1::ColorF(0.26f, 0.38f, 0.52f, 0.85f);
+        cTop = D2D1::ColorF(0.15f, 0.22f, 0.28f, 0.95f);
+        cBot = D2D1::ColorF(0.21f, 0.29f, 0.36f, 0.92f);
+        darkStormClouds = true;
     } else if (wt.conditionKey == "thunderstorm" || wt.conditionKey == "thunderstorm-night") {
-        cTop = D2D1::ColorF(0.11f, 0.13f, 0.24f, 0.92f);
-        cBot = D2D1::ColorF(0.22f, 0.20f, 0.36f, 0.88f);
+        cTop = D2D1::ColorF(0.08f, 0.09f, 0.14f, 0.96f);
+        cBot = D2D1::ColorF(0.13f, 0.14f, 0.21f, 0.94f);
+        darkStormClouds = true;
     } else if (wt.conditionKey == "snow" || wt.conditionKey == "snow-night") {
-        cTop = D2D1::ColorF(0.30f, 0.46f, 0.64f, 0.88f);
-        cBot = D2D1::ColorF(0.56f, 0.68f, 0.82f, 0.82f);
+        cTop = D2D1::ColorF(0.29f, 0.38f, 0.47f, 0.94f);
+        cBot = D2D1::ColorF(0.41f, 0.51f, 0.60f, 0.90f);
     } else if (wt.conditionKey == "sandstorm") {
-        cTop = D2D1::ColorF(0.62f, 0.44f, 0.22f, 0.88f);
-        cBot = D2D1::ColorF(0.78f, 0.60f, 0.32f, 0.82f);
+        cTop = D2D1::ColorF(0.54f, 0.32f, 0.11f, 0.94f);
+        cBot = D2D1::ColorF(0.70f, 0.45f, 0.17f, 0.90f);
+    } else if (wt.conditionKey == "fog" || wt.conditionKey == "fog-night") {
+        cTop = D2D1::ColorF(0.30f, 0.35f, 0.40f, 0.94f);
+        cBot = D2D1::ColorF(0.40f, 0.45f, 0.51f, 0.90f);
     } else if (wt.conditionKey.find("night") != std::string::npos) {
-        cTop = D2D1::ColorF(0.06f, 0.09f, 0.20f, 0.92f);
-        cBot = D2D1::ColorF(0.14f, 0.20f, 0.38f, 0.86f);
+        cTop = D2D1::ColorF(0.05f, 0.07f, 0.16f, 0.96f);
+        cBot = D2D1::ColorF(0.12f, 0.17f, 0.32f, 0.92f);
+        if (wt.conditionKey == "clear-night") showClouds = false;
+        if (wt.conditionKey == "rain-night") darkStormClouds = true;
     }
 
     D2D1_GRADIENT_STOP stops[2] = { { 0.0f, cTop }, { 1.0f, cBot } };
-    fillRoundedLinearGradient(ctx, r, kR, D2D1::Point2F(x, y), D2D1::Point2F(x + w * 0.4f, y + h), stops, 2);
+    fillRoundedLinearGradient(ctx, r, kR, D2D1::Point2F(x, y), D2D1::Point2F(x + w * 0.15f, y + h), stops, 2);
 
-    // Clip animated clouds & weather particles cleanly to rounded card
     ComPtr<ID2D1Factory> fac;
     ctx->GetFactory(&fac);
     ComPtr<ID2D1RoundedRectangleGeometry> clipGeom;
@@ -1039,78 +1524,104 @@ void NativeCardHost::drawWeatherCard(
         clipped = true;
     }
 
-    // Soft drifting cloud puffs
-    for (int i = 0; i < 3; ++i) {
-        float drift = std::fmod(t * (7.0f + (float)i * 3.0f) + (float)i * 170.0f, w + 180.0f) - 90.0f;
-        float cy = y + 26.0f + (float)i * 32.0f;
-        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, wt.isDay ? 0.11f : 0.06f));
-        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + drift, cy), 86.0f + (float)i * 18.0f, 30.0f), brush);
+    // Feathered radial-gradient atmospheric cloud mist OR warm solar bloom (zero sharp ovals!)
+    if (wt.conditionKey == "sunny") {
+        drawRadialGlowEllipse(ctx, x + w * 0.84f, y + 18.0f, 165.0f, 98.0f, D2D1::ColorF(1.0f, 0.92f, 0.62f, 0.28f), D2D1::ColorF(0.95f, 0.88f, 0.72f, 0.09f));
+    } else if (showClouds) {
+        D2D1_COLOR_F cloudInner = darkStormClouds
+            ? D2D1::ColorF(0.04f, 0.06f, 0.10f, 0.42f)
+            : (wt.conditionKey == "sandstorm"
+                ? D2D1::ColorF(0.98f, 0.78f, 0.50f, 0.24f)
+                : D2D1::ColorF(0.92f, 0.96f, 1.0f, wt.isDay ? 0.22f : 0.12f));
+        D2D1_COLOR_F cloudMid = D2D1::ColorF(cloudInner.r, cloudInner.g, cloudInner.b, cloudInner.a * 0.45f);
+
+        float d1 = std::sin(t * 0.18f) * 34.0f;
+        float d2 = std::cos(t * 0.14f + 1.4f) * 30.0f;
+        float d3 = std::sin(t * 0.22f + 2.8f) * 26.0f;
+        drawRadialGlowEllipse(ctx, x + w * 0.22f + d1, y + 20.0f, 185.0f, 68.0f, cloudInner, cloudMid);
+        drawRadialGlowEllipse(ctx, x + w * 0.78f - d2, y + h - 14.0f, 175.0f, 66.0f, cloudInner, cloudMid);
+        drawRadialGlowEllipse(ctx, x + w * 0.48f + d3, y + h * 0.52f, 145.0f, 58.0f, cloudMid, D2D1::ColorF(cloudMid.r, cloudMid.g, cloudMid.b, cloudMid.a * 0.35f));
     }
 
     // Live 60fps deterministic particle FX
     if (wt.conditionKey.find("rain") != std::string::npos || wt.conditionKey.find("thunderstorm") != std::string::npos) {
-        brush->SetColor(D2D1::ColorF(0.84f, 0.94f, 1.0f, 0.45f));
-        for (int i = 0; i < 34; ++i) {
+        for (int i = 0; i < 38; ++i) {
             float seed = (float)i * 37.7f;
-            float speed = 155.0f + std::fmod(seed * 13.0f, 95.0f);
-            float py = std::fmod(t * speed + seed * 19.0f, h + 24.0f) - 12.0f;
-            float px = std::fmod(seed * 29.0f - py * 0.22f + w * 4.0f, w);
-            ctx->DrawLine(D2D1::Point2F(x + px, y + py), D2D1::Point2F(x + px - 2.2f, y + py + 10.5f), brush, 1.15f);
+            float speed = 165.0f + std::fmod(seed * 13.0f, 105.0f);
+            float py = std::fmod(t * speed + seed * 19.0f, h + 28.0f) - 14.0f;
+            float px = std::fmod(seed * 29.0f - py * 0.20f + w * 4.0f, w);
+            float alpha = 0.22f + 0.32f * (float)(i % 3) * 0.5f;
+            brush->SetColor(D2D1::ColorF(0.86f, 0.94f, 1.0f, alpha));
+            ctx->DrawLine(D2D1::Point2F(x + px, y + py), D2D1::Point2F(x + px - 2.0f, y + py + 11.5f), brush, 1.1f, roundStroke.Get());
         }
-        // Periodic subtle lightning flash on thunderstorm
         if (wt.conditionKey.find("thunderstorm") != std::string::npos) {
             float phase = std::fmod(t, 4.3f);
             if ((phase > 2.80f && phase < 2.88f) || (phase > 2.94f && phase < 3.00f)) {
-                brush->SetColor(D2D1::ColorF(0.92f, 0.90f, 1.0f, 0.28f));
+                brush->SetColor(D2D1::ColorF(0.92f, 0.88f, 1.0f, 0.24f));
                 ctx->FillRectangle(r, brush);
             }
         }
     } else if (wt.conditionKey.find("snow") != std::string::npos) {
-        for (int i = 0; i < 28; ++i) {
+        for (int i = 0; i < 30; ++i) {
             float seed = (float)i * 53.3f;
-            float py = std::fmod(t * (28.0f + std::fmod(seed, 22.0f)) + seed * 11.0f, h + 12.0f) - 6.0f;
-            float px = std::fmod(seed * 41.0f, w) + std::sin(t * 1.8f + seed) * 7.0f;
-            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.55f + 0.35f * std::sin(seed)));
-            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + px, y + py), 2.1f, 2.1f), brush);
+            float py = std::fmod(t * (26.0f + std::fmod(seed, 20.0f)) + seed * 11.0f, h + 14.0f) - 7.0f;
+            float px = std::fmod(seed * 41.0f, w) + std::sin(t * 1.7f + seed) * 8.0f;
+            float rad = 1.4f + (float)(i % 3) * 0.65f;
+            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.45f + 0.35f * (0.5f + 0.5f * std::sin(seed))));
+            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + px, y + py), rad, rad), brush);
+        }
+    } else if (wt.conditionKey == "sandstorm") {
+        for (int i = 0; i < 28; ++i) {
+            float seed = (float)i * 43.1f;
+            float px = std::fmod(t * (190.0f + std::fmod(seed, 90.0f)) + seed * 17.0f, w + 40.0f) - 20.0f;
+            float py = std::fmod(seed * 27.0f, h);
+            brush->SetColor(D2D1::ColorF(0.99f, 0.86f, 0.54f, 0.36f));
+            ctx->DrawLine(D2D1::Point2F(x + px, y + py), D2D1::Point2F(x + px + 16.0f, y + py + 2.2f), brush, 1.05f, roundStroke.Get());
         }
     } else if (wt.conditionKey == "clear-night" || wt.conditionKey == "cloudy-night") {
-        for (int i = 0; i < 26; ++i) {
+        for (int i = 0; i < 28; ++i) {
             float seed = (float)i * 67.1f;
             float px = std::fmod(seed * 47.0f, w - 20.0f) + 10.0f;
-            float py = std::fmod(seed * 23.0f, h * 0.72f) + 8.0f;
-            float tw = 0.35f + 0.55f * (0.5f + 0.5f * std::sin(t * (1.8f + std::fmod(seed, 2.2f)) + seed));
+            float py = std::fmod(seed * 23.0f, h * 0.78f) + 8.0f;
+            float tw = 0.25f + 0.65f * (0.5f + 0.5f * std::sin(t * (1.7f + std::fmod(seed, 2.2f)) + seed));
             brush->SetColor(D2D1::ColorF(0.96f, 0.98f, 1.0f, tw));
-            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + px, y + py), 1.35f, 1.35f), brush);
+            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + px, y + py), 1.25f, 1.25f), brush);
         }
     }
 
     if (clipped) ctx->PopLayer();
 
-    // Specular rim border
+    // Soft glass rim + top specular hairline
     brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f));
     ctx->DrawRoundedRectangle(D2D1::RoundedRect(r, kR, kR), brush, 0.95f);
 
-    // Left: Location + Hero Temperature
+    // Left: Location + Shadowed 52pt Light Temperature
     std::wstring locW = utf8_to_wide(wt.location);
+    brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.28f));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.titleFormat, brush, locW, D2D1::RectF(x + 22.0f, y + 17.5f, x + w * 0.62f, y + 42.0f));
     brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
-    drawEllipsizedLine(ctx, res.dwriteFactory, res.titleFormat, brush, locW, D2D1::RectF(x + 18.0f, y + 16.0f, x + w * 0.62f, y + 42.0f));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.titleFormat, brush, locW, D2D1::RectF(x + 22.0f, y + 16.0f, x + w * 0.62f, y + 41.0f));
 
     char tempBuf[32];
     std::snprintf(tempBuf, sizeof(tempBuf), "%.0f°", std::round(wt.temp));
     std::wstring tempW = utf8_to_wide(tempBuf);
     IDWriteTextFormat* bigFmt = res.heroTempFormat ? res.heroTempFormat : res.metricFormat;
+    brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.26f));
+    ctx->DrawText(tempW.c_str(), (UINT32)tempW.size(), bigFmt, D2D1::RectF(x + 20.0f, y + 46.0f, x + 210.0f, y + h - 4.0f), brush);
     brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f));
-    ctx->DrawText(tempW.c_str(), (UINT32)tempW.size(), bigFmt, D2D1::RectF(x + 16.0f, y + 44.0f, x + 190.0f, y + h - 10.0f), brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+    ctx->DrawText(tempW.c_str(), (UINT32)tempW.size(), bigFmt, D2D1::RectF(x + 20.0f, y + 44.0f, x + 210.0f, y + h - 6.0f), brush);
 
-    // Right: Crisp Vector Weather Icon + Condition + H/L
-    drawWeatherVectorIcon(ctx, brush, wt.conditionKey, x + w - 42.0f, y + 42.0f, 1.25f);
+    // Right: Crisp Bezier Weather Icon + Shadowed Condition & H/L
+    drawWeatherVectorIcon(ctx, brush, roundStroke.Get(), wt.conditionKey, x + w - 42.0f, y + 38.0f, 1.15f, t);
 
     std::wstring condW = utf8_to_wide(wt.condition);
     float cw = 0.0f;
     measureTextH(res.dwriteFactory, res.bodyFormat, condW, w * 0.45f, &cw);
-    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f));
-    float condLeft = std::max(x + w * 0.48f, x + w - 18.0f - std::min(cw + 4.0f, w * 0.46f));
-    drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, condW, D2D1::RectF(condLeft, y + h - 52.0f, x + w - 18.0f, y + h - 30.0f));
+    float condLeft = std::max(x + w * 0.48f, x + w - 22.0f - std::min(cw + 4.0f, w * 0.46f));
+    brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.28f));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, condW, D2D1::RectF(condLeft, y + h - 50.5f, x + w - 22.0f, y + h - 28.0f));
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.97f));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, condW, D2D1::RectF(condLeft, y + h - 52.0f, x + w - 22.0f, y + h - 30.0f));
 
     if (wt.hasHighLow) {
         char hlBuf[48];
@@ -1118,13 +1629,15 @@ void NativeCardHost::drawWeatherCard(
         std::wstring hlW = utf8_to_wide(hlBuf);
         float hlw = 0.0f;
         measureTextH(res.dwriteFactory, res.captionFormat, hlW, 180.0f, &hlw);
-        brush->SetColor(D2D1::ColorF(0.95f, 0.98f, 1.0f, 0.84f));
-        ctx->DrawText(hlW.c_str(), (UINT32)hlW.size(), res.captionFormat, D2D1::RectF(x + w - 18.0f - hlw - 2.0f, y + h - 29.0f, x + w - 16.0f, y + h - 10.0f), brush);
+        brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.25f));
+        ctx->DrawText(hlW.c_str(), (UINT32)hlW.size(), res.captionFormat, D2D1::RectF(x + w - 22.0f - hlw - 2.0f, y + h - 28.5f, x + w - 18.0f, y + h - 9.0f), brush);
+        brush->SetColor(D2D1::ColorF(0.96f, 0.98f, 1.0f, 0.90f));
+        ctx->DrawText(hlW.c_str(), (UINT32)hlW.size(), res.captionFormat, D2D1::RectF(x + w - 22.0f - hlw - 2.0f, y + h - 30.0f, x + w - 18.0f, y + h - 10.0f), brush);
     }
 }
 
 // =============================================================================
-// 2. SYSTEM SLIDER CARD (Interactive Volume / Brightness Control Center Glass)
+// 2. SYSTEM SLIDER CARD (Monochrome Vector Speaker/Sun + Specular Glass Rail)
 // =============================================================================
 void NativeCardHost::drawSliderCard(
     ID2D1DeviceContext* ctx,
@@ -1138,30 +1651,37 @@ void NativeCardHost::drawSliderCard(
 ) const {
     const auto& sl = c.slider;
     auto* brush = res.brush;
+    auto roundStroke = makeRoundStroke(ctx);
     D2D1_RECT_F r = D2D1::RectF(x, y, x + w, y + h);
-    drawGlassCardShell(ctx, brush, r, 16.0f);
+    drawGlassCardShell(ctx, brush, r, 18.0f);
 
     bool isBright = (sl.type == "brightness");
     bool isMuted = (!isBright && (sl.muted || sl.level <= 0));
     bool iconHover = isHitHovered(cardIdx, HitRegion::ActionType::SliderMuteToggle);
 
-    // Left Circular Icon Button (Speaker / Sun)
-    D2D1_RECT_F iconR = D2D1::RectF(x + 14.0f, y + 19.0f, x + 52.0f, y + 57.0f);
+    // Left Circular Glass Icon Button
+    D2D1_RECT_F iconR = D2D1::RectF(x + 14.0f, y + 19.0f, x + 54.0f, y + 59.0f);
+    float icx = (iconR.left + iconR.right) * 0.5f;
+    float icy = (iconR.top + iconR.bottom) * 0.5f;
     brush->SetColor(isMuted
-        ? D2D1::ColorF(0.95f, 0.36f, 0.44f, iconHover ? 0.34f : 0.24f)
-        : (isBright ? D2D1::ColorF(1.0f, 0.78f, 0.24f, 0.22f) : D2D1::ColorF(0.32f, 0.72f, 1.0f, iconHover ? 0.30f : 0.20f)));
-    ctx->FillRoundedRectangle(D2D1::RoundedRect(iconR, 19.0f, 19.0f), brush);
-    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f));
-    ctx->DrawRoundedRectangle(D2D1::RoundedRect(iconR, 19.0f, 19.0f), brush, 0.85f);
+        ? D2D1::ColorF(0.95f, 0.34f, 0.44f, iconHover ? 0.34f : 0.24f)
+        : (isBright ? D2D1::ColorF(1.0f, 0.78f, 0.24f, 0.20f) : D2D1::ColorF(0.28f, 0.68f, 0.98f, iconHover ? 0.30f : 0.20f)));
+    ctx->FillRoundedRectangle(D2D1::RoundedRect(iconR, 20.0f, 20.0f), brush);
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, iconHover ? 0.28f : 0.16f));
+    ctx->DrawRoundedRectangle(D2D1::RoundedRect(iconR, 20.0f, 20.0f), brush, 0.85f);
 
-    std::wstring ico = isBright ? L"☀" : (isMuted ? L"🔇" : (sl.level < 40 ? L"🔉" : L"🔊"));
-    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
-    ctx->DrawText(ico.c_str(), (UINT32)ico.size(), res.titleFormat, D2D1::RectF(iconR.left + 8.0f, iconR.top + 7.0f, iconR.right, iconR.bottom), brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+    if (isBright) {
+        brush->SetColor(D2D1::ColorF(1.0f, 0.90f, 0.52f, 0.98f));
+        drawSunVectorIcon(ctx, brush, roundStroke.Get(), icx, icy, 9.2f);
+    } else {
+        brush->SetColor(isMuted ? D2D1::ColorF(1.0f, 0.68f, 0.74f, 0.98f) : D2D1::ColorF(0.95f, 0.98f, 1.0f, 0.98f));
+        drawSpeakerVectorIcon(ctx, brush, roundStroke.Get(), icx, icy, sl.level, isMuted);
+    }
 
-    // Label + Live Percentage
+    // Label + Crisp Right-Aligned Readout
     std::wstring titleW = isBright ? L"Display Brightness" : L"System Volume";
-    brush->SetColor(D2D1::ColorF(0.92f, 0.95f, 1.0f, 0.88f));
-    ctx->DrawText(titleW.c_str(), (UINT32)titleW.size(), res.captionFormat, D2D1::RectF(x + 62.0f, y + 15.0f, x + w - 70.0f, y + 34.0f), brush);
+    brush->SetColor(D2D1::ColorF(0.90f, 0.94f, 1.0f, 0.86f));
+    ctx->DrawText(titleW.c_str(), (UINT32)titleW.size(), res.captionFormat, D2D1::RectF(x + 64.0f, y + 15.0f, x + w - 76.0f, y + 34.0f), brush);
 
     char pctBuf[24];
     if (isMuted) std::snprintf(pctBuf, sizeof(pctBuf), "Muted");
@@ -1172,35 +1692,41 @@ void NativeCardHost::drawSliderCard(
     brush->SetColor(isMuted ? D2D1::ColorF(1.0f, 0.56f, 0.62f, 0.96f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
     ctx->DrawText(pctW.c_str(), (UINT32)pctW.size(), res.bodyFormat, D2D1::RectF(x + w - 18.0f - pw - 2.0f, y + 13.0f, x + w - 16.0f, y + 34.0f), brush);
 
-    // Tactile Slider Track
-    D2D1_RECT_F tr = D2D1::RectF(x + 62.0f, y + 41.0f, x + w - 18.0f, y + 53.0f);
+    // Inset Frosted Slider Track
+    D2D1_RECT_F tr = D2D1::RectF(x + 64.0f, y + 42.0f, x + w - 18.0f, y + 52.0f);
+    brush->SetColor(D2D1::ColorF(0.02f, 0.03f, 0.06f, 0.34f));
+    ctx->FillRoundedRectangle(D2D1::RoundedRect(tr, 5.0f, 5.0f), brush);
     brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
-    ctx->FillRoundedRectangle(D2D1::RoundedRect(tr, 6.0f, 6.0f), brush);
+    ctx->DrawRoundedRectangle(D2D1::RoundedRect(tr, 5.0f, 5.0f), brush, 0.8f);
 
     float frac = isMuted ? 0.0f : (float)std::clamp(sl.level, 0, 100) / 100.0f;
     float fillRight = tr.left + (tr.right - tr.left) * frac;
-    if (fillRight > tr.left + 3.0f) {
+    if (fillRight > tr.left + 4.0f) {
         D2D1_RECT_F fr = D2D1::RectF(tr.left, tr.top, fillRight, tr.bottom);
         D2D1_GRADIENT_STOP stops[2] = {
-            { 0.0f, isBright ? D2D1::ColorF(0.98f, 0.72f, 0.22f, 0.95f) : D2D1::ColorF(0.24f, 0.66f, 0.98f, 0.95f) },
-            { 1.0f, isBright ? D2D1::ColorF(1.00f, 0.90f, 0.48f, 0.98f) : D2D1::ColorF(0.56f, 0.88f, 1.00f, 0.98f) }
+            { 0.0f, isBright ? D2D1::ColorF(0.98f, 0.72f, 0.20f, 0.95f) : D2D1::ColorF(0.20f, 0.62f, 0.98f, 0.95f) },
+            { 1.0f, isBright ? D2D1::ColorF(1.00f, 0.92f, 0.54f, 0.99f) : D2D1::ColorF(0.56f, 0.90f, 1.00f, 0.99f) }
         };
-        fillRoundedLinearGradient(ctx, fr, 6.0f, D2D1::Point2F(fr.left, fr.top), D2D1::Point2F(fr.right, fr.top), stops, 2);
+        fillRoundedLinearGradient(ctx, fr, 5.0f, D2D1::Point2F(fr.left, fr.top), D2D1::Point2F(fr.right, fr.top), stops, 2);
     }
 
-    // Glowing Glass Thumb
+    // Specular Glass Thumb with accent center pip
     float thumbX = tr.left + (tr.right - tr.left) * frac;
     float thumbY = (tr.top + tr.bottom) * 0.5f;
-    bool trackHover = isHitHovered(cardIdx, HitRegion::ActionType::SliderTrack);
-    float thumbR = (m_draggingSliderIdx >= 0 || trackHover) ? 9.2f : 8.0f;
-    brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.26f));
-    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumbX, thumbY + 1.5f), thumbR + 1.0f, thumbR + 1.0f), brush);
-    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
+    bool active = (m_draggingSliderIdx >= 0) || isHitHovered(cardIdx, HitRegion::ActionType::SliderTrack);
+    float thumbR = active ? 9.6f : 8.2f;
+    brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.30f));
+    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumbX, thumbY + 1.6f), thumbR + 1.0f, thumbR + 1.0f), brush);
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f));
     ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumbX, thumbY), thumbR, thumbR), brush);
+    brush->SetColor(isBright ? D2D1::ColorF(0.98f, 0.72f, 0.18f, active ? 0.95f : 0.72f)
+                             : (isMuted ? D2D1::ColorF(0.95f, 0.36f, 0.44f, 0.85f)
+                                        : D2D1::ColorF(0.24f, 0.66f, 0.98f, active ? 0.95f : 0.72f)));
+    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumbX, thumbY), active ? 3.2f : 2.5f, active ? 3.2f : 2.5f), brush);
 }
 
 // =============================================================================
-// 3. LOCATION CARD (3x3 Stitched OpenStreetMap Tiles + Red Pin + Zoom/Maps Pill)
+// 3. LOCATION CARD (Bezier Teardrop Pin + Segmented Vector Map Controls)
 // =============================================================================
 void NativeCardHost::drawLocationCard(
     ID2D1DeviceContext* ctx,
@@ -1210,18 +1736,18 @@ void NativeCardHost::drawLocationCard(
     float y,
     float w,
     float h,
-    const CardRenderResources& res
+    const CardRenderResources& res,
+    float t
 ) const {
     const auto& loc = c.location;
     auto* brush = res.brush;
+    auto roundStroke = makeRoundStroke(ctx);
     D2D1_RECT_F r = D2D1::RectF(x, y, x + w, y + h);
-    constexpr float kR = 16.0f;
+    constexpr float kR = 18.0f;
 
-    // Fallback dark map base while tiles stream in
-    brush->SetColor(D2D1::ColorF(0.08f, 0.12f, 0.18f, 0.88f));
-    ctx->FillRoundedRectangle(D2D1::RoundedRect(r, kR, kR), brush);
+    // Animated dark shimmer backdrop while OSM tiles stream in
+    drawShimmerRect(ctx, r, kR, t, D2D1::ColorF(0.08f, 0.12f, 0.18f, 0.90f));
 
-    // Slippy-map tile projection for (lat, lon) at loc.zoom
     int z = std::clamp(loc.zoom, 11, 18);
     double n = (double)(1 << z);
     double latRad = std::clamp(loc.lat, -85.0511, 85.0511) * kPi / 180.0;
@@ -1244,8 +1770,8 @@ void NativeCardHost::drawLocationCard(
         clipped = true;
     }
 
-    // Subtle radar grid placeholder underneath tiles
-    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.06f));
+    // Subtle radar grid while tiles load
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.05f));
     for (float gx = x + 32.0f; gx < x + w; gx += 32.0f) {
         ctx->DrawLine(D2D1::Point2F(gx, y), D2D1::Point2F(gx, y + h), brush, 0.7f);
     }
@@ -1267,85 +1793,90 @@ void NativeCardHost::drawLocationCard(
 
                 float drawX = centerX - fracX * kTileSize + (float)dx * kTileSize;
                 float drawY = centerY - fracY * kTileSize + (float)dy * kTileSize;
-                if (drawX + kTileSize < x || drawX > x + w || drawY + kTileSize < y || drawY > y + h) {
-                    continue;
-                }
+                if (drawX + kTileSize < x || drawX > x + w || drawY + kTileSize < y || drawY > y + h) continue;
 
                 char urlBuf[128];
                 std::snprintf(urlBuf, sizeof(urlBuf), "https://tile.openstreetmap.org/%d/%d/%d.png", z, tx, ty);
                 if (ID2D1Bitmap* tile = res.imageCache->getOrRequest(urlBuf, ctx)) {
-                    ctx->DrawBitmap(
-                        tile,
-                        D2D1::RectF(drawX, drawY, drawX + kTileSize, drawY + kTileSize),
-                        1.0f,
-                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
-                    );
+                    ctx->DrawBitmap(tile, D2D1::RectF(drawX, drawY, drawX + kTileSize, drawY + kTileSize), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                 }
             }
         }
     }
 
-    // Google Maps Red Teardrop Pin centered at exact coordinates
-    brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.36f));
-    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(centerX, centerY + 1.5f), 6.0f, 2.2f), brush);
-    brush->SetColor(D2D1::ColorF(0.92f, 0.26f, 0.21f, 0.98f));
-    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(centerX, centerY - 18.0f), 10.5f, 10.5f), brush);
-    // Pin tip triangle
-    if (fac) {
-        ComPtr<ID2D1PathGeometry> pinPath;
-        if (SUCCEEDED(fac->CreatePathGeometry(&pinPath))) {
-            ComPtr<ID2D1GeometrySink> sink;
-            if (SUCCEEDED(pinPath->Open(&sink))) {
-                sink->BeginFigure(D2D1::Point2F(centerX - 9.0f, centerY - 13.0f), D2D1_FIGURE_BEGIN_FILLED);
-                sink->AddLine(D2D1::Point2F(centerX, centerY));
-                sink->AddLine(D2D1::Point2F(centerX + 9.0f, centerY - 13.0f));
-                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-                sink->Close();
-                ctx->FillGeometry(pinPath.Get(), brush);
-            }
-        }
-    }
-    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
-    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(centerX, centerY - 18.0f), 4.0f, 4.0f), brush);
+    // Subtle top/bottom vignette to seat daylight tiles smoothly into the smoked glass HUD
+    D2D1_GRADIENT_STOP mapVig[3] = {
+        { 0.0f, D2D1::ColorF(0.03f, 0.05f, 0.09f, 0.26f) },
+        { 0.28f, D2D1::ColorF(0.03f, 0.05f, 0.09f, 0.00f) },
+        { 1.0f, D2D1::ColorF(0.03f, 0.05f, 0.09f, 0.22f) }
+    };
+    fillRoundedLinearGradient(ctx, r, kR, D2D1::Point2F(x, y), D2D1::Point2F(x, y + h), mapVig, 3);
+
+    // Smooth Bezier Teardrop Pin
+    drawTeardropPin(ctx, brush, centerX, centerY, 1.0f);
 
     if (clipped) ctx->PopLayer();
 
-    // Outer glass border
-    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.24f));
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.26f));
     ctx->DrawRoundedRectangle(D2D1::RoundedRect(r, kR, kR), brush, 0.95f);
 
-    // Top-left Frosted Location Pill (click opens Google Maps)
+    // Top-left Frosted Location Pill with vector mini-pin & external arrow (zero emoji!)
     bool pillHov = isHitHovered(cardIdx, HitRegion::ActionType::OpenUrl);
-    D2D1_RECT_F pillR = D2D1::RectF(x + 12.0f, y + 12.0f, x + std::min(w - 24.0f, 260.0f), y + 42.0f);
-    brush->SetColor(D2D1::ColorF(0.06f, 0.08f, 0.14f, pillHov ? 0.86f : 0.74f));
+    D2D1_RECT_F pillR = D2D1::RectF(x + 12.0f, y + 12.0f, x + std::min(w - 24.0f, 268.0f), y + 42.0f);
+    brush->SetColor(D2D1::ColorF(0.06f, 0.08f, 0.14f, pillHov ? 0.88f : 0.78f));
     ctx->FillRoundedRectangle(D2D1::RoundedRect(pillR, 15.0f, 15.0f), brush);
-    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, pillHov ? 0.34f : 0.18f));
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, pillHov ? 0.36f : 0.20f));
     ctx->DrawRoundedRectangle(D2D1::RoundedRect(pillR, 15.0f, 15.0f), brush, 0.85f);
 
-    std::wstring labelW = L"📍 " + utf8_to_wide(loc.title) + L"  ↗";
+    drawTeardropPin(ctx, brush, pillR.left + 16.0f, pillR.top + 22.0f, 0.45f);
     brush->SetColor(D2D1::ColorF(0.98f, 0.99f, 1.0f, 0.96f));
-    drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, labelW, D2D1::RectF(pillR.left + 12.0f, pillR.top + 6.5f, pillR.right - 10.0f, pillR.bottom));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(loc.title), D2D1::RectF(pillR.left + 27.0f, pillR.top + 6.5f, pillR.right - 24.0f, pillR.bottom));
+    brush->SetColor(D2D1::ColorF(0.84f, 0.90f, 0.98f, 0.85f));
+    drawExternalLinkIcon(ctx, brush, roundStroke.Get(), pillR.right - 14.0f, pillR.top + 15.0f, 8.5f);
 
-    // Bottom-right Zoom & Recenter glass controls
+    // Bottom-right Apple Segmented Zoom Control (+ / -) + Circular Recenter Button
     float bx = x + w - 42.0f;
-    float by = y + h - 102.0f;
-    auto drawBtn = [&](float top, const wchar_t* glyph, HitRegion::ActionType t) {
-        bool hov = isHitHovered(cardIdx, t);
-        D2D1_RECT_F br = D2D1::RectF(bx, top, bx + 30.0f, top + 28.0f);
-        brush->SetColor(D2D1::ColorF(0.06f, 0.08f, 0.14f, hov ? 0.88f : 0.72f));
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(br, 8.0f, 8.0f), brush);
-        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, hov ? 0.32f : 0.16f));
-        ctx->DrawRoundedRectangle(D2D1::RoundedRect(br, 8.0f, 8.0f), brush, 0.85f);
-        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f));
-        ctx->DrawText(glyph, (UINT32)wcslen(glyph), res.bodyFormat, D2D1::RectF(br.left + 9.0f, br.top + 4.0f, br.right, br.bottom), brush);
-    };
-    drawBtn(by, L"+", HitRegion::ActionType::MapZoomIn);
-    drawBtn(by + 30.0f, L"−", HitRegion::ActionType::MapZoomOut);
-    drawBtn(by + 62.0f, L"⌖", HitRegion::ActionType::MapRecenter);
+    float by = y + h - 104.0f;
+    D2D1_RECT_F zoomStack = D2D1::RectF(bx, by, bx + 30.0f, by + 56.0f);
+    brush->SetColor(D2D1::ColorF(0.06f, 0.08f, 0.14f, 0.78f));
+    ctx->FillRoundedRectangle(D2D1::RoundedRect(zoomStack, 10.0f, 10.0f), brush);
+    if (isHitHovered(cardIdx, HitRegion::ActionType::MapZoomIn)) {
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx, by, bx + 30.0f, by + 28.0f), 10.0f, 10.0f), brush);
+    } else if (isHitHovered(cardIdx, HitRegion::ActionType::MapZoomOut)) {
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx, by + 28.0f, bx + 30.0f, by + 56.0f), 10.0f, 10.0f), brush);
+    }
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f));
+    ctx->DrawRoundedRectangle(D2D1::RoundedRect(zoomStack, 10.0f, 10.0f), brush, 0.85f);
+    ctx->DrawLine(D2D1::Point2F(bx + 5.0f, by + 28.0f), D2D1::Point2F(bx + 25.0f, by + 28.0f), brush, 0.8f);
+
+    // Crisp vector '+' and '-'
+    brush->SetColor(D2D1::ColorF(0.98f, 0.99f, 1.0f, 0.96f));
+    float cxB = bx + 15.0f;
+    ctx->DrawLine(D2D1::Point2F(cxB - 4.5f, by + 14.0f), D2D1::Point2F(cxB + 4.5f, by + 14.0f), brush, 1.8f, roundStroke.Get());
+    ctx->DrawLine(D2D1::Point2F(cxB, by + 9.5f), D2D1::Point2F(cxB, by + 18.5f), brush, 1.8f, roundStroke.Get());
+    ctx->DrawLine(D2D1::Point2F(cxB - 4.5f, by + 42.0f), D2D1::Point2F(cxB + 4.5f, by + 42.0f), brush, 1.8f, roundStroke.Get());
+
+    // Recenter Crosshair Button
+    bool recHov = isHitHovered(cardIdx, HitRegion::ActionType::MapRecenter);
+    D2D1_RECT_F recR = D2D1::RectF(bx, by + 64.0f, bx + 30.0f, by + 92.0f);
+    brush->SetColor(D2D1::ColorF(0.06f, 0.08f, 0.14f, recHov ? 0.90f : 0.78f));
+    ctx->FillRoundedRectangle(D2D1::RoundedRect(recR, 10.0f, 10.0f), brush);
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, recHov ? 0.34f : 0.18f));
+    ctx->DrawRoundedRectangle(D2D1::RoundedRect(recR, 10.0f, 10.0f), brush, 0.85f);
+    float rcy = by + 78.0f;
+    brush->SetColor(D2D1::ColorF(0.98f, 0.99f, 1.0f, 0.96f));
+    ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cxB, rcy), 4.8f, 4.8f), brush, 1.5f);
+    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cxB, rcy), 1.6f, 1.6f), brush);
+    ctx->DrawLine(D2D1::Point2F(cxB, rcy - 7.4f), D2D1::Point2F(cxB, rcy - 4.8f), brush, 1.5f, roundStroke.Get());
+    ctx->DrawLine(D2D1::Point2F(cxB, rcy + 4.8f), D2D1::Point2F(cxB, rcy + 7.4f), brush, 1.5f, roundStroke.Get());
+    ctx->DrawLine(D2D1::Point2F(cxB - 7.4f, rcy), D2D1::Point2F(cxB - 4.8f, rcy), brush, 1.5f, roundStroke.Get());
+    ctx->DrawLine(D2D1::Point2F(cxB + 4.8f, rcy), D2D1::Point2F(cxB + 7.4f, rcy), brush, 1.5f, roundStroke.Get());
 }
 
 // =============================================================================
-// 4. GOOGLE CALENDAR CARD (Agenda / Created / Updated / Deleted / Availability)
+// 4. GOOGLE CALENDAR CARD (Apple Two-Tone Date Tiles + Vector Meet/Status Icons)
 // =============================================================================
 void NativeCardHost::drawCalendarCard(
     ID2D1DeviceContext* ctx,
@@ -1359,10 +1890,10 @@ void NativeCardHost::drawCalendarCard(
 ) const {
     const auto& cal = c.calendar;
     auto* brush = res.brush;
+    auto roundStroke = makeRoundStroke(ctx);
     D2D1_RECT_F r = D2D1::RectF(x, y, x + w, y + h);
-    drawGlassCardShell(ctx, brush, r, 16.0f);
+    drawGlassCardShell(ctx, brush, r, 18.0f);
 
-    // Header: Brand icon + title + Open Calendar button
     float textLeft = x + 16.0f;
     if (res.iconCache) {
         if (ID2D1Bitmap* ico = res.iconCache->resolveConnectorIcon("", "google_calendar")) {
@@ -1372,25 +1903,37 @@ void NativeCardHost::drawCalendarCard(
     }
 
     std::string headerTitle = "Calendar · " + cal.label;
-    D2D1_COLOR_F accentCol = D2D1::ColorF(0.32f, 0.70f, 1.0f, 0.95f);
-    if (cal.mode == "created") { headerTitle = "Event Scheduled ✓"; accentCol = D2D1::ColorF(0.24f, 0.84f, 0.56f, 0.98f); }
+    D2D1_COLOR_F accentCol = D2D1::ColorF(0.34f, 0.72f, 1.0f, 0.98f);
+    bool showCheck = false;
+    if (cal.mode == "created") { headerTitle = "Event Scheduled"; accentCol = D2D1::ColorF(0.24f, 0.86f, 0.56f, 0.98f); showCheck = true; }
     else if (cal.mode == "updated") { headerTitle = "Event Updated"; accentCol = D2D1::ColorF(0.98f, 0.74f, 0.24f, 0.98f); }
     else if (cal.mode == "deleted") { headerTitle = "Event Cancelled"; accentCol = D2D1::ColorF(0.98f, 0.42f, 0.48f, 0.98f); }
     else if (cal.mode == "availability") {
         headerTitle = cal.isFree ? "Available · Free Slot" : "Schedule Conflict";
-        accentCol = cal.isFree ? D2D1::ColorF(0.24f, 0.84f, 0.56f, 0.98f) : D2D1::ColorF(0.98f, 0.42f, 0.48f, 0.98f);
+        accentCol = cal.isFree ? D2D1::ColorF(0.24f, 0.86f, 0.56f, 0.98f) : D2D1::ColorF(0.98f, 0.42f, 0.48f, 0.98f);
+        showCheck = cal.isFree;
     }
 
+    if (showCheck) {
+        brush->SetColor(D2D1::ColorF(accentCol.r, accentCol.g, accentCol.b, 0.22f));
+        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(textLeft + 8.0f, y + 23.0f), 8.5f, 8.5f), brush);
+        brush->SetColor(accentCol);
+        drawCheckIcon(ctx, brush, roundStroke.Get(), textLeft + 8.0f, y + 23.0f, 8.5f, 1.7f);
+        textLeft += 22.0f;
+    }
     brush->SetColor(accentCol);
-    drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(headerTitle), D2D1::RectF(textLeft, y + 13.0f, x + w - 126.0f, y + 35.0f));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(headerTitle), D2D1::RectF(textLeft, y + 13.0f, x + w - 122.0f, y + 35.0f));
 
-    // Open Calendar pill
+    // Top-right Open Calendar pill (optically centered + vector arrow)
     bool openHov = isHitHovered(cardIdx, HitRegion::ActionType::OpenUrl, 0, "https://calendar.google.com");
-    D2D1_RECT_F openR = D2D1::RectF(x + w - 118.0f, y + 11.0f, x + w - 12.0f, y + 36.0f);
+    D2D1_RECT_F openR = D2D1::RectF(x + w - 114.0f, y + 11.0f, x + w - 12.0f, y + 36.0f);
     brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, openHov ? 0.16f : 0.08f));
     ctx->FillRoundedRectangle(D2D1::RoundedRect(openR, 12.5f, 12.5f), brush);
-    brush->SetColor(D2D1::ColorF(0.94f, 0.97f, 1.0f, 0.90f));
-    ctx->DrawText(L"Calendar ↗", 10, res.captionFormat, D2D1::RectF(openR.left + 14.0f, openR.top + 4.5f, openR.right, openR.bottom), brush);
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, openHov ? 0.26f : 0.12f));
+    ctx->DrawRoundedRectangle(D2D1::RoundedRect(openR, 12.5f, 12.5f), brush, 0.8f);
+    brush->SetColor(D2D1::ColorF(0.94f, 0.97f, 1.0f, 0.92f));
+    drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, L"Calendar", openR, -6.0f);
+    drawExternalLinkIcon(ctx, brush, roundStroke.Get(), openR.right - 16.0f, (openR.top + openR.bottom) * 0.5f, 8.0f);
 
     brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f));
     ctx->DrawLine(D2D1::Point2F(x + 14.0f, y + 43.0f), D2D1::Point2F(x + w - 14.0f, y + 43.0f), brush, 0.85f);
@@ -1403,7 +1946,7 @@ void NativeCardHost::drawCalendarCard(
         brush->SetColor(accentCol);
         ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(box.left, box.top + 10.0f, box.left + 3.5f, box.bottom - 10.0f), 1.8f, 1.8f), brush);
 
-        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.97f));
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
         drawEllipsizedLine(ctx, res.dwriteFactory, res.titleFormat, brush, utf8_to_wide(ev.summary), D2D1::RectF(box.left + 14.0f, box.top + 10.0f, box.right - 12.0f, box.top + 34.0f));
         std::string sub = ev.date;
         if (!ev.time.empty()) sub += (sub.empty() ? "" : " · ") + ev.time;
@@ -1412,11 +1955,12 @@ void NativeCardHost::drawCalendarCard(
         drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(sub), D2D1::RectF(box.left + 14.0f, box.top + 38.0f, box.right - 12.0f, box.top + 58.0f));
 
         if (!ev.meetLink.empty()) {
-            D2D1_RECT_F mb = D2D1::RectF(x + 14.0f, y + h - 44.0f, x + 152.0f, y + h - 12.0f);
-            brush->SetColor(D2D1::ColorF(0.20f, 0.74f, 0.50f, 0.28f));
+            D2D1_RECT_F mb = D2D1::RectF(x + 14.0f, y + h - 44.0f, x + 154.0f, y + h - 12.0f);
+            brush->SetColor(D2D1::ColorF(0.18f, 0.74f, 0.50f, 0.28f));
             ctx->FillRoundedRectangle(D2D1::RoundedRect(mb, 10.0f, 10.0f), brush);
             brush->SetColor(D2D1::ColorF(0.56f, 0.96f, 0.78f, 0.98f));
-            ctx->DrawText(L"Join Meet ↗", 11, res.captionFormat, D2D1::RectF(mb.left + 22.0f, mb.top + 7.5f, mb.right, mb.bottom), brush);
+            drawVideoCamIcon(ctx, brush, mb.left + 26.0f, (mb.top + mb.bottom) * 0.5f, 12.0f);
+            drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, L"Join Meet", mb, 10.0f);
         }
         return;
     }
@@ -1433,7 +1977,9 @@ void NativeCardHost::drawCalendarCard(
             D2D1_RECT_F cr = D2D1::RectF(x + 14.0f, curY, x + w - 14.0f, curY + 38.0f);
             brush->SetColor(D2D1::ColorF(0.96f, 0.34f, 0.44f, 0.14f));
             ctx->FillRoundedRectangle(D2D1::RoundedRect(cr, 10.0f, 10.0f), brush);
-            brush->SetColor(D2D1::ColorF(1.0f, 0.84f, 0.88f, 0.96f));
+            brush->SetColor(D2D1::ColorF(0.96f, 0.34f, 0.44f, 0.78f));
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cr.left, cr.top + 8.0f, cr.left + 3.0f, cr.bottom - 8.0f), 1.5f, 1.5f), brush);
+            brush->SetColor(D2D1::ColorF(1.0f, 0.86f, 0.90f, 0.96f));
             drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(cal.conflicts[i].summary + " · " + cal.conflicts[i].time), D2D1::RectF(cr.left + 12.0f, cr.top + 10.0f, cr.right - 12.0f, cr.bottom));
             curY += 44.0f;
         }
@@ -1443,60 +1989,84 @@ void NativeCardHost::drawCalendarCard(
             brush->SetColor(D2D1::ColorF(0.24f, 0.72f, 0.98f, bhov ? 0.34f : 0.22f));
             ctx->FillRoundedRectangle(D2D1::RoundedRect(bb, 10.0f, 10.0f), brush);
             brush->SetColor(D2D1::ColorF(0.76f, 0.93f, 1.0f, 0.98f));
-            drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide("Book suggested: " + cal.suggestedSlot), D2D1::RectF(bb.left + 14.0f, bb.top + 7.5f, bb.right - 14.0f, bb.bottom));
+            drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide("Book suggested: " + cal.suggestedSlot), bb);
         }
         return;
     }
 
-    // Agenda / Search Event Rows
     if (cal.events.empty()) {
         brush->SetColor(D2D1::ColorF(0.84f, 0.89f, 0.96f, 0.68f));
         ctx->DrawText(L"No scheduled events for this period.", 36, res.bodyFormat, D2D1::RectF(x + 16.0f, y + 58.0f, x + w - 16.0f, y + 86.0f), brush);
         return;
     }
 
+    static const D2D1_COLOR_F kEventAccents[] = {
+        D2D1::ColorF(0.28f, 0.68f, 0.98f, 0.95f),
+        D2D1::ColorF(0.24f, 0.84f, 0.56f, 0.95f),
+        D2D1::ColorF(0.74f, 0.50f, 0.98f, 0.95f),
+        D2D1::ColorF(0.98f, 0.70f, 0.24f, 0.95f),
+    };
+
     float curY = y + 48.0f;
     size_t shown = std::min<size_t>(cal.events.size(), 6);
     for (size_t i = 0; i < shown; ++i) {
         const auto& ev = cal.events[i];
         bool hov = isHitHovered(cardIdx, HitRegion::ActionType::OpenUrl, (int)i);
-        D2D1_RECT_F rowR = D2D1::RectF(x + 12.0f, curY, x + w - 12.0f, curY + 46.0f);
-        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, hov ? 0.11f : 0.05f));
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(rowR, 11.0f, 11.0f), brush);
+        D2D1_RECT_F rowR = D2D1::RectF(x + 12.0f, curY, x + w - 12.0f, curY + 52.0f);
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, hov ? 0.11f : 0.055f));
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(rowR, 12.0f, 12.0f), brush);
+        if (hov) {
+            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f));
+            ctx->DrawRoundedRectangle(D2D1::RoundedRect(rowR, 12.0f, 12.0f), brush, 0.8f);
+        }
 
-        // Mini Apple Date Pill on left
-        D2D1_RECT_F dateR = D2D1::RectF(rowR.left + 8.0f, rowR.top + 6.0f, rowR.left + 50.0f, rowR.bottom - 6.0f);
-        brush->SetColor(D2D1::ColorF(0.28f, 0.66f, 0.98f, 0.22f));
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(dateR, 8.0f, 8.0f), brush);
+        D2D1_COLOR_F barCol = kEventAccents[i % 4];
+        // Apple Calendar Two-Tone Date Tile (red/accent header strip + bold day number below)
+        D2D1_RECT_F tileR = D2D1::RectF(rowR.left + 8.0f, rowR.top + 6.0f, rowR.left + 48.0f, rowR.bottom - 6.0f);
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f));
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(tileR, 9.0f, 9.0f), brush);
+        D2D1_RECT_F tileTop = D2D1::RectF(tileR.left, tileR.top, tileR.right, tileR.top + 16.0f);
+        brush->SetColor(D2D1::ColorF(barCol.r, barCol.g, barCol.b, 0.36f));
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(tileTop, 9.0f, 9.0f), brush);
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
+        ctx->DrawRoundedRectangle(D2D1::RoundedRect(tileR, 9.0f, 9.0f), brush, 0.75f);
+
         std::string wd = ev.weekday.empty() ? "DAY" : ev.weekday.substr(0, 3);
+        std::transform(wd.begin(), wd.end(), wd.begin(), [](unsigned char ch) { return (char)std::toupper(ch); });
         std::string dn = ev.dayNumber.empty() ? "•" : ev.dayNumber;
-        brush->SetColor(D2D1::ColorF(0.68f, 0.88f, 1.0f, 0.95f));
-        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(wd), D2D1::RectF(dateR.left + 6.0f, dateR.top + 2.0f, dateR.right - 2.0f, dateR.top + 17.0f));
-        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
-        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(dn), D2D1::RectF(dateR.left + 12.0f, dateR.top + 16.0f, dateR.right - 2.0f, dateR.bottom));
+        brush->SetColor(D2D1::ColorF(0.96f, 0.98f, 1.0f, 0.95f));
+        drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(wd), tileTop);
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f));
+        drawCenteredText(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(dn), D2D1::RectF(tileR.left, tileR.top + 15.0f, tileR.right, tileR.bottom));
 
-        float rightLimit = ev.meetLink.empty() ? (rowR.right - 12.0f) : (rowR.right - 80.0f);
-        brush->SetColor(D2D1::ColorF(0.98f, 0.99f, 1.0f, 0.96f));
-        drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(ev.summary), D2D1::RectF(dateR.right + 10.0f, rowR.top + 5.0f, rightLimit, rowR.top + 25.0f));
+        // Vertical accent bar
+        brush->SetColor(barCol);
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tileR.right + 8.0f, rowR.top + 10.0f, tileR.right + 11.0f, rowR.bottom - 10.0f), 1.5f, 1.5f), brush);
+
+        float rightLimit = ev.meetLink.empty() ? (rowR.right - 12.0f) : (rowR.right - 88.0f);
+        brush->SetColor(D2D1::ColorF(0.98f, 0.99f, 1.0f, 0.97f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(ev.summary), D2D1::RectF(tileR.right + 18.0f, rowR.top + 7.0f, rightLimit, rowR.top + 27.0f));
 
         std::string meta = ev.time;
         if (!ev.location.empty()) meta += (meta.empty() ? "" : " · ") + ev.location;
-        brush->SetColor(D2D1::ColorF(0.82f, 0.87f, 0.95f, 0.68f));
-        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(meta), D2D1::RectF(dateR.right + 10.0f, rowR.top + 25.0f, rightLimit, rowR.bottom - 2.0f));
+        brush->SetColor(D2D1::ColorF(0.82f, 0.87f, 0.95f, 0.70f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(meta), D2D1::RectF(tileR.right + 18.0f, rowR.top + 28.0f, rightLimit, rowR.bottom - 4.0f));
 
         if (!ev.meetLink.empty()) {
-            D2D1_RECT_F mb = D2D1::RectF(rowR.right - 70.0f, rowR.top + 10.0f, rowR.right - 8.0f, rowR.top + 36.0f);
-            brush->SetColor(D2D1::ColorF(0.20f, 0.74f, 0.50f, 0.28f));
-            ctx->FillRoundedRectangle(D2D1::RoundedRect(mb, 8.0f, 8.0f), brush);
-            brush->SetColor(D2D1::ColorF(0.58f, 0.96f, 0.78f, 0.96f));
-            ctx->DrawText(L"Meet", 4, res.captionFormat, D2D1::RectF(mb.left + 14.0f, mb.top + 5.0f, mb.right, mb.bottom), brush);
+            bool mh = isHitHovered(cardIdx, HitRegion::ActionType::OpenUrl, 100 + (int)i);
+            D2D1_RECT_F mb = D2D1::RectF(rowR.right - 80.0f, rowR.top + 12.0f, rowR.right - 8.0f, rowR.top + 40.0f);
+            brush->SetColor(D2D1::ColorF(0.18f, 0.74f, 0.50f, mh ? 0.40f : 0.26f));
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(mb, 9.0f, 9.0f), brush);
+            brush->SetColor(D2D1::ColorF(0.58f, 0.98f, 0.78f, 0.98f));
+            drawVideoCamIcon(ctx, brush, mb.left + 16.0f, (mb.top + mb.bottom) * 0.5f, 10.5f);
+            drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, L"Meet", mb, 8.0f);
         }
-        curY += 52.0f;
+        curY += 58.0f;
     }
 }
 
 // =============================================================================
-// 5. GMAIL CARD (Inbox / Search List + Single Email Read Summary)
+// 5. GMAIL CARD (Hashed 6-Tone Avatars + 3-Tier Scannable Rows + Vector Actions)
 // =============================================================================
 void NativeCardHost::drawGmailCard(
     ID2D1DeviceContext* ctx,
@@ -1510,8 +2080,9 @@ void NativeCardHost::drawGmailCard(
 ) const {
     const auto& gm = c.gmail;
     auto* brush = res.brush;
+    auto roundStroke = makeRoundStroke(ctx);
     D2D1_RECT_F r = D2D1::RectF(x, y, x + w, y + h);
-    drawGlassCardShell(ctx, brush, r, 16.0f);
+    drawGlassCardShell(ctx, brush, r, 18.0f);
 
     float textLeft = x + 16.0f;
     if (res.iconCache) {
@@ -1531,22 +2102,27 @@ void NativeCardHost::drawGmailCard(
     D2D1_RECT_F openR = D2D1::RectF(x + w - 118.0f, y + 11.0f, x + w - 12.0f, y + 36.0f);
     brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, openHov ? 0.16f : 0.08f));
     ctx->FillRoundedRectangle(D2D1::RoundedRect(openR, 12.5f, 12.5f), brush);
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, openHov ? 0.26f : 0.12f));
+    ctx->DrawRoundedRectangle(D2D1::RoundedRect(openR, 12.5f, 12.5f), brush, 0.8f);
     brush->SetColor(D2D1::ColorF(0.95f, 0.97f, 1.0f, 0.92f));
-    ctx->DrawText(L"Open Gmail ↗", 12, res.captionFormat, D2D1::RectF(openR.left + 10.0f, openR.top + 4.5f, openR.right, openR.bottom), brush);
+    drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, L"Open Gmail", openR, -6.0f);
+    drawExternalLinkIcon(ctx, brush, roundStroke.Get(), openR.right - 14.0f, (openR.top + openR.bottom) * 0.5f, 7.8f);
 
     brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f));
     ctx->DrawLine(D2D1::Point2F(x + 14.0f, y + 43.0f), D2D1::Point2F(x + w - 14.0f, y + 43.0f), brush, 0.85f);
 
     if (gm.mode == "read") {
-        // Avatar + Sender + Date
+        auto [avBg, avFg] = pickAvatarPalette(gm.sender);
         D2D1_RECT_F av = D2D1::RectF(x + 14.0f, y + 52.0f, x + 50.0f, y + 88.0f);
-        brush->SetColor(D2D1::ColorF(0.92f, 0.30f, 0.28f, 0.32f));
+        brush->SetColor(avBg);
         ctx->FillRoundedRectangle(D2D1::RoundedRect(av, 18.0f, 18.0f), brush);
+        brush->SetColor(D2D1::ColorF(avFg.r, avFg.g, avFg.b, 0.35f));
+        ctx->DrawRoundedRectangle(D2D1::RoundedRect(av, 18.0f, 18.0f), brush, 0.85f);
         std::wstring iniW = utf8_to_wide(gm.avatar.empty() ? makeInitials(gm.sender) : gm.avatar.substr(0, 2));
-        brush->SetColor(D2D1::ColorF(1.0f, 0.86f, 0.86f, 0.98f));
-        ctx->DrawText(iniW.c_str(), (UINT32)iniW.size(), res.captionFormat, D2D1::RectF(av.left + 9.0f, av.top + 10.0f, av.right, av.bottom), brush);
+        brush->SetColor(avFg);
+        drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, iniW, av);
 
-        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.97f));
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
         drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(gm.sender), D2D1::RectF(x + 60.0f, y + 52.0f, x + w - 110.0f, y + 72.0f));
         brush->SetColor(D2D1::ColorF(0.80f, 0.85f, 0.94f, 0.66f));
         drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(gm.email), D2D1::RectF(x + 60.0f, y + 71.0f, x + w - 110.0f, y + 89.0f));
@@ -1555,26 +2131,35 @@ void NativeCardHost::drawGmailCard(
         brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
         drawEllipsizedLine(ctx, res.dwriteFactory, res.titleFormat, brush, utf8_to_wide(gm.subject), D2D1::RectF(x + 16.0f, y + 98.0f, x + w - 16.0f, y + 124.0f));
 
-        std::wstring sumW = utf8_to_wide(gm.summary);
-        brush->SetColor(D2D1::ColorF(0.90f, 0.94f, 0.99f, 0.88f));
-        ctx->DrawText(sumW.c_str(), (UINT32)sumW.size(), res.bodyFormat, D2D1::RectF(x + 16.0f, y + 128.0f, x + w - 16.0f, y + h - 50.0f), brush, D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+        // Frosted inset summary box
+        D2D1_RECT_F sumBox = D2D1::RectF(x + 14.0f, y + 128.0f, x + w - 14.0f, y + h - 54.0f);
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.05f));
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(sumBox, 11.0f, 11.0f), brush);
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.09f));
+        ctx->DrawRoundedRectangle(D2D1::RoundedRect(sumBox, 11.0f, 11.0f), brush, 0.75f);
 
-        // Action buttons: Reply | Archive
-        float btnY = y + h - 42.0f;
+        std::wstring sumW = utf8_to_wide(gm.summary);
+        brush->SetColor(D2D1::ColorF(0.92f, 0.95f, 1.0f, 0.90f));
+        ctx->DrawText(sumW.c_str(), (UINT32)sumW.size(), res.bodyFormat, D2D1::RectF(sumBox.left + 12.0f, sumBox.top + 9.0f, sumBox.right - 12.0f, sumBox.bottom - 8.0f), brush, D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+
+        // Action buttons with vector Reply & Archive icons
+        float btnY = y + h - 44.0f;
         float btnW = (w - 36.0f) * 0.5f;
         bool repHov = isHitHovered(cardIdx, HitRegion::ActionType::SendCommand, 1);
-        D2D1_RECT_F repR = D2D1::RectF(x + 14.0f, btnY, x + 14.0f + btnW, btnY + 30.0f);
+        D2D1_RECT_F repR = D2D1::RectF(x + 14.0f, btnY, x + 14.0f + btnW, btnY + 32.0f);
         brush->SetColor(D2D1::ColorF(0.28f, 0.68f, 0.98f, repHov ? 0.34f : 0.22f));
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(repR, 9.0f, 9.0f), brush);
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(repR, 10.0f, 10.0f), brush);
         brush->SetColor(D2D1::ColorF(0.76f, 0.93f, 1.0f, 0.98f));
-        ctx->DrawText(L"Draft Reply", 11, res.captionFormat, D2D1::RectF(repR.left + (btnW - 68.0f) * 0.5f, repR.top + 6.5f, repR.right, repR.bottom), brush);
+        drawReplyIcon(ctx, brush, roundStroke.Get(), (repR.left + repR.right) * 0.5f - 44.0f, (repR.top + repR.bottom) * 0.5f, 11.0f);
+        drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, L"Draft Reply", repR, 8.0f);
 
         bool arcHov = isHitHovered(cardIdx, HitRegion::ActionType::SendCommand, 2);
-        D2D1_RECT_F arcR = D2D1::RectF(x + 22.0f + btnW, btnY, x + w - 14.0f, btnY + 30.0f);
+        D2D1_RECT_F arcR = D2D1::RectF(x + 22.0f + btnW, btnY, x + w - 14.0f, btnY + 32.0f);
         brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, arcHov ? 0.16f : 0.08f));
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(arcR, 9.0f, 9.0f), brush);
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(arcR, 10.0f, 10.0f), brush);
         brush->SetColor(D2D1::ColorF(0.92f, 0.95f, 1.0f, 0.92f));
-        ctx->DrawText(L"Archive", 7, res.captionFormat, D2D1::RectF(arcR.left + (btnW - 44.0f) * 0.5f, arcR.top + 6.5f, arcR.right, arcR.bottom), brush);
+        drawArchiveIcon(ctx, brush, roundStroke.Get(), (arcR.left + arcR.right) * 0.5f - 32.0f, (arcR.top + arcR.bottom) * 0.5f, 11.0f);
+        drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, L"Archive", arcR, 8.0f);
         return;
     }
 
@@ -1589,38 +2174,54 @@ void NativeCardHost::drawGmailCard(
     for (size_t i = 0; i < shown; ++i) {
         const auto& em = gm.emails[i];
         bool hov = isHitHovered(cardIdx, HitRegion::ActionType::SendCommand, (int)i);
-        D2D1_RECT_F rowR = D2D1::RectF(x + 12.0f, curY, x + w - 12.0f, curY + 54.0f);
+        D2D1_RECT_F rowR = D2D1::RectF(x + 12.0f, curY, x + w - 12.0f, curY + 64.0f);
         brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, hov ? 0.11f : 0.05f));
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(rowR, 11.0f, 11.0f), brush);
-
-        // Initials avatar circle
-        D2D1_RECT_F av = D2D1::RectF(rowR.left + 10.0f, rowR.top + 10.0f, rowR.left + 42.0f, rowR.top + 42.0f);
-        brush->SetColor(D2D1::ColorF(0.92f, 0.30f, 0.28f, 0.24f));
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(av, 16.0f, 16.0f), brush);
-        std::wstring iniW = utf8_to_wide(makeInitials(em.sender));
-        brush->SetColor(D2D1::ColorF(1.0f, 0.86f, 0.86f, 0.96f));
-        ctx->DrawText(iniW.c_str(), (UINT32)iniW.size(), res.captionFormat, D2D1::RectF(av.left + 7.5f, av.top + 8.0f, av.right, av.bottom), brush);
-
-        if (em.unread) {
-            brush->SetColor(D2D1::ColorF(0.32f, 0.72f, 1.0f, 0.98f));
-            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rowR.left + 4.5f, rowR.top + 27.0f), 2.5f, 2.5f), brush);
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(rowR, 12.0f, 12.0f), brush);
+        if (hov) {
+            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f));
+            ctx->DrawRoundedRectangle(D2D1::RoundedRect(rowR, 12.0f, 12.0f), brush, 0.8f);
         }
 
-        brush->SetColor(D2D1::ColorF(0.98f, 0.99f, 1.0f, 0.96f));
-        drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(em.sender), D2D1::RectF(av.right + 10.0f, rowR.top + 5.0f, rowR.right - 84.0f, rowR.top + 24.0f));
+        // Sender-hashed glass avatar circle with mathematically centered initials
+        auto [avBg, avFg] = pickAvatarPalette(em.sender);
+        D2D1_RECT_F av = D2D1::RectF(rowR.left + 12.0f, rowR.top + 14.0f, rowR.left + 46.0f, rowR.top + 48.0f);
+        brush->SetColor(avBg);
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(av, 17.0f, 17.0f), brush);
+        brush->SetColor(D2D1::ColorF(avFg.r, avFg.g, avFg.b, 0.30f));
+        ctx->DrawRoundedRectangle(D2D1::RoundedRect(av, 17.0f, 17.0f), brush, 0.8f);
+        brush->SetColor(avFg);
+        drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(makeInitials(em.sender)), av);
+
+        if (em.unread) {
+            drawRadialGlowEllipse(ctx, rowR.left + 5.5f, rowR.top + 32.0f, 5.5f, 5.5f, D2D1::ColorF(0.32f, 0.74f, 1.0f, 0.45f), D2D1::ColorF(0.32f, 0.74f, 1.0f, 0.10f));
+            brush->SetColor(D2D1::ColorF(0.36f, 0.78f, 1.0f, 0.98f));
+            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rowR.left + 5.5f, rowR.top + 32.0f), 2.6f, 2.6f), brush);
+        }
+
+        // Tier 1: Sender + right-aligned timestamp
+        std::wstring timeW = utf8_to_wide(em.time);
+        float tw = 0.0f;
+        measureTextH(res.dwriteFactory, res.captionFormat, timeW, 90.0f, &tw);
+        brush->SetColor(D2D1::ColorF(0.99f, 0.99f, 1.0f, 0.98f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(em.sender), D2D1::RectF(av.right + 10.0f, rowR.top + 6.0f, rowR.right - tw - 18.0f, rowR.top + 25.0f));
         brush->SetColor(D2D1::ColorF(0.76f, 0.82f, 0.92f, 0.62f));
-        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(em.time), D2D1::RectF(rowR.right - 80.0f, rowR.top + 6.0f, rowR.right - 10.0f, rowR.top + 22.0f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, timeW, D2D1::RectF(rowR.right - tw - 12.0f, rowR.top + 7.0f, rowR.right - 8.0f, rowR.top + 24.0f));
 
-        std::string subLine = em.subject + (em.snippet.empty() ? "" : " — " + em.snippet);
-        brush->SetColor(D2D1::ColorF(0.84f, 0.89f, 0.97f, 0.74f));
-        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(subLine), D2D1::RectF(av.right + 10.0f, rowR.top + 28.0f, rowR.right - 10.0f, rowR.bottom - 4.0f));
+        // Tier 2: Crisp Subject
+        brush->SetColor(D2D1::ColorF(0.92f, 0.95f, 1.0f, 0.88f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(em.subject), D2D1::RectF(av.right + 10.0f, rowR.top + 26.0f, rowR.right - 12.0f, rowR.top + 43.0f));
 
-        curY += 60.0f;
+        // Tier 3: Muted Snippet
+        if (!em.snippet.empty()) {
+            brush->SetColor(D2D1::ColorF(0.76f, 0.82f, 0.92f, 0.56f));
+            drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(em.snippet), D2D1::RectF(av.right + 10.0f, rowR.top + 43.0f, rowR.right - 12.0f, rowR.bottom - 3.0f));
+        }
+        curY += 70.0f;
     }
 }
 
 // =============================================================================
-// 6. SPOTIFY TRACKS / ALBUMS / PLAYLISTS / LIBRARY CARD
+// 6. SPOTIFY LIST CARD (Vector Shuffle, Rounded [E], Live Equalizer, Shimmer)
 // =============================================================================
 void NativeCardHost::drawSpotifyListCard(
     ID2D1DeviceContext* ctx,
@@ -1630,14 +2231,16 @@ void NativeCardHost::drawSpotifyListCard(
     float y,
     float w,
     float h,
-    const CardRenderResources& res
+    const CardRenderResources& res,
+    float t
 ) const {
     const auto& sp = c.spotify;
     auto* brush = res.brush;
+    auto roundStroke = makeRoundStroke(ctx);
     D2D1_RECT_F r = D2D1::RectF(x, y, x + w, y + h);
-    drawGlassCardShell(ctx, brush, r, 16.0f);
+    drawGlassCardShell(ctx, brush, r, 18.0f);
 
-    // Top bar: Spotify green pill + optional Shuffle / Count chip
+    // Top bar: Spotify green pill + vector Shuffle badge
     float pillLeft = x + 14.0f;
     D2D1_RECT_F tagR = D2D1::RectF(pillLeft, y + 11.0f, pillLeft + 158.0f, y + 34.0f);
     brush->SetColor(D2D1::ColorF(0.114f, 0.725f, 0.329f, 0.20f));
@@ -1653,23 +2256,52 @@ void NativeCardHost::drawSpotifyListCard(
     drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(sp.headerTitle), D2D1::RectF(txtX, tagR.top + 3.5f, tagR.right - 8.0f, tagR.bottom));
 
     if (sp.showShuffle) {
-        D2D1_RECT_F shR = D2D1::RectF(x + w - 82.0f, y + 11.0f, x + w - 14.0f, y + 34.0f);
+        D2D1_RECT_F shR = D2D1::RectF(x + w - 86.0f, y + 11.0f, x + w - 14.0f, y + 34.0f);
         brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.09f));
         ctx->FillRoundedRectangle(D2D1::RoundedRect(shR, 11.5f, 11.5f), brush);
-        brush->SetColor(D2D1::ColorF(0.86f, 0.92f, 0.98f, 0.86f));
-        ctx->DrawText(L"🔀 Shuffle", 10, res.captionFormat, D2D1::RectF(shR.left + 8.0f, shR.top + 3.5f, shR.right, shR.bottom), brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+        brush->SetColor(D2D1::ColorF(0.86f, 0.92f, 0.98f, 0.88f));
+        drawShuffleIcon(ctx, brush, roundStroke.Get(), shR.left + 14.0f, (shR.top + shR.bottom) * 0.5f, 10.0f);
+        drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, L"Shuffle", shR, 8.0f);
     }
 
-    auto drawThumb = [&](const std::string& imgUrl, const D2D1_RECT_F& tr, float rad) {
+    auto drawThumb = [&](const std::string& imgUrl, const D2D1_RECT_F& tr, float rad, bool showHoverPlay) {
         ID2D1Bitmap* bmp = (res.imageCache && !imgUrl.empty()) ? res.imageCache->getOrRequest(imgUrl, ctx) : nullptr;
         if (bmp) {
             drawBitmapCoverRounded(ctx, bmp, tr, rad);
         } else {
-            brush->SetColor(D2D1::ColorF(0.114f, 0.725f, 0.329f, 0.18f));
-            ctx->FillRoundedRectangle(D2D1::RoundedRect(tr, rad, rad), brush);
-            brush->SetColor(D2D1::ColorF(0.62f, 0.96f, 0.72f, 0.78f));
-            ctx->DrawText(L"♪", 1, res.titleFormat, D2D1::RectF(tr.left + (tr.right - tr.left) * 0.34f, tr.top + (tr.bottom - tr.top) * 0.24f, tr.right, tr.bottom), brush);
+            drawShimmerRect(ctx, tr, rad, t, D2D1::ColorF(0.114f, 0.725f, 0.329f, 0.14f));
+            brush->SetColor(D2D1::ColorF(0.62f, 0.96f, 0.72f, 0.65f));
+            drawCenteredText(ctx, res.dwriteFactory, res.titleFormat, brush, L"♪", tr);
         }
+        if (showHoverPlay) {
+            brush->SetColor(D2D1::ColorF(0.02f, 0.04f, 0.06f, 0.52f));
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(tr, rad, rad), brush);
+            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
+            drawPlayTriangle(ctx, brush, (tr.left + tr.right) * 0.5f + 1.0f, (tr.top + tr.bottom) * 0.5f, (tr.right - tr.left) * 0.34f);
+        }
+    };
+
+    auto drawEqualizer = [&](float cx, float cy) {
+        brush->SetColor(D2D1::ColorF(0.114f, 0.86f, 0.42f, 0.98f));
+        for (int b = 0; b < 3; ++b) {
+            float bh = 5.0f + 9.0f * (0.5f + 0.5f * std::sin(t * 8.5f + (float)b * 2.1f));
+            float bx = cx - 6.0f + (float)b * 5.0f;
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx, cy + 7.0f - bh, bx + 2.8f, cy + 7.0f), 1.4f, 1.4f), brush);
+        }
+    };
+
+    auto drawExplicitAndSubtitle = [&](bool isExplicit, const std::string& subText, const D2D1_RECT_F& rect) {
+        float left = rect.left;
+        if (isExplicit) {
+            D2D1_RECT_F eb = D2D1::RectF(left, rect.top + 2.0f, left + 14.0f, rect.top + 16.0f);
+            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.20f));
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(eb, 3.5f, 3.5f), brush);
+            brush->SetColor(D2D1::ColorF(0.95f, 0.97f, 1.0f, 0.92f));
+            drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, L"E", eb);
+            left += 19.0f;
+        }
+        brush->SetColor(D2D1::ColorF(0.82f, 0.87f, 0.95f, 0.74f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(subText), D2D1::RectF(left, rect.top, rect.right, rect.bottom));
     };
 
     if (sp.listOnly) {
@@ -1682,21 +2314,23 @@ void NativeCardHost::drawSpotifyListCard(
             brush->SetColor(playing
                 ? D2D1::ColorF(0.114f, 0.725f, 0.329f, 0.20f)
                 : D2D1::ColorF(1.0f, 1.0f, 1.0f, hov ? 0.11f : 0.05f));
-            ctx->FillRoundedRectangle(D2D1::RoundedRect(rowR, 10.0f, 10.0f), brush);
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(rowR, 11.0f, 11.0f), brush);
 
-            drawThumb(it.image, D2D1::RectF(rowR.left + 6.0f, rowR.top + 5.0f, rowR.left + 42.0f, rowR.top + 41.0f), 7.0f);
+            drawThumb(it.image, D2D1::RectF(rowR.left + 6.0f, rowR.top + 5.0f, rowR.left + 42.0f, rowR.top + 41.0f), 7.0f, hov && !playing);
 
             brush->SetColor(playing ? D2D1::ColorF(0.45f, 0.96f, 0.62f, 0.98f) : D2D1::ColorF(0.98f, 0.99f, 1.0f, 0.96f));
-            drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(it.name), D2D1::RectF(rowR.left + 52.0f, rowR.top + 5.0f, rowR.right - 42.0f, rowR.top + 24.0f));
-            brush->SetColor(D2D1::ColorF(0.80f, 0.85f, 0.94f, 0.68f));
-            drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(it.subtitle + (it.meta.empty() ? "" : " • " + it.meta)), D2D1::RectF(rowR.left + 52.0f, rowR.top + 25.0f, rowR.right - 42.0f, rowR.bottom - 2.0f));
+            drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(it.name), D2D1::RectF(rowR.left + 52.0f, rowR.top + 5.0f, rowR.right - 46.0f, rowR.top + 24.0f));
+            drawExplicitAndSubtitle(it.explicitFlag, it.subtitle + (it.meta.empty() ? "" : " • " + it.meta), D2D1::RectF(rowR.left + 52.0f, rowR.top + 25.0f, rowR.right - 46.0f, rowR.bottom - 2.0f));
 
-            // Green play circle
-            brush->SetColor(D2D1::ColorF(0.114f, 0.725f, 0.329f, hov || playing ? 0.98f : 0.76f));
-            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rowR.right - 22.0f, rowR.top + 23.0f), 13.0f, 13.0f), brush);
-            brush->SetColor(D2D1::ColorF(0.04f, 0.08f, 0.06f, 0.96f));
-            drawPlayTriangle(ctx, brush, rowR.right - 21.5f, rowR.top + 23.0f, 10.0f);
-            curY += 50.0f;
+            if (playing) {
+                drawEqualizer(rowR.right - 22.0f, rowR.top + 23.0f);
+            } else {
+                brush->SetColor(D2D1::ColorF(0.114f, 0.725f, 0.329f, hov ? 0.98f : 0.78f));
+                ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rowR.right - 22.0f, rowR.top + 23.0f), 13.0f, 13.0f), brush);
+                brush->SetColor(D2D1::ColorF(0.03f, 0.06f, 0.04f, 0.98f));
+                drawPlayTriangle(ctx, brush, rowR.right - 21.2f, rowR.top + 23.0f, 9.5f);
+            }
+            curY += 52.0f;
         }
         return;
     }
@@ -1711,28 +2345,30 @@ void NativeCardHost::drawSpotifyListCard(
     brush->SetColor(heroPlaying
         ? D2D1::ColorF(0.114f, 0.725f, 0.329f, 0.22f)
         : D2D1::ColorF(1.0f, 1.0f, 1.0f, heroHov ? 0.13f : 0.07f));
-    ctx->FillRoundedRectangle(D2D1::RoundedRect(heroR, 13.0f, 13.0f), brush);
-    brush->SetColor(heroPlaying ? D2D1::ColorF(0.114f, 0.725f, 0.329f, 0.50f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.12f));
-    ctx->DrawRoundedRectangle(D2D1::RoundedRect(heroR, 13.0f, 13.0f), brush, 0.85f);
+    ctx->FillRoundedRectangle(D2D1::RoundedRect(heroR, 14.0f, 14.0f), brush);
+    brush->SetColor(heroPlaying ? D2D1::ColorF(0.114f, 0.725f, 0.329f, 0.52f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, heroHov ? 0.20f : 0.12f));
+    ctx->DrawRoundedRectangle(D2D1::RoundedRect(heroR, 14.0f, 14.0f), brush, 0.85f);
 
-    drawThumb(hero.image, D2D1::RectF(heroR.left + 8.0f, heroR.top + 7.0f, heroR.left + 64.0f, heroR.top + 63.0f), 9.0f);
+    drawThumb(hero.image, D2D1::RectF(heroR.left + 8.0f, heroR.top + 7.0f, heroR.left + 64.0f, heroR.top + 63.0f), 10.0f, false);
 
     brush->SetColor(heroPlaying ? D2D1::ColorF(0.45f, 0.96f, 0.62f, 0.98f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
-    drawEllipsizedLine(ctx, res.dwriteFactory, res.titleFormat, brush, utf8_to_wide(hero.name), D2D1::RectF(heroR.left + 74.0f, heroR.top + 12.0f, heroR.right - 56.0f, heroR.top + 36.0f));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.titleFormat, brush, utf8_to_wide(hero.name), D2D1::RectF(heroR.left + 74.0f, heroR.top + 12.0f, heroR.right - 60.0f, heroR.top + 36.0f));
+    drawExplicitAndSubtitle(hero.explicitFlag, hero.subtitle + (hero.meta.empty() ? "" : " • " + hero.meta), D2D1::RectF(heroR.left + 74.0f, heroR.top + 38.0f, heroR.right - 60.0f, heroR.top + 58.0f));
 
-    std::string heroSub = (hero.explicitFlag ? "[E] " : "") + hero.subtitle + (hero.meta.empty() ? "" : " • " + hero.meta);
-    brush->SetColor(D2D1::ColorF(0.84f, 0.89f, 0.96f, 0.78f));
-    drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(heroSub), D2D1::RectF(heroR.left + 74.0f, heroR.top + 38.0f, heroR.right - 56.0f, heroR.top + 58.0f));
-
-    // Prominent Spotify Green Play Button
-    float pCx = heroR.right - 28.0f;
+    float pCx = heroR.right - 30.0f;
     float pCy = heroR.top + 35.0f;
-    brush->SetColor(D2D1::ColorF(0.114f, 0.725f, 0.329f, heroHov ? 1.0f : 0.92f));
-    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pCx, pCy), 18.0f, 18.0f), brush);
-    brush->SetColor(D2D1::ColorF(0.03f, 0.06f, 0.04f, 0.98f));
-    drawPlayTriangle(ctx, brush, pCx + 1.0f, pCy, 14.0f);
+    if (heroPlaying) {
+        drawEqualizer(pCx, pCy);
+    } else {
+        if (heroHov) {
+            drawRadialGlowEllipse(ctx, pCx, pCy, 26.0f, 26.0f, D2D1::ColorF(0.114f, 0.82f, 0.38f, 0.38f), D2D1::ColorF(0.114f, 0.82f, 0.38f, 0.08f));
+        }
+        brush->SetColor(D2D1::ColorF(0.114f, 0.725f, 0.329f, heroHov ? 1.0f : 0.94f));
+        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pCx, pCy), heroHov ? 19.5f : 18.0f, heroHov ? 19.5f : 18.0f), brush);
+        brush->SetColor(D2D1::ColorF(0.03f, 0.06f, 0.04f, 0.98f));
+        drawPlayTriangle(ctx, brush, pCx + 1.2f, pCy, 13.5f);
+    }
 
-    // Other matches list
     if (sp.items.size() > 1) {
         brush->SetColor(D2D1::ColorF(0.78f, 0.84f, 0.92f, 0.56f));
         ctx->DrawText(L"OTHER MATCHES", 13, res.captionFormat, D2D1::RectF(x + 16.0f, y + 122.0f, x + 200.0f, y + 139.0f), brush);
@@ -1745,27 +2381,28 @@ void NativeCardHost::drawSpotifyListCard(
             D2D1_RECT_F rowR = D2D1::RectF(x + 12.0f, curY, x + w - 12.0f, curY + 44.0f);
             brush->SetColor(playing
                 ? D2D1::ColorF(0.114f, 0.725f, 0.329f, 0.18f)
-                : D2D1::ColorF(1.0f, 1.0f, 1.0f, hov ? 0.10f : 0.04f));
-            ctx->FillRoundedRectangle(D2D1::RoundedRect(rowR, 9.0f, 9.0f), brush);
+                : D2D1::ColorF(1.0f, 1.0f, 1.0f, hov ? 0.10f : 0.045f));
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(rowR, 10.0f, 10.0f), brush);
 
-            drawThumb(it.image, D2D1::RectF(rowR.left + 6.0f, rowR.top + 5.0f, rowR.left + 40.0f, rowR.top + 39.0f), 6.0f);
+            drawThumb(it.image, D2D1::RectF(rowR.left + 6.0f, rowR.top + 5.0f, rowR.left + 40.0f, rowR.top + 39.0f), 6.5f, hov && !playing);
 
-            brush->SetColor(playing ? D2D1::ColorF(0.45f, 0.96f, 0.62f, 0.98f) : D2D1::ColorF(0.96f, 0.98f, 1.0f, 0.95f));
+            brush->SetColor(playing ? D2D1::ColorF(0.45f, 0.96f, 0.62f, 0.98f) : D2D1::ColorF(0.96f, 0.98f, 1.0f, 0.96f));
             drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(it.name), D2D1::RectF(rowR.left + 49.0f, rowR.top + 4.0f, rowR.right - 68.0f, rowR.top + 23.0f));
-            brush->SetColor(D2D1::ColorF(0.78f, 0.84f, 0.93f, 0.66f));
-            drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(it.subtitle), D2D1::RectF(rowR.left + 49.0f, rowR.top + 23.0f, rowR.right - 68.0f, rowR.bottom - 2.0f));
+            drawExplicitAndSubtitle(it.explicitFlag, it.subtitle, D2D1::RectF(rowR.left + 49.0f, rowR.top + 23.0f, rowR.right - 68.0f, rowR.bottom - 2.0f));
 
-            if (!it.meta.empty()) {
+            if (playing) {
+                drawEqualizer(rowR.right - 22.0f, rowR.top + 22.0f);
+            } else if (!it.meta.empty()) {
                 brush->SetColor(D2D1::ColorF(0.76f, 0.82f, 0.92f, 0.62f));
-                drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(it.meta), D2D1::RectF(rowR.right - 64.0f, rowR.top + 14.0f, rowR.right - 8.0f, rowR.top + 32.0f));
+                drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(it.meta), D2D1::RectF(rowR.right - 62.0f, rowR.top + 14.0f, rowR.right - 8.0f, rowR.top + 32.0f));
             }
-            curY += 48.0f;
+            curY += 50.0f;
         }
     }
 }
 
 // =============================================================================
-// 7. SPOTIFY ARTIST HERO CARD (Full-Bleed Portrait + Vignette + Verified + Play)
+// 7. SPOTIFY ARTIST HERO CARD (Verified Seal + Dual Vignette + Halo Play)
 // =============================================================================
 void NativeCardHost::drawSpotifyArtistCard(
     ID2D1DeviceContext* ctx,
@@ -1775,61 +2412,70 @@ void NativeCardHost::drawSpotifyArtistCard(
     float y,
     float w,
     float h,
-    const CardRenderResources& res
+    const CardRenderResources& res,
+    float t
 ) const {
     if (c.spotify.items.empty()) return;
     const auto& art = c.spotify.items[0];
     auto* brush = res.brush;
+    auto roundStroke = makeRoundStroke(ctx);
     D2D1_RECT_F r = D2D1::RectF(x, y, x + w, y + h);
-    constexpr float kR = 16.0f;
+    constexpr float kR = 18.0f;
 
-    // Artist backdrop photo or sleek emerald-obsidian gradient
     ID2D1Bitmap* bmp = (res.imageCache && !art.image.empty()) ? res.imageCache->getOrRequest(art.image, ctx) : nullptr;
     if (bmp) {
         drawBitmapCoverRounded(ctx, bmp, r, kR, 0.22f);
     } else {
-        D2D1_GRADIENT_STOP stops[2] = {
-            { 0.0f, D2D1::ColorF(0.08f, 0.24f, 0.16f, 0.92f) },
-            { 1.0f, D2D1::ColorF(0.05f, 0.07f, 0.10f, 0.96f) }
-        };
-        fillRoundedLinearGradient(ctx, r, kR, D2D1::Point2F(x, y), D2D1::Point2F(x, y + h), stops, 2);
+        drawShimmerRect(ctx, r, kR, t, D2D1::ColorF(0.06f, 0.16f, 0.12f, 0.92f));
     }
 
-    // Dual-axis dark vignette so text pops cleanly over any artist photo
     D2D1_GRADIENT_STOP vig[3] = {
-        { 0.0f, D2D1::ColorF(0.02f, 0.03f, 0.05f, 0.08f) },
-        { 0.55f, D2D1::ColorF(0.02f, 0.03f, 0.05f, 0.48f) },
-        { 1.0f, D2D1::ColorF(0.02f, 0.03f, 0.05f, 0.90f) }
+        { 0.0f, D2D1::ColorF(0.02f, 0.03f, 0.05f, 0.06f) },
+        { 0.50f, D2D1::ColorF(0.02f, 0.03f, 0.05f, 0.44f) },
+        { 1.0f, D2D1::ColorF(0.02f, 0.03f, 0.05f, 0.92f) }
     };
     fillRoundedLinearGradient(ctx, r, kR, D2D1::Point2F(x, y), D2D1::Point2F(x, y + h), vig, 3);
 
-    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f));
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.24f));
     ctx->DrawRoundedRectangle(D2D1::RoundedRect(r, kR, kR), brush, 0.95f);
 
     if (c.spotify.verified) {
-        brush->SetColor(D2D1::ColorF(0.24f, 0.68f, 1.0f, 0.98f));
-        ctx->DrawText(L"✓ Verified Artist", 17, res.captionFormat, D2D1::RectF(x + 16.0f, y + h - 78.0f, x + w - 80.0f, y + h - 58.0f), brush);
+        // Spotify Blue Verified Seal + white checkmark
+        float vx = x + 24.0f;
+        float vy = y + h - 72.0f;
+        brush->SetColor(D2D1::ColorF(0.22f, 0.68f, 1.0f, 0.98f));
+        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(vx, vy), 7.5f, 7.5f), brush);
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f));
+        drawCheckIcon(ctx, brush, roundStroke.Get(), vx, vy, 7.2f, 1.75f);
+        brush->SetColor(D2D1::ColorF(0.92f, 0.96f, 1.0f, 0.94f));
+        ctx->DrawText(L"Verified Artist", 15, res.captionFormat, D2D1::RectF(x + 36.0f, vy - 8.5f, x + w - 84.0f, vy + 10.0f), brush);
     }
 
+    // Shadowed Artist Name
+    brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.35f));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.metricFormat, brush, utf8_to_wide(art.name), D2D1::RectF(x + 16.0f, y + h - 56.5f, x + w - 84.0f, y + h - 27.0f));
     brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f));
-    drawEllipsizedLine(ctx, res.dwriteFactory, res.metricFormat, brush, utf8_to_wide(art.name), D2D1::RectF(x + 16.0f, y + h - 57.0f, x + w - 82.0f, y + h - 28.0f));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.metricFormat, brush, utf8_to_wide(art.name), D2D1::RectF(x + 16.0f, y + h - 58.0f, x + w - 84.0f, y + h - 29.0f));
 
     std::string sub = c.spotify.artistListeners;
     if (!c.spotify.artistGenres.empty()) sub += " • " + c.spotify.artistGenres;
-    brush->SetColor(D2D1::ColorF(0.86f, 0.91f, 0.97f, 0.80f));
-    drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(sub), D2D1::RectF(x + 16.0f, y + h - 28.0f, x + w - 82.0f, y + h - 10.0f));
+    brush->SetColor(D2D1::ColorF(0.86f, 0.91f, 0.97f, 0.82f));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(sub), D2D1::RectF(x + 16.0f, y + h - 28.0f, x + w - 84.0f, y + h - 10.0f));
 
     bool hov = isHitHovered(cardIdx, HitRegion::ActionType::SpotifyPlay, 0);
     float pCx = x + w - 38.0f;
     float pCy = y + h - 38.0f;
-    brush->SetColor(D2D1::ColorF(0.114f, 0.725f, 0.329f, hov ? 1.0f : 0.94f));
-    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pCx, pCy), 22.0f, 22.0f), brush);
+    if (hov) {
+        drawRadialGlowEllipse(ctx, pCx, pCy, 32.0f, 32.0f, D2D1::ColorF(0.114f, 0.82f, 0.38f, 0.44f), D2D1::ColorF(0.114f, 0.82f, 0.38f, 0.08f));
+    }
+    brush->SetColor(D2D1::ColorF(0.114f, 0.725f, 0.329f, hov ? 1.0f : 0.95f));
+    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pCx, pCy), hov ? 23.5f : 22.0f, hov ? 23.5f : 22.0f), brush);
     brush->SetColor(D2D1::ColorF(0.03f, 0.06f, 0.04f, 0.98f));
-    drawPlayTriangle(ctx, brush, pCx + 1.5f, pCy, 16.0f);
+    drawPlayTriangle(ctx, brush, pCx + 1.6f, pCy, 16.0f);
 }
 
 // =============================================================================
-// 8. YOUTUBE HERO CAROUSEL CARD (16:9 Thumb + 4-Dot Carousel + Watch & Copy)
+// 8. YOUTUBE HERO CAROUSEL CARD (2-Line Titles, Vector Chevrons, Glass Play Pill)
 // =============================================================================
 void NativeCardHost::drawYouTubeCard(
     ID2D1DeviceContext* ctx,
@@ -1847,64 +2493,77 @@ void NativeCardHost::drawYouTubeCard(
     int idx = std::clamp(yt.activeIdx, 0, (int)yt.videos.size() - 1);
     const auto& vid = yt.videos[idx];
     auto* brush = res.brush;
+    auto roundStroke = makeRoundStroke(ctx);
 
     D2D1_RECT_F r = D2D1::RectF(x, y, x + w, y + h);
-    drawGlassCardShell(ctx, brush, r, 16.0f);
+    drawGlassCardShell(ctx, brush, r, 18.0f);
 
     float thumbH = std::round(std::clamp(w * 9.0f / 16.0f, 168.0f, 226.0f));
     D2D1_RECT_F tr = D2D1::RectF(x + 1.0f, y + 1.0f, x + w - 1.0f, y + thumbH);
 
-    // 16:9 Thumbnail
+    // 16:9 Thumbnail or animated glass shimmer while loading
     ID2D1Bitmap* bmp = (res.imageCache && !vid.thumb.empty()) ? res.imageCache->getOrRequest(vid.thumb, ctx) : nullptr;
     if (bmp) {
-        drawBitmapCoverRounded(ctx, bmp, tr, 15.0f);
+        drawBitmapCoverRounded(ctx, bmp, tr, 17.0f);
     } else {
-        brush->SetColor(D2D1::ColorF(0.10f, 0.12f, 0.18f, 0.85f));
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(tr, 15.0f, 15.0f), brush);
+        drawShimmerRect(ctx, tr, 17.0f, t, D2D1::ColorF(0.10f, 0.12f, 0.18f, 0.88f));
     }
 
-    // Subtle top/bottom vignette over thumbnail
     D2D1_GRADIENT_STOP tvig[3] = {
-        { 0.0f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.42f) },
+        { 0.0f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.40f) },
         { 0.45f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.04f) },
-        { 1.0f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.56f) }
+        { 1.0f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.54f) }
     };
-    fillRoundedLinearGradient(ctx, tr, 15.0f, D2D1::Point2F(x, tr.top), D2D1::Point2F(x, tr.bottom), tvig, 3);
+    fillRoundedLinearGradient(ctx, tr, 17.0f, D2D1::Point2F(x, tr.top), D2D1::Point2F(x, tr.bottom), tvig, 3);
 
-    // Center frosted play badge
+    // YouTube rounded-rectangle play pill in center
     float pcx = x + w * 0.5f;
     float pcy = y + thumbH * 0.5f;
     bool thumbHov = isHitHovered(cardIdx, HitRegion::ActionType::OpenUrl, 100);
-    brush->SetColor(D2D1::ColorF(0.92f, 0.14f, 0.16f, thumbHov ? 0.96f : 0.84f));
-    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pcx, pcy), 22.0f, 22.0f), brush);
-    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
-    drawPlayTriangle(ctx, brush, pcx + 1.5f, pcy, 15.0f);
+    float pw = thumbHov ? 58.0f : 54.0f;
+    float ph = thumbHov ? 39.0f : 36.0f;
+    if (thumbHov) {
+        drawRadialGlowEllipse(ctx, pcx, pcy, 40.0f, 30.0f, D2D1::ColorF(0.96f, 0.14f, 0.16f, 0.42f), D2D1::ColorF(0.96f, 0.14f, 0.16f, 0.08f));
+    }
+    D2D1_RECT_F playPill = D2D1::RectF(pcx - pw * 0.5f, pcy - ph * 0.5f, pcx + pw * 0.5f, pcy + ph * 0.5f);
+    brush->SetColor(D2D1::ColorF(0.92f, 0.12f, 0.14f, thumbHov ? 0.98f : 0.88f));
+    ctx->FillRoundedRectangle(D2D1::RoundedRect(playPill, 11.0f, 11.0f), brush);
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.24f));
+    ctx->DrawRoundedRectangle(D2D1::RoundedRect(playPill, 11.0f, 11.0f), brush, 0.85f);
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f));
+    drawPlayTriangle(ctx, brush, pcx + 1.2f, pcy, 15.0f);
 
-    // Carousel Dots + Prev/Next arrows if multiple videos
+    // Carousel Dots + Vector Chevron Controls
     if (yt.videos.size() > 1) {
         float dotRowW = 0.0f;
         for (size_t i = 0; i < yt.videos.size(); ++i) {
-            dotRowW += ((int)i == idx ? 26.0f : 12.0f) + (i > 0 ? 6.0f : 0.0f);
+            dotRowW += ((int)i == idx ? 26.0f : 10.0f) + (i > 0 ? 6.0f : 0.0f);
         }
+        D2D1_RECT_F dotPill = D2D1::RectF(x + (w - dotRowW) * 0.5f - 8.0f, y + 8.0f, x + (w + dotRowW) * 0.5f + 8.0f, y + 24.0f);
+        brush->SetColor(D2D1::ColorF(0.04f, 0.06f, 0.10f, 0.54f));
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(dotPill, 8.0f, 8.0f), brush);
+
         float dx = x + (w - dotRowW) * 0.5f;
-        float dy = y + 11.0f;
+        float dy = y + 12.5f;
         for (size_t i = 0; i < yt.videos.size(); ++i) {
             bool active = ((int)i == idx);
-            float dw = active ? 26.0f : 12.0f;
-            brush->SetColor(active ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.40f));
-            ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(dx, dy, dx + dw, dy + 8.0f), 4.0f, 4.0f), brush);
+            float dw = active ? 26.0f : 10.0f;
+            brush->SetColor(active ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.42f));
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(dx, dy, dx + dw, dy + 7.0f), 3.5f, 3.5f), brush);
             dx += dw + 6.0f;
         }
 
-        auto drawArrow = [&](D2D1_RECT_F ar, const wchar_t* sym, HitRegion::ActionType at) {
+        auto drawArrow = [&](D2D1_RECT_F ar, bool right, HitRegion::ActionType at) {
             bool hov = isHitHovered(cardIdx, at);
-            brush->SetColor(D2D1::ColorF(0.05f, 0.07f, 0.12f, hov ? 0.84f : 0.56f));
-            ctx->FillRoundedRectangle(D2D1::RoundedRect(ar, 16.0f, 16.0f), brush);
-            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f));
-            ctx->DrawText(sym, 1, res.titleFormat, D2D1::RectF(ar.left + 10.0f, ar.top + 6.0f, ar.right, ar.bottom), brush);
+            brush->SetColor(D2D1::ColorF(0.05f, 0.07f, 0.12f, hov ? 0.86f : 0.58f));
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(ar, 17.0f, 17.0f), brush);
+            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, hov ? 0.30f : 0.16f));
+            ctx->DrawRoundedRectangle(D2D1::RoundedRect(ar, 17.0f, 17.0f), brush, 0.85f);
+            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
+            drawChevronIcon(ctx, brush, roundStroke.Get(), (ar.left + ar.right) * 0.5f, (ar.top + ar.bottom) * 0.5f, 11.0f, right);
         };
-        drawArrow(D2D1::RectF(x + 10.0f, pcy - 18.0f, x + 42.0f, pcy + 18.0f), L"‹", HitRegion::ActionType::YouTubePrev);
-        drawArrow(D2D1::RectF(x + w - 42.0f, pcy - 18.0f, x + w - 10.0f, pcy + 18.0f), L"›", HitRegion::ActionType::YouTubeNext);
+        drawArrow(D2D1::RectF(x + 10.0f, pcy - 17.0f, x + 44.0f, pcy + 17.0f), false, HitRegion::ActionType::YouTubePrev);
+        drawArrow(D2D1::RectF(x + w - 44.0f, pcy - 17.0f, x + w - 10.0f, pcy + 17.0f), true, HitRegion::ActionType::YouTubeNext);
     }
 
     // Duration badge bottom-right of thumbnail
@@ -1913,39 +2572,45 @@ void NativeCardHost::drawYouTubeCard(
         float dw = 0.0f;
         measureTextH(res.dwriteFactory, res.captionFormat, durW, 90.0f, &dw);
         D2D1_RECT_F dr = D2D1::RectF(x + w - dw - 24.0f, y + thumbH - 30.0f, x + w - 10.0f, y + thumbH - 8.0f);
-        brush->SetColor(D2D1::ColorF(0.04f, 0.05f, 0.08f, 0.84f));
+        brush->SetColor(D2D1::ColorF(0.03f, 0.04f, 0.07f, 0.86f));
         ctx->FillRoundedRectangle(D2D1::RoundedRect(dr, 6.0f, 6.0f), brush);
         brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
-        ctx->DrawText(durW.c_str(), (UINT32)durW.size(), res.captionFormat, D2D1::RectF(dr.left + 7.0f, dr.top + 3.0f, dr.right, dr.bottom), brush);
+        drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, durW, dr);
     }
 
-    // Title + Channel Metadata
+    // 2-Line Wrapped Title + Channel Metadata
     brush->SetColor(D2D1::ColorF(0.99f, 0.99f, 1.0f, 0.98f));
-    drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(vid.title), D2D1::RectF(x + 14.0f, y + thumbH + 12.0f, x + w - 14.0f, y + thumbH + 34.0f));
+    drawWrappedEllipsized(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(vid.title), D2D1::RectF(x + 14.0f, y + thumbH + 10.0f, x + w - 14.0f, y + thumbH + 50.0f));
 
     std::string meta = vid.channel;
     if (!vid.views.empty()) meta += " • " + vid.views;
     if (!vid.published.empty()) meta += " • " + vid.published;
     brush->SetColor(D2D1::ColorF(0.80f, 0.86f, 0.95f, 0.72f));
-    drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(meta), D2D1::RectF(x + 14.0f, y + thumbH + 38.0f, x + w - 14.0f, y + thumbH + 58.0f));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(meta), D2D1::RectF(x + 14.0f, y + thumbH + 54.0f, x + w - 14.0f, y + thumbH + 74.0f));
 
-    // Bottom Actions: Watch Video + Copy Link
+    // Bottom Actions with Vector Play / Copy / Check Icons (optically centered)
     float btnY = y + h - 44.0f;
     bool watchHov = isHitHovered(cardIdx, HitRegion::ActionType::OpenUrl, 101);
-    D2D1_RECT_F wb = D2D1::RectF(x + 14.0f, btnY, x + w - 120.0f, btnY + 32.0f);
-    brush->SetColor(D2D1::ColorF(0.94f, 0.22f, 0.24f, watchHov ? 0.36f : 0.24f));
+    D2D1_RECT_F wb = D2D1::RectF(x + 14.0f, btnY, x + w - 124.0f, btnY + 32.0f);
+    brush->SetColor(D2D1::ColorF(0.94f, 0.20f, 0.22f, watchHov ? 0.36f : 0.24f));
     ctx->FillRoundedRectangle(D2D1::RoundedRect(wb, 10.0f, 10.0f), brush);
-    brush->SetColor(D2D1::ColorF(1.0f, 0.80f, 0.82f, 0.98f));
-    ctx->DrawText(L"▶  Watch Video", 14, res.captionFormat, D2D1::RectF(wb.left + ((wb.right - wb.left) - 96.0f) * 0.5f, wb.top + 7.5f, wb.right, wb.bottom), brush);
+    brush->SetColor(D2D1::ColorF(1.0f, 0.82f, 0.84f, 0.98f));
+    drawPlayTriangle(ctx, brush, (wb.left + wb.right) * 0.5f - 46.0f, (wb.top + wb.bottom) * 0.5f, 9.0f);
+    drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, L"Watch Video", wb, 6.0f);
 
     bool copyHov = isHitHovered(cardIdx, HitRegion::ActionType::YouTubeCopyLink);
     bool copied = (t < yt.copiedUntilTime);
-    D2D1_RECT_F cb = D2D1::RectF(x + w - 110.0f, btnY, x + w - 14.0f, btnY + 32.0f);
-    brush->SetColor(copied ? D2D1::ColorF(0.20f, 0.78f, 0.52f, 0.28f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, copyHov ? 0.16f : 0.09f));
+    D2D1_RECT_F cb = D2D1::RectF(x + w - 114.0f, btnY, x + w - 14.0f, btnY + 32.0f);
+    brush->SetColor(copied ? D2D1::ColorF(0.18f, 0.78f, 0.52f, 0.28f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, copyHov ? 0.16f : 0.09f));
     ctx->FillRoundedRectangle(D2D1::RoundedRect(cb, 10.0f, 10.0f), brush);
-    brush->SetColor(copied ? D2D1::ColorF(0.58f, 0.96f, 0.78f, 0.98f) : D2D1::ColorF(0.92f, 0.96f, 1.0f, 0.90f));
-    const wchar_t* copyLbl = copied ? L"Copied ✓" : L"Copy Link";
-    ctx->DrawText(copyLbl, (UINT32)wcslen(copyLbl), res.captionFormat, D2D1::RectF(cb.left + 16.0f, cb.top + 7.5f, cb.right, cb.bottom), brush);
+    brush->SetColor(copied ? D2D1::ColorF(0.58f, 0.98f, 0.78f, 0.98f) : D2D1::ColorF(0.92f, 0.96f, 1.0f, 0.92f));
+    if (copied) {
+        drawCheckIcon(ctx, brush, roundStroke.Get(), cb.left + 20.0f, (cb.top + cb.bottom) * 0.5f, 9.0f, 1.8f);
+        drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, L"Copied", cb, 8.0f);
+    } else {
+        drawCopyIcon(ctx, brush, roundStroke.Get(), cb.left + 17.0f, (cb.top + cb.bottom) * 0.5f, 10.0f);
+        drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, L"Copy Link", cb, 8.0f);
+    }
 }
 
 void NativeCardHost::draw(
@@ -1973,7 +2638,7 @@ void NativeCardHost::draw(
                 drawSliderCard(ctx, (int)i, c, originX, cTop, m_contentWidth, c.height, res);
                 break;
             case CardKind::Location:
-                drawLocationCard(ctx, (int)i, c, originX, cTop, m_contentWidth, c.height, res);
+                drawLocationCard(ctx, (int)i, c, originX, cTop, m_contentWidth, c.height, res, elapsedTime);
                 break;
             case CardKind::Calendar:
                 drawCalendarCard(ctx, (int)i, c, originX, cTop, m_contentWidth, c.height, res);
@@ -1982,13 +2647,13 @@ void NativeCardHost::draw(
                 drawGmailCard(ctx, (int)i, c, originX, cTop, m_contentWidth, c.height, res);
                 break;
             case CardKind::SpotifyArtist:
-                drawSpotifyArtistCard(ctx, (int)i, c, originX, cTop, m_contentWidth, c.height, res);
+                drawSpotifyArtistCard(ctx, (int)i, c, originX, cTop, m_contentWidth, c.height, res, elapsedTime);
                 break;
             case CardKind::SpotifyTracks:
             case CardKind::SpotifyAlbums:
             case CardKind::SpotifyPlaylists:
             case CardKind::SpotifyLibraryPlaylists:
-                drawSpotifyListCard(ctx, (int)i, c, originX, cTop, m_contentWidth, c.height, res);
+                drawSpotifyListCard(ctx, (int)i, c, originX, cTop, m_contentWidth, c.height, res, elapsedTime);
                 break;
             case CardKind::YouTube:
                 drawYouTubeCard(ctx, (int)i, c, originX, cTop, m_contentWidth, c.height, res, elapsedTime);

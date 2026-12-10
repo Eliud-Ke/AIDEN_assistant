@@ -967,6 +967,12 @@ async def main_loop():
                                     except Exception:
                                         pass
 
+                    # If Hard Sleep (Alt+Space) or shutdown fired mid-stream, abort cleanly
+                    # without executing half-parsed tool calls or emitting partial replies/cards.
+                    if shortcut_sleep_event.is_set() or stop_event.is_set():
+                        print("\n💤 [SYSTEM] Turn aborted cleanly due to hard sleep/stop.")
+                        break
+
                     # --- PROCESS TOOLS IF REQUIRED ---
                     if is_tool_call:
                         valid_calls = [

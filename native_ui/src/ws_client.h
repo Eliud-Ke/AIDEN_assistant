@@ -26,6 +26,7 @@ public:
     );
     void sendHardwareControl(const std::string& action, int level, bool hasLevel, bool muted, bool hasMuted);
     void sendSpotifyPlay(const std::string& spotifyId, const std::string& itemType);
+    void sendUiSurface(bool pipMinimized);
     void sendWake();
     void sendSleep();
     void sendRawJson(const std::string& jsonPayload);

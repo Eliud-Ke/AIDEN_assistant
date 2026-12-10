@@ -276,11 +276,11 @@ private:
 
     void drawWeatherCard(ID2D1DeviceContext* ctx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res, float t) const;
     void drawSliderCard(ID2D1DeviceContext* ctx, int cardIdx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res) const;
-    void drawLocationCard(ID2D1DeviceContext* ctx, int cardIdx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res) const;
+    void drawLocationCard(ID2D1DeviceContext* ctx, int cardIdx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res, float t) const;
     void drawCalendarCard(ID2D1DeviceContext* ctx, int cardIdx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res) const;
     void drawGmailCard(ID2D1DeviceContext* ctx, int cardIdx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res) const;
-    void drawSpotifyListCard(ID2D1DeviceContext* ctx, int cardIdx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res) const;
-    void drawSpotifyArtistCard(ID2D1DeviceContext* ctx, int cardIdx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res) const;
+    void drawSpotifyListCard(ID2D1DeviceContext* ctx, int cardIdx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res, float t) const;
+    void drawSpotifyArtistCard(ID2D1DeviceContext* ctx, int cardIdx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res, float t) const;
     void drawYouTubeCard(ID2D1DeviceContext* ctx, int cardIdx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res, float t) const;
 
     bool updateSliderFromX(float relX, bool forceSend, CardAction& outAction);

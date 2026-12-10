@@ -203,6 +203,7 @@ mod platform {
         mpsc, Mutex, OnceLock,
     };
     use std::time::Instant;
+    use windows::core::PCWSTR;
     use windows::Win32::{
         Foundation::{LPARAM, LRESULT, WPARAM},
         System::Threading::GetCurrentThreadId,
@@ -213,10 +214,10 @@ mod platform {
                 VK_RWIN, VK_SHIFT,
             },
             WindowsAndMessaging::{
-                CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW,
-                SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, KBDLLHOOKSTRUCT,
-                LLKHF_INJECTED, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT,
-                WM_SYSKEYDOWN, WM_SYSKEYUP,
+                CallNextHookEx, DispatchMessageW, FindWindowW, GetMessageW, IsWindowVisible,
+                PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+                KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
+                WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
             },
         },
     };
@@ -236,6 +237,20 @@ mod platform {
 
     fn hook_active() -> bool {
         USER_ENABLED.load(Ordering::Acquire) && !ENGINE_PAUSED.load(Ordering::Acquire)
+    }
+
+    fn is_native_hud_visible() -> bool {
+        // UTF-16 null-terminated "AidenGlassHudWindowClass"
+        static HUD_CLASS_W: OnceLock<Vec<u16>> = OnceLock::new();
+        let cls = HUD_CLASS_W.get_or_init(|| {
+            "AidenGlassHudWindowClass\0".encode_utf16().collect()
+        });
+        unsafe {
+            match FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) {
+                Ok(hwnd) if !hwnd.0.is_null() => IsWindowVisible(hwnd).as_bool(),
+                _ => false,
+            }
+        }
     }
 
     fn alt_is_physically_held() -> bool {
@@ -304,7 +319,8 @@ mod platform {
                         } else {
                             (false, false)
                         };
-                    let pill_visible = PILL_VISIBLE.load(Ordering::Acquire);
+                    let pill_visible = PILL_VISIBLE.load(Ordering::Acquire)
+                        || (kb.vkCode == VK_ESCAPE_CODE && is_native_hud_visible());
 
                     let action = if let Ok(mut sm) = STATE_MACHINE.try_lock() {
                         sm.on_key_event(

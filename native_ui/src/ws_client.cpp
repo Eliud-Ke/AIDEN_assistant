@@ -269,6 +269,10 @@ void WsClient::sendSpotifyPlay(const std::string& spotifyId, const std::string& 
     sendRawJson(payload);
 }
 
+void WsClient::sendUiSurface(bool pipMinimized) {
+    sendRawJson(std::string("{\"type\":\"ui_surface\",\"pipMinimized\":") + (pipMinimized ? "true}" : "false}"));
+}
+
 void WsClient::sendWake() {
     sendRawJson("{\"type\":\"wake\"}");
 }

@@ -34,6 +34,8 @@ public:
 
     // State transitions
     void wakeToInput(HMONITOR targetMonitor, bool connectedToBackend);
+    void softHideAnimated();
+    void restoreFromSoftHide(HMONITOR targetMonitor, bool connectedToBackend);
     void hideAnimated();
     void hideImmediate();
     void enterThinking(const std::string& tag, const std::string& connector = "");
@@ -61,6 +63,8 @@ public:
     bool tickAndRender();
 
     PillPhase phase() const { return m_phase; }
+    bool isSoftHidden() const { return m_softHidden; }
+    PillPhase standbyPhase() const { return m_standbyPhase; }
     bool isVisibleOnScreen() const { return m_windowShown; }
     bool isAnimating() const { return m_windowShown || m_phase != PillPhase::Hidden || m_warpOverlay.isActive() || m_captureFx.isActive(); }
     bool isCaptureFxActive() const { return m_captureFx.isActive(); }
@@ -213,6 +217,8 @@ private:
 
     // UI State
     PillPhase m_phase = PillPhase::Hidden;
+    bool m_softHidden = false;
+    PillPhase m_standbyPhase = PillPhase::Input;
     bool m_windowShown = false;
     bool m_waitingForWarpBurst = false;
     bool m_backendConnected = false;
