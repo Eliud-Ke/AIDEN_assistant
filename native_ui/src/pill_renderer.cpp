@@ -7,6 +7,7 @@
 #include <shellscalingapi.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 using Microsoft::WRL::ComPtr;
@@ -767,6 +768,9 @@ void PillRenderer::wakeToInput(HMONITOR targetMonitor, bool connectedToBackend) 
     m_responseScrollY = 0.0f;
     m_responseTargetScrollY = 0.0f;
     m_isStreaming = false;
+    m_polishingResponse = false;
+    m_responseReadyToReveal = false;
+    m_polishRotateTimer = 0.0f;
     m_activeConnector.clear();
     m_iconMorph = 0.0f;
 
@@ -849,6 +853,9 @@ void PillRenderer::hideAnimated() {
         m_isDragging = false;
         if (GetCapture() == m_hwnd) ReleaseCapture();
     }
+    m_polishingResponse = false;
+    m_responseReadyToReveal = false;
+    m_polishRotateTimer = 0.0f;
     m_phase = PillPhase::Hidden;
     m_opacity.target = 0.0f;
     m_pillW.target = 36.0f;
@@ -890,7 +897,13 @@ void PillRenderer::hidePillWindow() {
 
 void PillRenderer::hideImmediate() {
     m_waitingForWarpBurst = false;
+    m_polishingResponse = false;
+    m_responseReadyToReveal = false;
+    m_polishRotateTimer = 0.0f;
     m_warpOverlay.cancel();
+    m_polishingResponse = false;
+    m_responseReadyToReveal = false;
+    m_polishRotateTimer = 0.0f;
     m_phase = PillPhase::Hidden;
     hidePillWindow();
     m_capture.release();
@@ -914,6 +927,9 @@ void PillRenderer::enterThinking(const std::string& tag, const std::string& conn
     m_responseScrollY = 0.0f;
     m_responseTargetScrollY = 0.0f;
     m_isStreaming = false;
+    m_polishingResponse = false;
+    m_responseReadyToReveal = false;
+    m_polishRotateTimer = 0.0f;
     rebuildInputLayout();
 
     m_statusTagUtf8 = tag.empty() ? "Thinking" : tag;
@@ -958,40 +974,99 @@ void PillRenderer::updateStatusTag(const std::string& tag, const std::string& co
     m_cornerR.target = kThinkingCornerR;
 }
 
-void PillRenderer::beginResponseStream() {
+std::string PillRenderer::pickNextPolishTag() {
+    static const char* kPolishTags[] = {
+        "Finishing up",
+        "Pinpointing details",
+        "Last-minute touches",
+        "Polishing answer",
+        "Synthesizing details",
+        "Putting it together",
+        "Wrapping up",
+        "Dotting the i's",
+        "Structuring response",
+        "Gathering insights",
+        "Almost ready",
+    };
+    constexpr int kCount = (int)(sizeof(kPolishTags) / sizeof(kPolishTags[0]));
+    int idx = std::rand() % kCount;
+    if (kCount > 1 && idx == m_lastPolishIdx) {
+        idx = (idx + 1 + (std::rand() % (kCount - 1))) % kCount;
+    }
+    m_lastPolishIdx = idx;
+    return kPolishTags[idx];
+}
+
+void PillRenderer::revealBufferedResponse() {
     if (m_phase == PillPhase::Hidden) return;
+    m_polishingResponse = false;
+    m_responseReadyToReveal = false;
+    m_polishRotateTimer = 0.0f;
+    m_isStreaming = false;
+
     m_phase = PillPhase::Responding;
-    m_isStreaming = true;
-    m_responseScrollY = 0.0f;
-    m_responseTargetScrollY = 0.0f;
     m_thinkingBlend.target = 0.0f;
     m_responseFade.target = 1.0f;
     m_hoverFollowupZone = false;
     m_followupTypingOpen = false;
     m_followupDeploy.snap(0.0f);
 
-    m_pillW.target = kResponsePillW;
-    m_cornerR.target = kResponseCornerR;
+    updateResponseMetrics();
     float viewportH = std::clamp(m_responseContentH, kResponseMinViewportH, kResponseMaxViewportH);
+    m_pillW.target = kResponsePillW;
     m_pillH.target = kResponseTopPad + viewportH + kResponseBottomPad;
+    m_cornerR.target = kResponseCornerR;
+}
+
+void PillRenderer::beginResponseStream() {
+    if (m_phase == PillPhase::Hidden) return;
+    std::string polishTag = pickNextPolishTag();
+    if (m_phase != PillPhase::Thinking) {
+        enterThinking(polishTag, "");
+    } else {
+        m_activeConnector.clear();
+        updateStatusTag(polishTag, "");
+    }
+
+    m_isStreaming = true;
+    m_polishingResponse = true;
+    m_responseReadyToReveal = false;
+    m_polishStartTime = m_elapsedTime;
+    m_polishRotateTimer = 0.0f;
+    m_responseScrollY = 0.0f;
+    m_responseTargetScrollY = 0.0f;
 }
 
 void PillRenderer::updateResponseText(const std::string& utf8Markdown, bool isFinal) {
     if (m_phase == PillPhase::Hidden) return;
-    if (m_phase != PillPhase::Responding) {
-        beginResponseStream();
-    }
 
     m_responseRawW = utf8_to_wide(utf8Markdown);
     m_isStreaming = !isFinal;
     rebuildResponseLayout();
 
-    float viewportH = std::clamp(m_responseContentH, kResponseMinViewportH, kResponseMaxViewportH);
-    m_pillW.target = kResponsePillW;
-    m_pillH.target = kResponseTopPad + viewportH + kResponseBottomPad;
-    m_cornerR.target = kResponseCornerR;
-    m_thinkingBlend.target = 0.0f;
-    m_responseFade.target = 1.0f;
+    if (m_phase == PillPhase::Responding) {
+        float viewportH = std::clamp(m_responseContentH, kResponseMinViewportH, kResponseMaxViewportH);
+        m_pillW.target = kResponsePillW;
+        m_pillH.target = kResponseTopPad + viewportH + kResponseBottomPad;
+        m_cornerR.target = kResponseCornerR;
+        m_thinkingBlend.target = 0.0f;
+        m_responseFade.target = 1.0f;
+        return;
+    }
+
+    if (!m_polishingResponse) {
+        if (isFinal) {
+            revealBufferedResponse();
+        } else {
+            beginResponseStream();
+        }
+        return;
+    }
+
+    if (isFinal) {
+        m_responseReadyToReveal = true;
+        m_streamEndTime = m_elapsedTime;
+    }
 }
 
 void PillRenderer::showErrorText(const std::string& utf8Error) {
@@ -1109,35 +1184,50 @@ void PillRenderer::updateResponseMetrics() {
 
 void PillRenderer::addUiCard(const std::string& cardType, const std::string& utf8CardJson) {
     if (m_phase == PillPhase::Hidden || cardType.empty() || utf8CardJson.empty()) return;
-    if (m_phase != PillPhase::Responding) {
-        beginResponseStream();
-    }
-    float textBoxW = kResponsePillW - kResponseSidePad * 2.0f;
-    if (m_cards.addCardJson(cardType, utf8CardJson, textBoxW, makeCardResources())) {
+    CardRenderResources cres = makeCardResources();
+    if (m_cards.addCardJson(cardType, utf8CardJson, kResponsePillW - kResponseSidePad * 2.0f, cres)) {
+        m_cards.prefetchImages(m_d2dContext.Get(), cres);
         updateResponseMetrics();
-        float viewportH = std::clamp(m_responseContentH, kResponseMinViewportH, kResponseMaxViewportH);
-        m_pillW.target = kResponsePillW;
-        m_pillH.target = kResponseTopPad + viewportH + kResponseBottomPad;
-        m_cornerR.target = kResponseCornerR;
-        m_thinkingBlend.target = 0.0f;
-        m_responseFade.target = 1.0f;
+        if (m_phase == PillPhase::Responding) {
+            float viewportH = std::clamp(m_responseContentH, kResponseMinViewportH, kResponseMaxViewportH);
+            m_pillW.target = kResponsePillW;
+            m_pillH.target = kResponseTopPad + viewportH + kResponseBottomPad;
+            m_cornerR.target = kResponseCornerR;
+            m_thinkingBlend.target = 0.0f;
+            m_responseFade.target = 1.0f;
+        } else {
+            if (!m_polishingResponse) {
+                beginResponseStream();
+            }
+            if (!m_responseReadyToReveal) {
+                m_responseReadyToReveal = true;
+                m_streamEndTime = m_elapsedTime;
+            }
+        }
     }
 }
 
 void PillRenderer::addA2uiSurface(const std::string& utf8SurfaceJson) {
     if (m_phase == PillPhase::Hidden || utf8SurfaceJson.empty()) return;
-    if (m_phase != PillPhase::Responding) {
-        beginResponseStream();
-    }
     float textBoxW = kResponsePillW - kResponseSidePad * 2.0f;
     if (m_a2ui.addSurfaceJson(utf8SurfaceJson, textBoxW, makeA2uiResources())) {
         updateResponseMetrics();
-        float viewportH = std::clamp(m_responseContentH, kResponseMinViewportH, kResponseMaxViewportH);
-        m_pillW.target = kResponsePillW;
-        m_pillH.target = kResponseTopPad + viewportH + kResponseBottomPad;
-        m_cornerR.target = kResponseCornerR;
-        m_thinkingBlend.target = 0.0f;
-        m_responseFade.target = 1.0f;
+        if (m_phase == PillPhase::Responding) {
+            float viewportH = std::clamp(m_responseContentH, kResponseMinViewportH, kResponseMaxViewportH);
+            m_pillW.target = kResponsePillW;
+            m_pillH.target = kResponseTopPad + viewportH + kResponseBottomPad;
+            m_cornerR.target = kResponseCornerR;
+            m_thinkingBlend.target = 0.0f;
+            m_responseFade.target = 1.0f;
+        } else {
+            if (!m_polishingResponse) {
+                beginResponseStream();
+            }
+            if (!m_responseReadyToReveal) {
+                m_responseReadyToReveal = true;
+                m_streamEndTime = m_elapsedTime;
+            }
+        }
     }
 }
 
@@ -2380,6 +2470,24 @@ bool PillRenderer::tickAndRender() {
 
     m_elapsedTime += dt;
     m_caretBlinkTime += dt;
+
+    // Buffered polish phase: rotate dynamic polish tags every 3s while streaming + cards load,
+    // then wait for >=300ms total polish dwell & >=75ms post-stream-end so ui_card/a2ui_surface arrive together.
+    if (m_phase == PillPhase::Thinking && m_polishingResponse) {
+        if (!m_responseReadyToReveal) {
+            m_polishRotateTimer += dt;
+            if (m_polishRotateTimer >= 3.0f) {
+                m_polishRotateTimer = 0.0f;
+                updateStatusTag(pickNextPolishTag(), "");
+            }
+        } else {
+            bool minDwellMet = (m_elapsedTime - m_polishStartTime) >= 0.30f;
+            bool batchSettled = (m_elapsedTime - m_streamEndTime) >= 0.075f;
+            if (minDwellMet && batchSettled) {
+                revealBufferedResponse();
+            }
+        }
+    }
 
     // Capture live desktop pixels once per frame (shared by both WarpOverlay & PillRenderer!)
     RECT captureRect = {

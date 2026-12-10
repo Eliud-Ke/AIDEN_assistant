@@ -67,6 +67,9 @@ public:
         const CardRenderResources& res
     );
 
+    // Pre-warms remote artwork / thumbnails / OSM map tiles while response is still polishing
+    void prefetchImages(ID2D1DeviceContext* ctx, const CardRenderResources& res) const;
+
     void relayout(float contentWidth, const CardRenderResources& res);
 
     void draw(

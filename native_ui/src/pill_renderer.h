@@ -82,6 +82,8 @@ private:
     CardRenderResources makeCardResources();
     float cardsSectionOffsetY() const;
     float a2uiSectionOffsetY() const;
+    std::string pickNextPolishTag();
+    void revealBufferedResponse();
 
     struct FollowupGeom {
         bool active = false;
@@ -238,6 +240,12 @@ private:
     float m_responseScrollY = 0.0f;
     float m_responseTargetScrollY = 0.0f;
     bool m_isStreaming = false;
+    bool m_polishingResponse = false;
+    bool m_responseReadyToReveal = false;
+    float m_polishStartTime = 0.0f;
+    float m_polishRotateTimer = 0.0f;
+    float m_streamEndTime = 0.0f;
+    int m_lastPolishIdx = -1;
 
     // Hover & drag state
     bool m_hoverFollowupZone = false;

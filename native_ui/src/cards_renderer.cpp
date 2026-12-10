@@ -555,6 +555,44 @@ bool NativeCardHost::addCardJson(
     return true;
 }
 
+void NativeCardHost::prefetchImages(ID2D1DeviceContext* ctx, const CardRenderResources& res) const {
+    if (!ctx || !res.imageCache) return;
+    for (const auto& c : m_cards) {
+        if (c.kind == CardKind::Location) {
+            int z = std::clamp(c.location.zoom, 11, 18);
+            double n = (double)(1 << z);
+            double latRad = std::clamp(c.location.lat, -85.0511, 85.0511) * kPi / 180.0;
+            double txF = (c.location.lon + 180.0) / 360.0 * n;
+            double tyF = (1.0 - std::log(std::tan(latRad) + 1.0 / std::cos(latRad)) / kPi) / 2.0 * n;
+            int txCenter = (int)std::floor(txF);
+            int tyCenter = (int)std::floor(tyF);
+            int maxTile = (1 << z);
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    int tx = ((txCenter + dx) % maxTile + maxTile) % maxTile;
+                    int ty = tyCenter + dy;
+                    if (ty < 0 || ty >= maxTile) continue;
+                    char urlBuf[128];
+                    std::snprintf(urlBuf, sizeof(urlBuf), "https://tile.openstreetmap.org/%d/%d/%d.png", z, tx, ty);
+                    res.imageCache->getOrRequest(urlBuf, ctx);
+                }
+            }
+        } else if (c.kind == CardKind::YouTube) {
+            for (const auto& v : c.youtube.videos) {
+                if (!v.thumb.empty()) res.imageCache->getOrRequest(v.thumb, ctx);
+            }
+        } else if (c.kind == CardKind::SpotifyTracks ||
+                   c.kind == CardKind::SpotifyArtist ||
+                   c.kind == CardKind::SpotifyAlbums ||
+                   c.kind == CardKind::SpotifyPlaylists ||
+                   c.kind == CardKind::SpotifyLibraryPlaylists) {
+            for (const auto& it : c.spotify.items) {
+                if (!it.image.empty()) res.imageCache->getOrRequest(it.image, ctx);
+            }
+        }
+    }
+}
+
 float NativeCardHost::measureCard(const CardEntry& c, float w, const CardRenderResources& res) const {
     switch (c.kind) {
         case CardKind::Weather:
