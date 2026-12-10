@@ -62,6 +62,7 @@ struct WsIncomingEvent {
     std::string type;
     std::string text;       // fullContent, tag, message, etc.
     std::string connector;  // optional connector key
+    std::string surfaceJson;// raw JSON object for a2ui_surface
     bool isAwake = false;
     bool hasIsAwake = false;
     bool backendOnline = true;

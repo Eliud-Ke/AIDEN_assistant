@@ -18,6 +18,12 @@ public:
     void stop();
 
     void sendCommand(const std::string& utf8Text);
+    void sendA2uiAction(
+        const std::string& surfaceId,
+        const std::string& actionId,
+        const std::string& label,
+        const std::string& contextJson
+    );
     void sendWake();
     void sendSleep();
     void sendRawJson(const std::string& jsonPayload);

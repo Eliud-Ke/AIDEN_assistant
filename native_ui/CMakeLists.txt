@@ -12,6 +12,8 @@ add_executable(aiden-hud WIN32
     src/capture_fx_overlay.cpp
     src/ws_client.cpp
     src/icon_cache.cpp
+    src/markdown_renderer.cpp
+    src/a2ui_renderer.cpp
     src/pill_renderer.cpp
 )
 

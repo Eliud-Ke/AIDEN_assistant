@@ -164,7 +164,11 @@ WsIncomingEvent WsClient::parseJsonMessage(const std::string& raw) {
             if (key == "isAwake") { ev.isAwake = false; ev.hasIsAwake = true; }
             else if (key == "backendOnline") { ev.backendOnline = false; }
         } else {
+            size_t startIdx = i;
             skipJsonValue(raw, i);
+            if (key == "surface" && i > startIdx) {
+                ev.surfaceJson = raw.substr(startIdx, i - startIdx);
+            }
         }
     }
     return ev;
@@ -221,8 +225,24 @@ void WsClient::stop() {
 }
 
 void WsClient::sendCommand(const std::string& utf8Text) {
-    std::string payload = "{\"type\":\"command\",\"text\":\"" + escapeJsonString(utf8Text) +
-                          "\",\"images\":[],\"reasoningEffort\":\"none\"}";
+    std::string payload = "{\"type\":\"command\",\"text\":\"" + escapeJsonString(utf8Text) + "\"}";
+    sendRawJson(payload);
+}
+
+void WsClient::sendA2uiAction(
+    const std::string& surfaceId,
+    const std::string& actionId,
+    const std::string& label,
+    const std::string& contextJson
+) {
+    std::string ctx = contextJson.empty() ? "{}" : contextJson;
+    std::string payload =
+        "{\"type\":\"a2ui_action\",\"userAction\":{"
+        "\"surfaceId\":\"" + escapeJsonString(surfaceId) + "\","
+        "\"actionId\":\"" + escapeJsonString(actionId) + "\","
+        "\"label\":\"" + escapeJsonString(label) + "\","
+        "\"context\":" + ctx +
+        "}}";
     sendRawJson(payload);
 }
 

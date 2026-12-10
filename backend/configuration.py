@@ -80,7 +80,10 @@ USER_PREFS_FILE = USER_DATA_DIR / "user_preferences.json"
 # ---------------------------------------------------------
 AGENT_NAME = "Aiden"
 
-# Philosophy Shift feature flags (temporarily disable WebView UI cards & inbuilt browser)
+# Philosophy Shift feature flags
+# Native C++ Direct2D A2UI widgets are enabled inline inside the glass bubble;
+# legacy WebView-only card tags & inbuilt browser remain disabled.
+ENABLE_A2UI = True
 ENABLE_UI_CARDS = False
 ENABLE_INBUILT_BROWSER = False
 
@@ -200,7 +203,7 @@ class ConfigurationManager:
 
         clean_vibe = _strip_locked_name_prefix(self.prefs.identity_vibe)
         formatting_vibe = FORMATTING_VIBE
-        if not ENABLE_UI_CARDS:
+        if not ENABLE_UI_CARDS and not ENABLE_A2UI:
             formatting_vibe = (
                 "FORMATTING GUIDELINES:\n"
                 "1. LISTS & BULLETS: Standardize bullet points using clean dashes (- ). Strictly NEVER use asterisks (*) or unicode bullet symbols (•). For sequential instructions, use standard numbered lists (1., 2., 3.).\n"
@@ -215,9 +218,8 @@ class ConfigurationManager:
             "CRITICAL RULES:\n"
         )
 
-        # Inject the locked engine rules (filtered when UI cards or inbuilt browser are temporarily disabled)
-        card_rule_prefixes = (
-            "A2UI INTERACTIVE SURFACES",
+        # Inject the locked engine rules (filtered when legacy WebView cards or inbuilt browser are disabled)
+        legacy_card_rule_prefixes = (
             "UI CARDS DISPLAY",
             "HARDWARE SLIDERS:",
             "WEATHER FORECAST:",
@@ -225,20 +227,33 @@ class ConfigurationManager:
             "YOUTUBE CORE TOOLS",
         )
         for rule in CORE_OPERATIONAL_RULES:
-            if not ENABLE_UI_CARDS and rule.startswith(card_rule_prefixes):
+            if not ENABLE_A2UI and not ENABLE_UI_CARDS and rule.startswith("A2UI INTERACTIVE SURFACES"):
+                continue
+            if not ENABLE_UI_CARDS and rule.startswith(legacy_card_rule_prefixes):
                 continue
             if not ENABLE_INBUILT_BROWSER and rule.startswith("APP LAUNCHING VS AIDEN INBUILT BROWSER"):
                 continue
             prompt += f"- {rule}\n"
 
         if not ENABLE_UI_CARDS:
-            prompt += (
-                "- TEXT-ONLY GLASS PILL MODE (UI CARDS TEMPORARILY DISABLED): "
-                "Interactive visual UI cards (A2UI, Weather, Gmail, Calendar, Spotify, Location, YouTube, System Sliders) "
-                "are temporarily disabled. NEVER emit ANY `::...-card[...]::` or `::system-slider[...]::` tags or raw JSON blocks. "
-                "Even if a tool result includes a `::...-card[...]::` tag, strip/ignore the tag completely and answer the user directly "
-                "in crisp, natural, well-structured prose (including key temperatures, emails, schedule times, tracks, or confirmations directly in your text).\n"
-            )
+            if ENABLE_A2UI:
+                prompt += (
+                    "- NATIVE LIQUID-GLASS A2UI WIDGET MODE: "
+                    "Legacy static card tags (`::weather-card`, `::gmail-card`, `::calendar-card`, `::spotify-*-card`, `::location-card`, `::youtube-card`, `::system-slider`) "
+                    "are retired — NEVER emit ANY `::...-card[...]::` or `::system-slider[...]::` tags or raw JSON in your text. "
+                    "Instead, you have full native interactive A2UI (`render_a2ui_surface`) inside the glass chat bubble! "
+                    "Use `render_a2ui_surface` for checklists, calculators, converters, comparisons, diagnostics, quick forms, "
+                    "and also whenever a clean interactive Liquid-Glass widget elevates weather forecasts, daily schedules, inbox summaries, or track lists "
+                    "(pairing a single concise conversational sentence with the A2UI card).\n"
+                )
+            else:
+                prompt += (
+                    "- TEXT-ONLY GLASS PILL MODE (UI CARDS TEMPORARILY DISABLED): "
+                    "Interactive visual UI cards (A2UI, Weather, Gmail, Calendar, Spotify, Location, YouTube, System Sliders) "
+                    "are temporarily disabled. NEVER emit ANY `::...-card[...]::` or `::system-slider[...]::` tags or raw JSON blocks. "
+                    "Even if a tool result includes a `::...-card[...]::` tag, strip/ignore the tag completely and answer the user directly "
+                    "in crisp, natural, well-structured prose (including key temperatures, emails, schedule times, tracks, or confirmations directly in your text).\n"
+                )
 
         if not ENABLE_INBUILT_BROWSER:
             prompt += (

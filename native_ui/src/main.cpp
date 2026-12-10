@@ -162,6 +162,8 @@ void processWsEvents(AppContext* app) {
             app->renderer.updateResponseText(ev.text, false);
         } else if (ev.type == "stream_end") {
             app->renderer.updateResponseText(ev.text, true);
+        } else if (ev.type == "a2ui_surface") {
+            app->renderer.addA2uiSurface(ev.surfaceJson);
         } else if (ev.type == "error") {
             app->renderer.showErrorText(ev.text.empty() ? "Something went wrong." : ev.text);
         } else if (ev.type == "screen_capture_fx") {
@@ -280,13 +282,18 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 int x = (int)(short)LOWORD(lParam);
                 int y = (int)(short)HIWORD(lParam);
                 std::string submitted;
-                bool reqSleep = false;
-                if (app->renderer.onMouseDown(x, y, submitted, reqSleep)) {
+                A2UIAction a2uiAction;
+                if (app->renderer.onMouseDown(x, y, submitted, a2uiAction)) {
                     if (!submitted.empty()) {
                         app->ws.sendCommand(submitted);
+                    } else if (!a2uiAction.actionId.empty()) {
+                        app->ws.sendA2uiAction(
+                            a2uiAction.surfaceId,
+                            a2uiAction.actionId,
+                            a2uiAction.label,
+                            a2uiAction.contextJson
+                        );
                     }
-                } else if (reqSleep) {
-                    dismissPill(app, true);
                 }
             }
             return 0;

@@ -31,21 +31,28 @@ public:
     // placed right behind `pillHwnd` in topmost Z-order.
     bool trigger(const RECT& monitorRect, HWND pillHwnd);
 
+    // Starts the localized sleep collapse dip at normalized monitor UV `(originU, originV)`
+    // that snaps back and releases concentric glass waves as the pill disappears.
+    bool triggerSleepDip(const RECT& monitorRect, HWND pillHwnd, float originU, float originV);
+
     // Immediately stops and hides the fullscreen overlay (0% GPU/CPU)
     void cancel();
 
     // Advances animation by `dt`, renders one fullscreen triangle draw call using `desktopSRV`,
     // and sets `outJustStartedRelease = true` on the exact frame inward pull transitions to shockwave burst.
-    void tickAndRender(float dt, ID3D11ShaderResourceView* desktopSRV, bool& outJustStartedRelease);
+    void tickAndRender(float dt, ID3D11ShaderResourceView* desktopSRV, bool& outJustStartedRelease, bool waitVSync = false);
 
     bool isActive() const { return m_state != State::Idle; }
     bool isStretching() const { return m_state == State::Stretching; }
+    bool isSleepEffect() const { return m_state == State::SleepDip || m_state == State::SleepWave; }
 
 private:
     enum class State {
         Idle,
         Stretching,
-        Releasing
+        Releasing,
+        SleepDip,
+        SleepWave
     };
 
     struct WarpParamsCB {
@@ -58,8 +65,13 @@ private:
         float rippleWidth;
         float rippleFreq;
         float overallEnv;
+
+        float originU;
+        float originV;
+        float pad0;
+        float pad1;
     };
-    static_assert(sizeof(WarpParamsCB) == 32, "WarpParamsCB must be 32 bytes");
+    static_assert(sizeof(WarpParamsCB) == 48, "WarpParamsCB must be 48 bytes");
 
     bool createOverlayWindow();
     bool ensureSwapChain(int width, int height);
@@ -81,6 +93,7 @@ private:
 
     Microsoft::WRL::ComPtr<ID3D11VertexShader> m_vs;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_ps;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psSleepDip;
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbuffer;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> m_sampler;
 

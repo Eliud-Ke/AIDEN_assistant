@@ -3,6 +3,7 @@
 
 #include <d3dcompiler.h>
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <shellscalingapi.h>
 #include <algorithm>
 #include <cmath>
@@ -28,23 +29,54 @@ struct GlassCB {
     float thinking;
     float hasBackdrop;
     float dpiScale;
+    float pill2Center[2];
+    float pill2HalfSize[2];
+    float pill2CornerR;
+    float pill2Opacity;
+    float bottomWarp;
+    float pad2;
 };
+
+struct ResponseCompCB {
+    float canvasSize[2];
+    float pillCenter[2];
+    float pillHalfSize[2];
+    float cornerRadius;
+    float dpiScale;
+    float pill2Center[2];
+    float pill2HalfSize[2];
+    float pill2CornerR;
+    float pill2Opacity;
+    float bottomWarp;
+    float respAlpha;
+    float viewportTop;
+    float viewportBottom;
+    float hasBackdrop;
+    float pad;
+};
+static_assert(sizeof(ResponseCompCB) == 80, "ResponseCompCB must be 80 bytes");
 
 constexpr float kInputPillW = 492.0f;
 constexpr float kInputPillH = 60.0f;
+constexpr float kInputMaxPillH = 180.0f;
 constexpr float kInputCornerR = 30.0f;
 
 constexpr float kThinkingPillH = 52.0f;
 constexpr float kThinkingCornerR = 26.0f;
 
 constexpr float kResponsePillW = 548.0f;
+constexpr float kResponseHoverBonusW = 14.0f;
 constexpr float kResponseCornerR = 26.0f;
 constexpr float kResponseTopPad = 20.0f;
-constexpr float kResponseBottomPad = 14.0f;
+constexpr float kResponseBottomPad = 18.0f;
 constexpr float kResponseSidePad = 24.0f;
 constexpr float kResponseMaxViewportH = 410.0f;
 constexpr float kResponseMinViewportH = 42.0f;
-constexpr float kFollowupBarH = 56.0f;
+constexpr float kFollowupBarH = 50.0f;
+constexpr float kFollowupMaxPillH = 156.0f;
+constexpr float kInternalPillSidePad = 14.0f;
+constexpr float kInternalPillTopGap = 10.0f;
+constexpr float kInternalPillBottomPad = 12.0f;
 
 float getDpiScaleForMonitor(HMONITOR monitor) {
     UINT dpiX = 96, dpiY = 96;
@@ -112,6 +144,7 @@ bool PillRenderer::init(HWND hwnd) {
     m_opacity.snap(0.0f);
     m_thinkingBlend.snap(0.0f);
     m_responseFade.snap(0.0f);
+    m_followupDeploy.snap(0.0f);
 
     rebuildInputLayout();
     rebuildThinkingLayout();
@@ -127,17 +160,28 @@ void PillRenderer::shutdown() {
     m_inputLayout.Reset();
     m_thinkingLayout.Reset();
     m_prevThinkingLayout.Reset();
-    m_responseLayout.Reset();
+    m_responseDoc.clear();
+    m_a2ui.clear();
     m_inputFormat.Reset();
     m_thinkingFormat.Reset();
     m_responseFormat.Reset();
-    m_closeIconFormat.Reset();
+    m_codeFormat.Reset();
+    m_codeHeaderFormat.Reset();
+    m_tableCellFormat.Reset();
+    m_a2uiTitleFormat.Reset();
+    m_a2uiBodyFormat.Reset();
+    m_a2uiCaptionFormat.Reset();
+    m_a2uiMetricFormat.Reset();
     m_dwriteFactory.Reset();
 
     m_brush.Reset();
     m_boldBrush.Reset();
     m_codeBrush.Reset();
     m_linkBrush.Reset();
+    m_kwBrush.Reset();
+    m_strBrush.Reset();
+    m_numBrush.Reset();
+    m_commentBrush.Reset();
     m_caretCoolGlowBrush.Reset();
     m_caretWarmGlowBrush.Reset();
     m_d2dTargetBitmap.Reset();
@@ -152,14 +196,21 @@ void PillRenderer::shutdown() {
     m_blurHalf = {};
     m_blurQuarter = {};
     m_blurOut = {};
+    m_responseBlurOut = {};
+    m_responseLayerBitmap.Reset();
+    m_responseLayerSRV.Reset();
+    m_responseLayerTex.Reset();
     m_backdropSharpSRV.Reset();
     m_backdropSharpTex.Reset();
 
     m_backbufferRTV.Reset();
     m_swapChain.Reset();
+    m_cbResponseComp.Reset();
     m_cbGlass.Reset();
     m_cbBlur.Reset();
     m_linearClampSampler.Reset();
+    m_premulBlendState.Reset();
+    m_psResponseComp.Reset();
     m_psLiquidGlass.Reset();
     m_psKawaseUp.Reset();
     m_psKawaseDown.Reset();
@@ -219,16 +270,29 @@ bool PillRenderer::createDeviceAndShaders() {
         return SUCCEEDED(res) && blob != nullptr;
     };
 
-    ComPtr<ID3DBlob> vsBlob, psDownBlob, psUpBlob, psGlassBlob;
+    ComPtr<ID3DBlob> vsBlob, psDownBlob, psUpBlob, psGlassBlob, psRespCompBlob;
     if (!compileShader("VS_Fullscreen", "vs_5_0", vsBlob)) return false;
-    if (!compileShader("PS_KawaseDown", "ps_5_0", psDownBlob)) return false;
-    if (!compileShader("PS_KawaseUp", "ps_5_0", psUpBlob)) return false;
+    if (!compileShader("PS_GaussianH", "ps_5_0", psDownBlob)) return false;
+    if (!compileShader("PS_GaussianV", "ps_5_0", psUpBlob)) return false;
     if (!compileShader("PS_LiquidGlass", "ps_5_0", psGlassBlob)) return false;
+    if (!compileShader("PS_ResponseComposite", "ps_5_0", psRespCompBlob)) return false;
 
     if (FAILED(m_d3dDevice->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_vsFullscreen))) return false;
     if (FAILED(m_d3dDevice->CreatePixelShader(psDownBlob->GetBufferPointer(), psDownBlob->GetBufferSize(), nullptr, &m_psKawaseDown))) return false;
     if (FAILED(m_d3dDevice->CreatePixelShader(psUpBlob->GetBufferPointer(), psUpBlob->GetBufferSize(), nullptr, &m_psKawaseUp))) return false;
     if (FAILED(m_d3dDevice->CreatePixelShader(psGlassBlob->GetBufferPointer(), psGlassBlob->GetBufferSize(), nullptr, &m_psLiquidGlass))) return false;
+    if (FAILED(m_d3dDevice->CreatePixelShader(psRespCompBlob->GetBufferPointer(), psRespCompBlob->GetBufferSize(), nullptr, &m_psResponseComp))) return false;
+
+    D3D11_BLEND_DESC blendDesc{};
+    blendDesc.RenderTarget[0].BlendEnable = TRUE;
+    blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+    blendDesc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    blendDesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    blendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+    blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    if (FAILED(m_d3dDevice->CreateBlendState(&blendDesc, &m_premulBlendState))) return false;
 
     D3D11_SAMPLER_DESC samp{};
     samp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -249,6 +313,9 @@ bool PillRenderer::createDeviceAndShaders() {
     cbDesc.ByteWidth = sizeof(GlassCB);
     if (FAILED(m_d3dDevice->CreateBuffer(&cbDesc, nullptr, &m_cbGlass))) return false;
 
+    cbDesc.ByteWidth = sizeof(ResponseCompCB);
+    if (FAILED(m_d3dDevice->CreateBuffer(&cbDesc, nullptr, &m_cbResponseComp))) return false;
+
     // Direct2D 1.1 device & context
     D2D1_FACTORY_OPTIONS d2dOpts{};
     if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &d2dOpts, &m_d2dFactory))) {
@@ -265,8 +332,12 @@ bool PillRenderer::createDeviceAndShaders() {
 
     if (FAILED(m_d2dContext->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &m_brush))) return false;
     if (FAILED(m_d2dContext->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f), &m_boldBrush))) return false;
-    if (FAILED(m_d2dContext->CreateSolidColorBrush(D2D1::ColorF(0.60f, 0.88f, 1.0f, 0.96f), &m_codeBrush))) return false;
-    if (FAILED(m_d2dContext->CreateSolidColorBrush(D2D1::ColorF(0.52f, 0.79f, 1.0f, 0.98f), &m_linkBrush))) return false;
+    if (FAILED(m_d2dContext->CreateSolidColorBrush(D2D1::ColorF(0.49f, 0.83f, 0.99f, 0.98f), &m_codeBrush))) return false;
+    if (FAILED(m_d2dContext->CreateSolidColorBrush(D2D1::ColorF(0.45f, 0.78f, 1.0f, 0.98f), &m_linkBrush))) return false;
+    if (FAILED(m_d2dContext->CreateSolidColorBrush(D2D1::ColorF(0.82f, 0.65f, 1.00f, 0.98f), &m_kwBrush))) return false;
+    if (FAILED(m_d2dContext->CreateSolidColorBrush(D2D1::ColorF(0.56f, 0.95f, 0.72f, 0.98f), &m_strBrush))) return false;
+    if (FAILED(m_d2dContext->CreateSolidColorBrush(D2D1::ColorF(1.00f, 0.78f, 0.52f, 0.98f), &m_numBrush))) return false;
+    if (FAILED(m_d2dContext->CreateSolidColorBrush(D2D1::ColorF(0.76f, 0.82f, 0.92f, 0.62f), &m_commentBrush))) return false;
 
     // Dual-tone Apple Intelligence glowing caret aura (cool blue-white upper + warm amber-peach lower)
     {
@@ -342,36 +413,80 @@ bool PillRenderer::createTextFormats() {
     const wchar_t* fontName = m_uiFontFamily.c_str();
 
     if (FAILED(m_dwriteFactory->CreateTextFormat(
-            fontName, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL, 18.5f, L"en-us", &m_inputFormat))) {
+            fontName, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, 17.0f, L"en-us", &m_inputFormat))) {
         return false;
     }
-    m_inputFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    m_inputFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK);
     m_inputFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 
     if (FAILED(m_dwriteFactory->CreateTextFormat(
             fontName, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL, 14.5f, L"en-us", &m_thinkingFormat))) {
+            DWRITE_FONT_STRETCH_NORMAL, 15.5f, L"en-us", &m_thinkingFormat))) {
         return false;
     }
     m_thinkingFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     m_thinkingFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 
     if (FAILED(m_dwriteFactory->CreateTextFormat(
-            fontName, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL, 14.5f, L"en-us", &m_responseFormat))) {
+            fontName, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, 17.0f, L"en-us", &m_responseFormat))) {
         return false;
     }
     m_responseFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-    m_responseFormat->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_PROPORTIONAL, 1.35f, 0.82f);
+    m_responseFormat->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_PROPORTIONAL, 1.12f, 1.12f);
 
     if (FAILED(m_dwriteFactory->CreateTextFormat(
-            fontName, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"en-us", &m_closeIconFormat))) {
+            m_monoFontFamily.c_str(), nullptr, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, 14.0f, L"en-us", &m_codeFormat))) {
         return false;
     }
-    m_closeIconFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-    m_closeIconFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    m_codeFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK);
+    m_codeFormat->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_PROPORTIONAL, 1.16f, 1.16f);
+
+    if (FAILED(m_dwriteFactory->CreateTextFormat(
+            m_monoFontFamily.c_str(), nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, 11.5f, L"en-us", &m_codeHeaderFormat))) {
+        return false;
+    }
+    m_codeHeaderFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    m_codeHeaderFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+    if (FAILED(m_dwriteFactory->CreateTextFormat(
+            fontName, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"en-us", &m_tableCellFormat))) {
+        return false;
+    }
+    m_tableCellFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    m_tableCellFormat->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_PROPORTIONAL, 1.12f, 1.12f);
+
+    if (FAILED(m_dwriteFactory->CreateTextFormat(
+            fontName, nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, 17.5f, L"en-us", &m_a2uiTitleFormat))) {
+        return false;
+    }
+    m_a2uiTitleFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+
+    if (FAILED(m_dwriteFactory->CreateTextFormat(
+            fontName, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, 14.5f, L"en-us", &m_a2uiBodyFormat))) {
+        return false;
+    }
+    m_a2uiBodyFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+
+    if (FAILED(m_dwriteFactory->CreateTextFormat(
+            fontName, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, 12.5f, L"en-us", &m_a2uiCaptionFormat))) {
+        return false;
+    }
+    m_a2uiCaptionFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+
+    if (FAILED(m_dwriteFactory->CreateTextFormat(
+            fontName, nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, 21.0f, L"en-us", &m_a2uiMetricFormat))) {
+        return false;
+    }
+    m_a2uiMetricFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
 
     return true;
 }
@@ -448,16 +563,39 @@ bool PillRenderer::createSwapChainAndTargets(UINT physW, UINT physH) {
     m_blurHalf = {};
     m_blurQuarter = {};
     m_blurOut = {};
+    m_responseBlurOut = {};
     m_blurHalf.width = std::max(1u, physW / 2);
     m_blurHalf.height = std::max(1u, physH / 2);
     m_blurQuarter.width = std::max(1u, physW / 4);
     m_blurQuarter.height = std::max(1u, physH / 4);
     m_blurOut.width = std::max(1u, physW / 2);
     m_blurOut.height = std::max(1u, physH / 2);
+    m_responseBlurOut.width = std::max(1u, physW / 2);
+    m_responseBlurOut.height = std::max(1u, physH / 2);
 
     if (!createBlurTarget(m_d3dDevice.Get(), m_blurHalf.width, m_blurHalf.height, m_blurHalf.tex, m_blurHalf.rtv, m_blurHalf.srv)) return false;
     if (!createBlurTarget(m_d3dDevice.Get(), m_blurQuarter.width, m_blurQuarter.height, m_blurQuarter.tex, m_blurQuarter.rtv, m_blurQuarter.srv)) return false;
     if (!createBlurTarget(m_d3dDevice.Get(), m_blurOut.width, m_blurOut.height, m_blurOut.tex, m_blurOut.rtv, m_blurOut.srv)) return false;
+    if (!createBlurTarget(m_d3dDevice.Get(), m_responseBlurOut.width, m_responseBlurOut.height, m_responseBlurOut.tex, m_responseBlurOut.rtv, m_responseBlurOut.srv)) return false;
+
+    // Offscreen response text layer (for subtle top/bottom edge blur & blurring behind floating glass pill)
+    m_responseLayerBitmap.Reset();
+    m_responseLayerSRV.Reset();
+    m_responseLayerTex.Reset();
+    D3D11_TEXTURE2D_DESC respDesc{};
+    respDesc.Width = physW;
+    respDesc.Height = physH;
+    respDesc.MipLevels = 1;
+    respDesc.ArraySize = 1;
+    respDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    respDesc.SampleDesc.Count = 1;
+    respDesc.Usage = D3D11_USAGE_DEFAULT;
+    respDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(m_d3dDevice->CreateTexture2D(&respDesc, nullptr, &m_responseLayerTex))) return false;
+    if (FAILED(m_d3dDevice->CreateShaderResourceView(m_responseLayerTex.Get(), nullptr, &m_responseLayerSRV))) return false;
+    ComPtr<IDXGISurface> respSurface;
+    if (FAILED(m_responseLayerTex.As(&respSurface))) return false;
+    if (FAILED(m_d2dContext->CreateBitmapFromDxgiSurface(respSurface.Get(), &bmpProps, &m_responseLayerBitmap))) return false;
 
     m_backdropDirty = true;
     return true;
@@ -547,6 +685,56 @@ void PillRenderer::updateWindowPlacement(float pillW, float pillH) {
     }
 }
 
+float PillRenderer::computeInputBoxWidth() const {
+    float baseW = (m_phase == PillPhase::Responding)
+        ? (kResponsePillW + kResponseHoverBonusW - kInternalPillSidePad * 2.0f)
+        : kInputPillW;
+    return std::max(80.0f, baseW - 64.0f);
+}
+
+float PillRenderer::targetInputPillH() const {
+    if (m_inputText.empty()) return kInputPillH;
+    return std::clamp(std::ceil(m_inputContentH) + 36.0f, kInputPillH, kInputMaxPillH);
+}
+
+float PillRenderer::targetFollowupPillH() const {
+    if (m_inputText.empty()) return kFollowupBarH;
+    return std::clamp(std::ceil(m_inputContentH) + 28.0f, kFollowupBarH, kFollowupMaxPillH);
+}
+
+PillRenderer::FollowupGeom PillRenderer::computeFollowupGeom(float pillW, float pillH) const {
+    FollowupGeom g;
+    if (m_phase != PillPhase::Responding) return g;
+
+    float t = std::max(0.0f, m_followupDeploy.value);
+    if (t <= 0.005f) return g;
+
+    g.active = true;
+    float pillTop = kShadowPadLogical + std::max(0.0f, (kInputPillH - pillH) * 0.5f);
+    float pillBottom = pillTop + pillH;
+
+    float fullW = std::max(120.0f, pillW - kInternalPillSidePad * 2.0f);
+    float fullH = targetFollowupPillH();
+
+    float tClamp = std::clamp(t, 0.0f, 1.06f);
+    float wFrac = 0.78f + 0.22f * std::clamp(t, 0.0f, 1.04f);
+    float hFrac = std::clamp(tClamp * 1.08f, 0.0f, 1.04f);
+
+    g.width = fullW * wFrac;
+    g.height = std::max(18.0f, fullH * hFrac);
+    g.cornerR = std::min(g.height * 0.5f, 25.0f);
+    g.centerX = kCanvasLogicalW * 0.5f;
+    g.centerY = pillBottom - kInternalPillBottomPad - g.height * 0.5f;
+
+    g.opacity = std::clamp((t - 0.08f) / 0.42f, 0.0f, 1.0f);
+    g.uiAlpha = std::clamp((t - 0.24f) / 0.40f, 0.0f, 1.0f);
+
+    // Dynamic convex bottom-edge warp while the glass bubble stretches downward to reveal the internal pill
+    float arch = std::max(0.0f, t) * std::max(0.0f, 1.0f - std::clamp(t, 0.0f, 1.0f)) * 22.0f;
+    g.bottomWarp = std::clamp(m_followupDeploy.velocity * 2.4f + arch, -6.0f, 11.0f);
+    return g;
+}
+
 void PillRenderer::wakeToInput(HMONITOR targetMonitor, bool connectedToBackend) {
     m_backendConnected = connectedToBackend;
     updateMonitorGeometry(targetMonitor);
@@ -555,10 +743,15 @@ void PillRenderer::wakeToInput(HMONITOR targetMonitor, bool connectedToBackend) 
     m_inputText.clear();
     m_caretPos = 0;
     m_selectAll = false;
-    m_inputScrollX = 0.0f;
+    m_inputScrollY = 0.0f;
+    m_inputContentH = 24.0f;
     m_caretBlinkTime = 0.0f;
+    m_hoverFollowupZone = false;
+    m_followupTypingOpen = false;
+    m_followupDeploy.snap(0.0f);
     m_responseRawW.clear();
-    m_responseLayout.Reset();
+    m_responseDoc.clear();
+    m_a2ui.clear();
     m_responseScrollY = 0.0f;
     m_responseTargetScrollY = 0.0f;
     m_isStreaming = false;
@@ -633,9 +826,12 @@ void PillRenderer::wakeToInput(HMONITOR targetMonitor, bool connectedToBackend) 
 }
 
 void PillRenderer::hideAnimated() {
+    bool wasWaitingBurst = m_waitingForWarpBurst;
     m_waitingForWarpBurst = false;
-    m_warpOverlay.cancel();
-    if (m_phase == PillPhase::Hidden && !m_windowShown) return;
+    if (m_phase == PillPhase::Hidden && !m_windowShown) {
+        m_warpOverlay.cancel();
+        return;
+    }
     if (m_pointerDown) {
         m_pointerDown = false;
         m_isDragging = false;
@@ -648,23 +844,43 @@ void PillRenderer::hideAnimated() {
     m_cornerR.target = 18.0f;
     m_thinkingBlend.target = 0.0f;
     m_responseFade.target = 0.0f;
-    m_hoverCloseBtn = false;
-    m_hoverSendBtn = false;
+    m_followupDeploy.target = 0.0f;
+    m_hoverFollowupZone = false;
+    m_followupTypingOpen = false;
+
+    if (!wasWaitingBurst && m_windowShown && m_capture.cachedDesktopSRV()) {
+        float fullW = std::max(1.0f, (float)(m_monitorFullRect.right - m_monitorFullRect.left));
+        float fullH = std::max(1.0f, (float)(m_monitorFullRect.bottom - m_monitorFullRect.top));
+        float vanishX = (float)m_canvasScreenLeft + (kCanvasLogicalW * 0.5f) * m_dpiScale;
+        float vanishY = (float)m_canvasScreenTop + (kShadowPadLogical + kInputPillH * 0.5f) * m_dpiScale;
+        float originU = (vanishX - (float)m_monitorFullRect.left) / fullW;
+        float originV = (vanishY - (float)m_monitorFullRect.top) / fullH;
+        m_warpOverlay.triggerSleepDip(m_monitorFullRect, m_hwnd, originU, originV);
+    } else {
+        m_warpOverlay.cancel();
+    }
 }
 
-void PillRenderer::hideImmediate() {
-    m_waitingForWarpBurst = false;
-    m_warpOverlay.cancel();
-    m_phase = PillPhase::Hidden;
+void PillRenderer::hidePillWindow() {
     m_opacity.snap(0.0f);
     m_thinkingBlend.snap(0.0f);
     m_responseFade.snap(0.0f);
+    m_followupDeploy.snap(0.0f);
+    m_hoverFollowupZone = false;
+    m_followupTypingOpen = false;
     if (m_windowShown) {
         ShowWindow(m_hwnd, SW_HIDE);
         m_windowShown = false;
     }
     m_lastWinW = 0;
     m_lastWinH = 0;
+}
+
+void PillRenderer::hideImmediate() {
+    m_waitingForWarpBurst = false;
+    m_warpOverlay.cancel();
+    m_phase = PillPhase::Hidden;
+    hidePillWindow();
     m_capture.release();
 }
 
@@ -674,9 +890,14 @@ void PillRenderer::enterThinking(const std::string& tag, const std::string& conn
     m_inputText.clear();
     m_caretPos = 0;
     m_selectAll = false;
-    m_inputScrollX = 0.0f;
+    m_inputScrollY = 0.0f;
+    m_inputContentH = 24.0f;
+    m_hoverFollowupZone = false;
+    m_followupTypingOpen = false;
+    m_followupDeploy.snap(0.0f);
     m_responseRawW.clear();
-    m_responseLayout.Reset();
+    m_responseDoc.clear();
+    m_a2ui.clear();
     m_responseScrollY = 0.0f;
     m_responseTargetScrollY = 0.0f;
     m_isStreaming = false;
@@ -732,11 +953,14 @@ void PillRenderer::beginResponseStream() {
     m_responseTargetScrollY = 0.0f;
     m_thinkingBlend.target = 0.0f;
     m_responseFade.target = 1.0f;
+    m_hoverFollowupZone = false;
+    m_followupTypingOpen = false;
+    m_followupDeploy.snap(0.0f);
 
     m_pillW.target = kResponsePillW;
     m_cornerR.target = kResponseCornerR;
     float viewportH = std::clamp(m_responseContentH, kResponseMinViewportH, kResponseMaxViewportH);
-    m_pillH.target = kResponseTopPad + viewportH + kResponseBottomPad + 1.0f + kFollowupBarH;
+    m_pillH.target = kResponseTopPad + viewportH + kResponseBottomPad;
 }
 
 void PillRenderer::updateResponseText(const std::string& utf8Markdown, bool isFinal) {
@@ -751,7 +975,7 @@ void PillRenderer::updateResponseText(const std::string& utf8Markdown, bool isFi
 
     float viewportH = std::clamp(m_responseContentH, kResponseMinViewportH, kResponseMaxViewportH);
     m_pillW.target = kResponsePillW;
-    m_pillH.target = kResponseTopPad + viewportH + kResponseBottomPad + 1.0f + kFollowupBarH;
+    m_pillH.target = kResponseTopPad + viewportH + kResponseBottomPad;
     m_cornerR.target = kResponseCornerR;
     m_thinkingBlend.target = 0.0f;
     m_responseFade.target = 1.0f;
@@ -796,222 +1020,106 @@ void PillRenderer::triggerCaptureFx(HMONITOR targetMonitor) {
     }
 }
 
-void PillRenderer::parseLiteMarkdown(const std::wstring& src, std::wstring& outPlain, std::vector<MarkdownStyleSpan>& outSpans) {
-    outPlain.clear();
-    outSpans.clear();
-    outPlain.reserve(src.size());
+MarkdownResources PillRenderer::makeMarkdownResources() const {
+    MarkdownResources r;
+    r.dwriteFactory = m_dwriteFactory.Get();
+    r.bodyFormat = m_responseFormat.Get();
+    r.codeFormat = m_codeFormat.Get();
+    r.codeHeaderFormat = m_codeHeaderFormat.Get();
+    r.tableCellFormat = m_tableCellFormat.Get();
+    r.fillBrush = m_brush.Get();
+    r.boldBrush = m_boldBrush.Get();
+    r.codeBrush = m_codeBrush.Get();
+    r.linkBrush = m_linkBrush.Get();
+    r.kwBrush = m_kwBrush.Get();
+    r.strBrush = m_strBrush.Get();
+    r.numBrush = m_numBrush.Get();
+    r.commentBrush = m_commentBrush.Get();
+    r.uiFontFamily = m_uiFontFamily;
+    r.monoFontFamily = m_monoFontFamily;
+    return r;
+}
 
-    size_t i = 0;
-    bool inCodeFence = false;
+A2UIResources PillRenderer::makeA2uiResources() const {
+    A2UIResources r;
+    r.dwriteFactory = m_dwriteFactory.Get();
+    r.brush = m_brush.Get();
+    r.titleFormat = m_a2uiTitleFormat.Get();
+    r.bodyFormat = m_a2uiBodyFormat.Get();
+    r.captionFormat = m_a2uiCaptionFormat.Get();
+    r.monoFormat = m_codeFormat.Get();
+    r.metricFormat = m_a2uiMetricFormat.Get();
+    return r;
+}
 
-    while (i < src.size()) {
-        // Line start handling
-        size_t lineStart = i;
-        size_t lineEnd = src.find(L'\n', i);
-        if (lineEnd == std::wstring::npos) lineEnd = src.size();
+float PillRenderer::a2uiSectionOffsetY() const {
+    float mdH = m_responseDoc.empty() ? 0.0f : std::ceil(m_responseDoc.totalHeight());
+    return (mdH > 0.5f) ? (mdH + 12.0f) : 0.0f;
+}
 
-        std::wstring line = src.substr(lineStart, lineEnd - lineStart);
-        if (!line.empty() && line.back() == L'\r') line.pop_back();
-
-        // Check code fence ```
-        size_t firstNonSpace = line.find_first_not_of(L" \t");
-        if (firstNonSpace != std::wstring::npos && line.compare(firstNonSpace, 3, L"```") == 0) {
-            inCodeFence = !inCodeFence;
-            i = (lineEnd < src.size()) ? (lineEnd + 1) : lineEnd;
-            continue;
-        }
-
-        if (inCodeFence) {
-            UINT32 startOff = (UINT32)outPlain.size();
-            outPlain += line;
-            if (lineEnd < src.size()) outPlain.push_back(L'\n');
-            MarkdownStyleSpan sp;
-            sp.start = startOff;
-            sp.length = (UINT32)(outPlain.size() - startOff);
-            sp.code = true;
-            sp.fontSize = 13.0f;
-            outSpans.push_back(sp);
-            i = (lineEnd < src.size()) ? (lineEnd + 1) : lineEnd;
-            continue;
-        }
-
-        // Heading detection (# / ## / ###)
-        float headingSize = 0.0f;
-        bool headingBold = false;
-        size_t p = 0;
-        if (firstNonSpace != std::wstring::npos && line[firstNonSpace] == L'#') {
-            size_t hashes = 0;
-            while (firstNonSpace + hashes < line.size() && line[firstNonSpace + hashes] == L'#') ++hashes;
-            if (hashes <= 4 && firstNonSpace + hashes < line.size() && line[firstNonSpace + hashes] == L' ') {
-                p = firstNonSpace + hashes + 1;
-                headingSize = (hashes == 1) ? 18.0f : (hashes == 2 ? 16.5f : 15.2f);
-                headingBold = true;
-            }
-        } else if (firstNonSpace != std::wstring::npos && line.compare(firstNonSpace, 2, L"- ") == 0) {
-            // Convert "- " bullet into clean spaced bullet
-            outPlain += line.substr(0, firstNonSpace);
-            outPlain += L"\x2022  ";
-            p = firstNonSpace + 2;
-        }
-
-        UINT32 lineOutStart = (UINT32)outPlain.size();
-
-        // Inline parsing: **bold**, `code`, *italic*, [label](url)
-        while (p < line.size()) {
-            // Bold **...**
-            if (p + 1 < line.size() && line[p] == L'*' && line[p + 1] == L'*') {
-                size_t close = line.find(L"**", p + 2);
-                if (close != std::wstring::npos) {
-                    UINT32 sOff = (UINT32)outPlain.size();
-                    outPlain += line.substr(p + 2, close - (p + 2));
-                    MarkdownStyleSpan sp;
-                    sp.start = sOff;
-                    sp.length = (UINT32)(outPlain.size() - sOff);
-                    sp.bold = true;
-                    outSpans.push_back(sp);
-                    p = close + 2;
-                    continue;
-                }
-            }
-            // Inline code `...`
-            if (line[p] == L'`') {
-                size_t close = line.find(L'`', p + 1);
-                if (close != std::wstring::npos) {
-                    UINT32 sOff = (UINT32)outPlain.size();
-                    outPlain += line.substr(p + 1, close - (p + 1));
-                    MarkdownStyleSpan sp;
-                    sp.start = sOff;
-                    sp.length = (UINT32)(outPlain.size() - sOff);
-                    sp.code = true;
-                    sp.fontSize = 13.5f;
-                    outSpans.push_back(sp);
-                    p = close + 1;
-                    continue;
-                }
-            }
-            // Markdown link [text](url) -> show clean text
-            if (line[p] == L'[') {
-                size_t mid = line.find(L"](", p + 1);
-                if (mid != std::wstring::npos) {
-                    size_t endParen = line.find(L')', mid + 2);
-                    if (endParen != std::wstring::npos) {
-                        UINT32 sOff = (UINT32)outPlain.size();
-                        outPlain += line.substr(p + 1, mid - (p + 1));
-                        MarkdownStyleSpan sp;
-                        sp.start = sOff;
-                        sp.length = (UINT32)(outPlain.size() - sOff);
-                        sp.bold = true;
-                        sp.link = true;
-                        outSpans.push_back(sp);
-                        p = endParen + 1;
-                        continue;
-                    }
-                }
-            }
-            // Italic *...*
-            if (line[p] == L'*' && (p + 1 < line.size() && line[p + 1] != L' ')) {
-                size_t close = line.find(L'*', p + 1);
-                if (close != std::wstring::npos && close > p + 1) {
-                    UINT32 sOff = (UINT32)outPlain.size();
-                    outPlain += line.substr(p + 1, close - (p + 1));
-                    MarkdownStyleSpan sp;
-                    sp.start = sOff;
-                    sp.length = (UINT32)(outPlain.size() - sOff);
-                    sp.italic = true;
-                    outSpans.push_back(sp);
-                    p = close + 1;
-                    continue;
-                }
-            }
-
-            outPlain.push_back(line[p++]);
-        }
-
-        if (headingBold && outPlain.size() > lineOutStart) {
-            MarkdownStyleSpan sp;
-            sp.start = lineOutStart;
-            sp.length = (UINT32)(outPlain.size() - lineOutStart);
-            sp.bold = true;
-            sp.fontSize = headingSize;
-            outSpans.push_back(sp);
-        }
-
-        if (lineEnd < src.size()) {
-            outPlain.push_back(L'\n');
-        }
-        i = (lineEnd < src.size()) ? (lineEnd + 1) : lineEnd;
+void PillRenderer::updateResponseMetrics() {
+    float mdH = m_responseDoc.empty() ? 0.0f : std::ceil(m_responseDoc.totalHeight());
+    float a2uiH = m_a2ui.empty() ? 0.0f : std::ceil(m_a2ui.totalHeight());
+    float combined = mdH;
+    if (a2uiH > 0.5f) {
+        combined = (mdH > 0.5f) ? (mdH + 12.0f + a2uiH) : a2uiH;
     }
+    m_responseContentH = std::max(kResponseMinViewportH, combined + 4.0f);
+}
 
-    // Trim trailing blank lines
-    while (!outPlain.empty() && (outPlain.back() == L'\n' || outPlain.back() == L' ')) {
-        outPlain.pop_back();
+void PillRenderer::addA2uiSurface(const std::string& utf8SurfaceJson) {
+    if (m_phase == PillPhase::Hidden || utf8SurfaceJson.empty()) return;
+    if (m_phase != PillPhase::Responding) {
+        beginResponseStream();
+    }
+    float textBoxW = kResponsePillW - kResponseSidePad * 2.0f;
+    if (m_a2ui.addSurfaceJson(utf8SurfaceJson, textBoxW, makeA2uiResources())) {
+        updateResponseMetrics();
+        float viewportH = std::clamp(m_responseContentH, kResponseMinViewportH, kResponseMaxViewportH);
+        m_pillW.target = kResponsePillW;
+        m_pillH.target = kResponseTopPad + viewportH + kResponseBottomPad;
+        m_cornerR.target = kResponseCornerR;
+        m_thinkingBlend.target = 0.0f;
+        m_responseFade.target = 1.0f;
     }
 }
 
 void PillRenderer::rebuildResponseLayout() {
-    m_responseLayout.Reset();
+    m_responseDoc.clear();
     if (!m_dwriteFactory || !m_responseFormat) return;
-
-    std::wstring plain;
-    std::vector<MarkdownStyleSpan> spans;
-    parseLiteMarkdown(m_responseRawW, plain, spans);
-    if (plain.empty()) {
-        m_responseContentH = kResponseMinViewportH;
-        return;
+    if (!m_responseRawW.empty()) {
+        float textBoxW = kResponsePillW - kResponseSidePad * 2.0f;
+        m_responseDoc.build(m_responseRawW, textBoxW, makeMarkdownResources());
     }
-
-    float textBoxW = kResponsePillW - kResponseSidePad * 2.0f - 18.0f;
-    if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
-            plain.c_str(), (UINT32)plain.size(), m_responseFormat.Get(), textBoxW, 10000.0f, &m_responseLayout))) {
-        // Subtle optical tracking refinement via IDWriteTextLayout1
-        ComPtr<IDWriteTextLayout1> layout1;
-        if (SUCCEEDED(m_responseLayout.As(&layout1))) {
-            DWRITE_TEXT_RANGE allRange{ 0, (UINT32)plain.size() };
-            layout1->SetCharacterSpacing(-0.12f, 0.0f, 0.0f, allRange);
-        }
-
-        for (const auto& sp : spans) {
-            if (sp.length == 0 || sp.start >= plain.size()) continue;
-            UINT32 len = std::min(sp.length, (UINT32)plain.size() - sp.start);
-            DWRITE_TEXT_RANGE range{ sp.start, len };
-            if (sp.bold) {
-                m_responseLayout->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, range);
-                if (m_boldBrush) m_responseLayout->SetDrawingEffect(m_boldBrush.Get(), range);
-            }
-            if (sp.italic) m_responseLayout->SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range);
-            if (sp.code) {
-                m_responseLayout->SetFontFamilyName(m_monoFontFamily.c_str(), range);
-                if (m_codeBrush) m_responseLayout->SetDrawingEffect(m_codeBrush.Get(), range);
-            }
-            if (sp.link) {
-                m_responseLayout->SetUnderline(TRUE, range);
-                if (m_linkBrush) m_responseLayout->SetDrawingEffect(m_linkBrush.Get(), range);
-            }
-            if (sp.fontSize > 0.0f) m_responseLayout->SetFontSize(sp.fontSize, range);
-        }
-        DWRITE_TEXT_METRICS metrics{};
-        if (SUCCEEDED(m_responseLayout->GetMetrics(&metrics))) {
-            m_responseContentH = std::max(kResponseMinViewportH, std::ceil(metrics.height) + 4.0f);
-        }
-    }
+    updateResponseMetrics();
 }
 
 void PillRenderer::rebuildInputLayout() {
     m_inputLayout.Reset();
+    m_inputContentH = 24.0f;
+    if (m_inputText.empty()) {
+        m_inputScrollY = 0.0f;
+        m_followupTypingOpen = false;
+        return;
+    }
     if (!m_dwriteFactory || !m_inputFormat) return;
-    if (m_inputText.empty()) return;
 
+    float boxW = computeInputBoxWidth();
     if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
         m_inputText.c_str(),
         (UINT32)m_inputText.size(),
         m_inputFormat.Get(),
+        boxW,
         10000.0f,
-        40.0f,
         &m_inputLayout
     ))) {
         ComPtr<IDWriteTextLayout1> layout1;
         if (SUCCEEDED(m_inputLayout.As(&layout1))) {
             layout1->SetCharacterSpacing(-0.15f, 0.0f, 0.0f, { 0, (UINT32)m_inputText.size() });
+        }
+        DWRITE_TEXT_METRICS tm{};
+        if (SUCCEEDED(m_inputLayout->GetMetrics(&tm))) {
+            m_inputContentH = std::max(24.0f, std::ceil(tm.height));
         }
     }
 }
@@ -1036,6 +1144,11 @@ void PillRenderer::rebuildThinkingLayout() {
 bool PillRenderer::onChar(wchar_t ch) {
     if (m_phase != PillPhase::Input && m_phase != PillPhase::Responding) return false;
 
+    // Route typing into focused inline A2UI TextField first
+    if (m_phase == PillPhase::Responding && m_a2ui.hasFocusedTextField()) {
+        return m_a2ui.onChar(ch, makeA2uiResources());
+    }
+
     // Ignore control chars handled by WM_KEYDOWN
     if (ch < 0x20 || ch == 0x7F) return false;
 
@@ -1048,6 +1161,9 @@ bool PillRenderer::onChar(wchar_t ch) {
     m_inputText.insert(m_caretPos, 1, ch);
     m_caretPos++;
     m_caretBlinkTime = 0.0f;
+    if (m_phase == PillPhase::Responding) {
+        m_followupTypingOpen = true;
+    }
     rebuildInputLayout();
     return true;
 }
@@ -1058,11 +1174,20 @@ void PillRenderer::pasteFromClipboard() {
     if (hData) {
         const wchar_t* psz = static_cast<const wchar_t*>(GlobalLock(hData));
         if (psz) {
-            std::wstring pasted(psz);
+            std::wstring raw(psz);
             GlobalUnlock(hData);
-            // Flatten newlines to spaces for single-line command bar
-            for (wchar_t& c : pasted) {
-                if (c == L'\r' || c == L'\n' || c == L'\t') c = L' ';
+            std::wstring pasted;
+            pasted.reserve(raw.size());
+            for (size_t i = 0; i < raw.size(); ++i) {
+                wchar_t c = raw[i];
+                if (c == L'\r') {
+                    pasted.push_back(L'\n');
+                    if (i + 1 < raw.size() && raw[i + 1] == L'\n') ++i;
+                } else if (c == L'\t') {
+                    pasted.push_back(L' ');
+                } else {
+                    pasted.push_back(c);
+                }
             }
             if (!pasted.empty()) {
                 if (m_selectAll) {
@@ -1073,6 +1198,9 @@ void PillRenderer::pasteFromClipboard() {
                 m_inputText.insert(m_caretPos, pasted);
                 m_caretPos += pasted.size();
                 m_caretBlinkTime = 0.0f;
+                if (m_phase == PillPhase::Responding) {
+                    m_followupTypingOpen = true;
+                }
                 rebuildInputLayout();
             }
         }
@@ -1080,22 +1208,26 @@ void PillRenderer::pasteFromClipboard() {
     CloseClipboard();
 }
 
-void PillRenderer::copyToClipboard() {
-    std::wstring toCopy = (!m_inputText.empty() && m_selectAll) ? m_inputText : m_responseRawW;
-    if (toCopy.empty()) return;
+void PillRenderer::copyTextToClipboard(const std::wstring& text) {
+    if (text.empty()) return;
     if (!OpenClipboard(m_hwnd)) return;
     EmptyClipboard();
-    size_t bytes = (toCopy.size() + 1) * sizeof(wchar_t);
+    size_t bytes = (text.size() + 1) * sizeof(wchar_t);
     HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
     if (hMem) {
         void* dst = GlobalLock(hMem);
         if (dst) {
-            std::memcpy(dst, toCopy.c_str(), bytes);
+            std::memcpy(dst, text.c_str(), bytes);
             GlobalUnlock(hMem);
             SetClipboardData(CF_UNICODETEXT, hMem);
         }
     }
     CloseClipboard();
+}
+
+void PillRenderer::copyToClipboard() {
+    std::wstring toCopy = (!m_inputText.empty() && m_selectAll) ? m_inputText : m_responseRawW;
+    copyTextToClipboard(toCopy);
 }
 
 bool PillRenderer::onKeyDown(WPARAM vk, std::string& outSubmittedCommand) {
@@ -1104,6 +1236,12 @@ bool PillRenderer::onKeyDown(WPARAM vk, std::string& outSubmittedCommand) {
 
     if (m_phase != PillPhase::Input && m_phase != PillPhase::Responding) {
         return false;
+    }
+
+    if (m_phase == PillPhase::Responding && m_a2ui.hasFocusedTextField()) {
+        if (m_a2ui.onKeyDown(vk, makeA2uiResources())) {
+            return false;
+        }
     }
 
     if (ctrl) {
@@ -1151,6 +1289,22 @@ bool PillRenderer::onKeyDown(WPARAM vk, std::string& outSubmittedCommand) {
 
     switch (vk) {
         case VK_RETURN: {
+            bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            if (shift) {
+                if (m_selectAll) {
+                    m_inputText.clear();
+                    m_caretPos = 0;
+                    m_selectAll = false;
+                }
+                m_inputText.insert(m_caretPos, 1, L'\n');
+                m_caretPos++;
+                m_caretBlinkTime = 0.0f;
+                if (m_phase == PillPhase::Responding) {
+                    m_followupTypingOpen = true;
+                }
+                rebuildInputLayout();
+                return false;
+            }
             // Trim whitespace
             std::wstring trimmed = m_inputText;
             while (!trimmed.empty() && iswspace(trimmed.front())) trimmed.erase(trimmed.begin());
@@ -1214,15 +1368,52 @@ bool PillRenderer::onKeyDown(WPARAM vk, std::string& outSubmittedCommand) {
             return false;
 
         case VK_UP:
-            if (m_phase == PillPhase::Responding) {
+            if (!m_inputText.empty() && m_inputLayout) {
+                m_selectAll = false;
+                FLOAT cx = 0.0f, cy = 0.0f;
+                DWRITE_HIT_TEST_METRICS htm{};
+                if (m_caretPos == 0 || m_caretPos < m_inputText.size() || m_inputText[m_caretPos - 1] == L'\n') {
+                    m_inputLayout->HitTestTextPosition((UINT32)m_caretPos, FALSE, &cx, &cy, &htm);
+                } else {
+                    m_inputLayout->HitTestTextPosition((UINT32)(m_caretPos - 1), TRUE, &cx, &cy, &htm);
+                }
+                if (cy >= 12.0f) {
+                    BOOL isTrailing = FALSE, isInside = FALSE;
+                    DWRITE_HIT_TEST_METRICS hit{};
+                    if (SUCCEEDED(m_inputLayout->HitTestPoint(cx, cy - 12.0f, &isTrailing, &isInside, &hit))) {
+                        m_caretPos = std::min(m_inputText.size(), (size_t)(hit.textPosition + (isTrailing ? 1 : 0)));
+                    }
+                } else {
+                    m_caretPos = 0;
+                }
+                m_caretBlinkTime = 0.0f;
+            } else if (m_phase == PillPhase::Responding) {
                 m_responseTargetScrollY = std::max(0.0f, m_responseTargetScrollY - 48.0f);
             }
             return false;
 
         case VK_DOWN:
-            if (m_phase == PillPhase::Responding) {
+            if (!m_inputText.empty() && m_inputLayout) {
+                m_selectAll = false;
+                FLOAT cx = 0.0f, cy = 0.0f;
+                DWRITE_HIT_TEST_METRICS htm{};
+                if (m_caretPos == 0 || m_caretPos < m_inputText.size() || m_inputText[m_caretPos - 1] == L'\n') {
+                    m_inputLayout->HitTestTextPosition((UINT32)m_caretPos, FALSE, &cx, &cy, &htm);
+                } else {
+                    m_inputLayout->HitTestTextPosition((UINT32)(m_caretPos - 1), TRUE, &cx, &cy, &htm);
+                }
+                FLOAT lineH = (htm.height > 4.0f) ? htm.height : 22.0f;
+                BOOL isTrailing = FALSE, isInside = FALSE;
+                DWRITE_HIT_TEST_METRICS hit{};
+                if (SUCCEEDED(m_inputLayout->HitTestPoint(cx, cy + lineH + 4.0f, &isTrailing, &isInside, &hit))) {
+                    m_caretPos = std::min(m_inputText.size(), (size_t)(hit.textPosition + (isTrailing ? 1 : 0)));
+                }
+                m_caretBlinkTime = 0.0f;
+            } else if (m_phase == PillPhase::Responding) {
                 float viewportH = std::clamp(m_responseContentH, kResponseMinViewportH, kResponseMaxViewportH);
-                float maxScroll = std::max(0.0f, m_responseContentH - viewportH);
+                FollowupGeom fg = computeFollowupGeom(m_pillW.value, m_pillH.value);
+                float extra = fg.active ? (fg.height + 8.0f) : 0.0f;
+                float maxScroll = std::max(0.0f, m_responseContentH - viewportH + extra);
                 m_responseTargetScrollY = std::min(maxScroll, m_responseTargetScrollY + 48.0f);
             }
             return false;
@@ -1242,8 +1433,6 @@ void PillRenderer::onMouseMove(int clientX, int clientY) {
         int dy = curPt.y - m_dragStartScreenPt.y;
         if (!m_isDragging && (std::abs(dx) > 4 || std::abs(dy) > 4)) {
             m_isDragging = true;
-            m_hoverCloseBtn = false;
-            m_hoverSendBtn = false;
         }
         if (m_isDragging) {
             m_canvasScreenLeft = m_dragStartCanvasLeft + dx;
@@ -1260,7 +1449,10 @@ void PillRenderer::onMouseMove(int clientX, int clientY) {
                 m_monitor = newMon;
                 m_backdropDirty = true;
             }
-            updateWindowPlacement(m_pillW.value, m_pillH.value);
+            FollowupGeom fg = computeFollowupGeom(m_pillW.value, m_pillH.value);
+            float spanW = fg.active ? std::max(m_pillW.value, fg.width) : m_pillW.value;
+            float spanH = fg.active ? std::max(m_pillH.value, (fg.centerY + fg.height * 0.5f) - (kShadowPadLogical + std::max(0.0f, (kInputPillH - m_pillH.value) * 0.5f))) : m_pillH.value;
+            updateWindowPlacement(spanW, spanH);
             return;
         }
     }
@@ -1274,41 +1466,87 @@ void PillRenderer::onMouseMove(int clientX, int clientY) {
     float pillLeft = (kCanvasLogicalW - pillW) * 0.5f;
     float pillTop = kShadowPadLogical + std::max(0.0f, (kInputPillH - pillH) * 0.5f);
 
-    // Close button in top-right of Responding pill
-    m_hoverCloseBtn = false;
+    // Track hover anywhere on the glass response bubble to reveal the internal command pill
     if (m_phase == PillPhase::Responding) {
-        float btnX = pillLeft + pillW - 22.0f;
-        float btnY = pillTop + 20.0f;
-        float dx = cx - btnX;
-        float dy = cy - btnY;
-        m_hoverCloseBtn = (dx * dx + dy * dy) <= (14.0f * 14.0f);
-    }
-
-    // Send button on right side of input bar
-    m_hoverSendBtn = false;
-    if ((m_phase == PillPhase::Input || m_phase == PillPhase::Responding) && !m_inputText.empty()) {
-        float barCenterY = (m_phase == PillPhase::Input)
-            ? (pillTop + pillH * 0.5f)
-            : (pillTop + pillH - kFollowupBarH * 0.5f);
-        float btnX = pillLeft + pillW - 26.0f;
-        float dx = cx - btnX;
-        float dy = cy - barCenterY;
-        m_hoverSendBtn = (dx * dx + dy * dy) <= (15.0f * 15.0f);
+        if (m_a2ui.isDraggingSlider()) {
+            float docX = cx - (pillLeft + kResponseSidePad);
+            float docY = cy - (pillTop + kResponseTopPad) + m_responseScrollY;
+            m_a2ui.onMouseMove(docX, docY - a2uiSectionOffsetY(), makeA2uiResources());
+            return;
+        }
+        m_hoverFollowupZone = (cx >= pillLeft && cx <= pillLeft + pillW &&
+                               cy >= pillTop && cy <= pillTop + pillH);
+        FollowupGeom fg = computeFollowupGeom(pillW, pillH);
+        bool overFloatingPill = fg.active && fg.opacity > 0.2f &&
+            cx >= (fg.centerX - fg.width * 0.5f) && cx <= (fg.centerX + fg.width * 0.5f) &&
+            cy >= (fg.centerY - fg.height * 0.5f) && cy <= (fg.centerY + fg.height * 0.5f);
+        if (m_hoverFollowupZone && !overFloatingPill) {
+            float docX = cx - (pillLeft + kResponseSidePad);
+            float docY = cy - (pillTop + kResponseTopPad) + m_responseScrollY;
+            m_responseDoc.onHover(docX, docY);
+            if (!m_a2ui.empty()) {
+                m_a2ui.onMouseMove(docX, docY - a2uiSectionOffsetY(), makeA2uiResources());
+            }
+        } else {
+            m_responseDoc.onHover(-1000.0f, -1000.0f);
+            if (!m_a2ui.empty()) {
+                m_a2ui.onMouseMove(-1000.0f, -1000.0f, makeA2uiResources());
+            }
+        }
+    } else {
+        m_hoverFollowupZone = false;
     }
 }
 
-bool PillRenderer::onMouseDown(int clientX, int clientY, std::string& outSubmittedCommand, bool& outRequestSleep) {
+bool PillRenderer::onMouseDown(int clientX, int clientY, std::string& outSubmittedCommand, A2UIAction& outA2uiAction) {
     outSubmittedCommand.clear();
-    outRequestSleep = false;
+    outA2uiAction = {};
     onMouseMove(clientX, clientY);
 
-    if (m_hoverCloseBtn && m_phase == PillPhase::Responding) {
-        outRequestSleep = true;
-        return false;
-    }
+    // Check inline A2UI widget interaction first (outside the floating follow-up command bar)
+    if (m_phase == PillPhase::Responding && !m_a2ui.empty()) {
+        float offsetX = ((float)m_canvasPhysW - (float)m_lastWinW) * 0.5f;
+        float cx = ((float)clientX + offsetX) / m_dpiScale;
+        float cy = (float)clientY / m_dpiScale;
+        float pillW = m_pillW.value;
+        float pillH = m_pillH.value;
+        float pillLeft = (kCanvasLogicalW - pillW) * 0.5f;
+        float pillTop = kShadowPadLogical + std::max(0.0f, (kInputPillH - pillH) * 0.5f);
 
-    if (m_hoverSendBtn && !m_inputText.empty()) {
-        return onKeyDown(VK_RETURN, outSubmittedCommand);
+        FollowupGeom fg = computeFollowupGeom(pillW, pillH);
+        bool inFloatingPill = fg.active && fg.opacity > 0.2f &&
+            cx >= (fg.centerX - fg.width * 0.5f) && cx <= (fg.centerX + fg.width * 0.5f) &&
+            cy >= (fg.centerY - fg.height * 0.5f) && cy <= (fg.centerY + fg.height * 0.5f);
+
+        if (!inFloatingPill) {
+            float docX = cx - (pillLeft + kResponseSidePad);
+            float docY = cy - (pillTop + kResponseTopPad) + m_responseScrollY;
+            A2UIAction action;
+            std::wstring copyTxt, prefillTxt;
+            if (m_a2ui.onMouseDown(docX, docY - a2uiSectionOffsetY(), makeA2uiResources(), action, copyTxt, prefillTxt)) {
+                updateResponseMetrics();
+                if (m_a2ui.isDraggingSlider()) {
+                    SetCapture(m_hwnd);
+                }
+                if (!copyTxt.empty()) {
+                    copyTextToClipboard(copyTxt);
+                }
+                if (!prefillTxt.empty()) {
+                    m_inputText = prefillTxt;
+                    m_caretPos = m_inputText.size();
+                    m_selectAll = false;
+                    m_followupTypingOpen = true;
+                    rebuildInputLayout();
+                }
+                if (!action.actionId.empty()) {
+                    outA2uiAction = std::move(action);
+                    return true;
+                }
+                return false;
+            }
+        } else {
+            m_a2ui.clearFocus();
+        }
     }
 
     // Arm drag on left mouse press (smooth non-blocking live-refracting drag)
@@ -1322,6 +1560,11 @@ bool PillRenderer::onMouseDown(int clientX, int clientY, std::string& outSubmitt
 }
 
 void PillRenderer::onMouseUp(int clientX, int clientY) {
+    if (m_a2ui.isDraggingSlider()) {
+        m_a2ui.onMouseUp();
+        if (GetCapture() == m_hwnd) ReleaseCapture();
+        return;
+    }
     bool wasDragging = m_isDragging;
     if (m_pointerDown) {
         m_pointerDown = false;
@@ -1331,18 +1574,58 @@ void PillRenderer::onMouseUp(int clientX, int clientY) {
         }
     }
 
-    // If it was a regular click (not a drag), place the caret in the input bar cleanly
+    // If it was a regular click (not a drag), check interactive markdown (Copy / Link) or place input caret
     if (!wasDragging && (m_phase == PillPhase::Input || m_phase == PillPhase::Responding)) {
+        float offsetX = ((float)m_canvasPhysW - (float)m_lastWinW) * 0.5f;
+        float cx = ((float)clientX + offsetX) / m_dpiScale;
+        float cy = (float)clientY / m_dpiScale;
+
+        if (m_phase == PillPhase::Responding) {
+            float pillLeft = (kCanvasLogicalW - m_pillW.value) * 0.5f;
+            float pillTop = kShadowPadLogical + std::max(0.0f, (kInputPillH - m_pillH.value) * 0.5f);
+            FollowupGeom fg = computeFollowupGeom(m_pillW.value, m_pillH.value);
+            bool inFloatingPill = fg.active && fg.opacity > 0.2f &&
+                cx >= (fg.centerX - fg.width * 0.5f) && cx <= (fg.centerX + fg.width * 0.5f) &&
+                cy >= (fg.centerY - fg.height * 0.5f) && cy <= (fg.centerY + fg.height * 0.5f);
+
+            if (!inFloatingPill) {
+                float docX = cx - (pillLeft + kResponseSidePad);
+                float docY = cy - (pillTop + kResponseTopPad) + m_responseScrollY;
+                std::wstring copiedCode, clickedUrl;
+                if (m_responseDoc.onClick(docX, docY, m_elapsedTime, copiedCode, clickedUrl)) {
+                    if (!copiedCode.empty()) {
+                        copyTextToClipboard(copiedCode);
+                    } else if (!clickedUrl.empty() &&
+                               (clickedUrl.rfind(L"http://", 0) == 0 || clickedUrl.rfind(L"https://", 0) == 0)) {
+                        ShellExecuteW(nullptr, L"open", clickedUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    }
+                    return;
+                }
+            }
+        }
+
         m_selectAll = false;
         m_caretBlinkTime = 0.0f;
         if (m_inputLayout) {
-            float offsetX = ((float)m_canvasPhysW - (float)m_lastWinW) * 0.5f;
-            float cx = ((float)clientX + offsetX) / m_dpiScale;
-            float pillLeft = (kCanvasLogicalW - m_pillW.value) * 0.5f;
-            float textStartX = pillLeft + 32.0f - m_inputScrollX;
+            float barLeft = (kCanvasLogicalW - m_pillW.value) * 0.5f;
+            float barTop = kShadowPadLogical + std::max(0.0f, (kInputPillH - m_pillH.value) * 0.5f);
+            float barH = m_pillH.value;
+            if (m_phase == PillPhase::Responding) {
+                FollowupGeom fg = computeFollowupGeom(m_pillW.value, m_pillH.value);
+                if (!fg.active) return;
+                barLeft = fg.centerX - fg.width * 0.5f;
+                barTop = fg.centerY - fg.height * 0.5f;
+                barH = fg.height;
+            }
+            float textStartX = barLeft + 32.0f;
+            float innerH = std::max(24.0f, barH - 28.0f);
+            float textStartY = (m_inputContentH <= innerH)
+                ? barTop
+                : (barTop + 14.0f - m_inputScrollY);
+
             BOOL isTrailing = FALSE, isInside = FALSE;
             DWRITE_HIT_TEST_METRICS htm{};
-            if (SUCCEEDED(m_inputLayout->HitTestPoint(cx - textStartX, 10.0f, &isTrailing, &isInside, &htm))) {
+            if (SUCCEEDED(m_inputLayout->HitTestPoint(cx - textStartX, cy - textStartY, &isTrailing, &isInside, &htm))) {
                 m_caretPos = std::min(m_inputText.size(), (size_t)(htm.textPosition + (isTrailing ? 1 : 0)));
             }
         }
@@ -1352,12 +1635,15 @@ void PillRenderer::onMouseUp(int clientX, int clientY) {
 void PillRenderer::onCaptureChanged() {
     m_pointerDown = false;
     m_isDragging = false;
+    m_a2ui.onMouseUp();
 }
 
 void PillRenderer::onMouseWheel(int delta) {
     if (m_phase != PillPhase::Responding) return;
     float viewportH = std::clamp(m_responseContentH, kResponseMinViewportH, kResponseMaxViewportH);
-    float maxScroll = std::max(0.0f, m_responseContentH - viewportH);
+    FollowupGeom fg = computeFollowupGeom(m_pillW.value, m_pillH.value);
+    float extra = fg.active ? (fg.height + 8.0f) : 0.0f;
+    float maxScroll = std::max(0.0f, m_responseContentH - viewportH + extra);
     if (maxScroll <= 0.5f) return;
 
     float step = -((float)delta / (float)WHEEL_DELTA) * 56.0f;
@@ -1365,8 +1651,11 @@ void PillRenderer::onMouseWheel(int delta) {
 }
 
 void PillRenderer::onMouseLeave() {
-    m_hoverCloseBtn = false;
-    m_hoverSendBtn = false;
+    m_hoverFollowupZone = false;
+    m_responseDoc.onHover(-1000.0f, -1000.0f);
+    if (!m_a2ui.empty()) {
+        m_a2ui.onMouseMove(-1000.0f, -1000.0f, makeA2uiResources());
+    }
 }
 
 void PillRenderer::runDualKawaseBlur() {
@@ -1409,15 +1698,15 @@ void PillRenderer::runDualKawaseBlur() {
         m_d3dContext->PSSetShaderResources(0, 1, nullSRV);
     };
 
-    // Super slight 2-pass half-res blur (softens background text edges without getting soupy)
-    drawBlurPass(m_backdropSharpSRV.Get(), m_blurHalf, m_psKawaseDown.Get(), 0.75f);
-    drawBlurPass(m_blurHalf.srv.Get(), m_blurOut, m_psKawaseUp.Get(), 0.75f);
+    // Smooth 2-pass separable Gaussian blur (H -> V at half-res) for clean Acrylic/Mica frosting
+    drawBlurPass(m_backdropSharpSRV.Get(), m_blurHalf, m_psKawaseDown.Get(), 1.35f);
+    drawBlurPass(m_blurHalf.srv.Get(), m_blurOut, m_psKawaseUp.Get(), 1.35f);
 
     ID3D11RenderTargetView* nullRTV[] = { nullptr };
     m_d3dContext->OMSetRenderTargets(1, nullRTV, nullptr);
 }
 
-void PillRenderer::renderGlassPass(float pillW, float pillH, float cornerR, float opacity, float thinkingAmt) {
+void PillRenderer::renderGlassPass(float pillW, float pillH, float cornerR, float opacity, float thinkingAmt, const FollowupGeom& followup) {
     float clearCol[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     m_d3dContext->ClearRenderTargetView(m_backbufferRTV.Get(), clearCol);
 
@@ -1448,6 +1737,25 @@ void PillRenderer::renderGlassPass(float pillW, float pillH, float cornerR, floa
         cb->thinking = thinkingAmt;
         cb->hasBackdrop = m_capture.hasValidFrame() ? 1.0f : 0.0f;
         cb->dpiScale = m_dpiScale;
+        if (followup.active) {
+            cb->pill2Center[0] = 0.0f;
+            cb->pill2Center[1] = 0.0f;
+            cb->pill2HalfSize[0] = 0.0f;
+            cb->pill2HalfSize[1] = 0.0f;
+            cb->pill2CornerR = 0.0f;
+            cb->pill2Opacity = 0.0f;
+            cb->bottomWarp = followup.bottomWarp * m_dpiScale;
+            cb->pad2 = 0.0f;
+        } else {
+            cb->pill2Center[0] = 0.0f;
+            cb->pill2Center[1] = 0.0f;
+            cb->pill2HalfSize[0] = 0.0f;
+            cb->pill2HalfSize[1] = 0.0f;
+            cb->pill2CornerR = 0.0f;
+            cb->pill2Opacity = 0.0f;
+            cb->bottomWarp = 0.0f;
+            cb->pad2 = 0.0f;
+        }
         m_d3dContext->Unmap(m_cbGlass.Get(), 0);
     }
 
@@ -1470,7 +1778,169 @@ void PillRenderer::renderGlassPass(float pillW, float pillH, float cornerR, floa
     m_d3dContext->OMSetRenderTargets(1, nullRTV, nullptr);
 }
 
-void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, float opacity) {
+void PillRenderer::renderResponseAndFloatingGlass(float pillW, float pillH, float cornerR, float opacity, const FollowupGeom& followup) {
+    if (m_phase != PillPhase::Responding || opacity <= 0.02f) return;
+    if (!m_responseLayerBitmap || !m_responseLayerSRV || !m_psResponseComp || !m_premulBlendState) return;
+
+    float respAlpha = opacity * std::clamp(m_responseFade.value, 0.0f, 1.0f);
+    float pillLeft = (kCanvasLogicalW - pillW) * 0.5f;
+    float pillTop = kShadowPadLogical + std::max(0.0f, (kInputPillH - pillH) * 0.5f);
+    float viewportTop = pillTop + kResponseTopPad;
+    float viewportBottom = std::max(viewportTop + 20.0f, pillTop + pillH - kResponseBottomPad);
+
+    // 1. Render structured Markdown + inline A2UI widgets onto the offscreen layer
+    m_d2dContext->SetTarget(m_responseLayerBitmap.Get());
+    m_d2dContext->BeginDraw();
+    m_d2dContext->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    if (!m_responseDoc.empty() || !m_a2ui.empty()) {
+        float clipTop = pillTop + 4.0f;
+        float clipBot = pillTop + pillH - 4.0f;
+        m_d2dContext->PushAxisAlignedClip(
+            D2D1::RectF(pillLeft + 6.0f, clipTop, pillLeft + pillW - 6.0f, clipBot),
+            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE
+        );
+        if (m_boldBrush) m_boldBrush->SetOpacity(1.0f);
+        if (m_codeBrush) m_codeBrush->SetOpacity(1.0f);
+        if (m_linkBrush) m_linkBrush->SetOpacity(1.0f);
+        if (!m_responseDoc.empty()) {
+            MarkdownResources mdRes = makeMarkdownResources();
+            m_responseDoc.draw(
+                m_d2dContext.Get(),
+                mdRes,
+                pillLeft + kResponseSidePad,
+                viewportTop - m_responseScrollY,
+                clipTop,
+                clipBot,
+                m_elapsedTime
+            );
+        }
+        if (!m_a2ui.empty()) {
+            A2UIResources a2Res = makeA2uiResources();
+            m_a2ui.draw(
+                m_d2dContext.Get(),
+                a2Res,
+                pillLeft + kResponseSidePad,
+                viewportTop - m_responseScrollY + a2uiSectionOffsetY(),
+                clipTop,
+                clipBot,
+                m_elapsedTime
+            );
+        }
+        m_d2dContext->PopAxisAlignedClip();
+    }
+    m_d2dContext->EndDraw();
+    m_d2dContext->SetTarget(m_d2dTargetBitmap.Get());
+
+    // 2. Dual-Kawase blur on the response text layer (used for top/bottom blurred edges & behind floating pill)
+    auto blurPass = [&](ID3D11ShaderResourceView* srcSRV, BlurTarget& dst, ID3D11PixelShader* ps, float offset) {
+        D3D11_VIEWPORT vp{};
+        vp.Width = (float)dst.width;
+        vp.Height = (float)dst.height;
+        vp.MaxDepth = 1.0f;
+
+        ID3D11RenderTargetView* rtv = dst.rtv.Get();
+        m_d3dContext->OMSetRenderTargets(1, &rtv, nullptr);
+        m_d3dContext->RSSetViewports(1, &vp);
+        m_d3dContext->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (SUCCEEDED(m_d3dContext->Map(m_cbBlur.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+            auto* cb = static_cast<BlurCB*>(mapped.pData);
+            cb->texelSize[0] = 1.0f / (float)dst.width;
+            cb->texelSize[1] = 1.0f / (float)dst.height;
+            cb->offset = offset;
+            cb->pad = 0.0f;
+            m_d3dContext->Unmap(m_cbBlur.Get(), 0);
+        }
+
+        ID3D11Buffer* cbs[] = { m_cbBlur.Get() };
+        ID3D11SamplerState* samps[] = { m_linearClampSampler.Get() };
+        ID3D11ShaderResourceView* srvs[] = { srcSRV };
+        m_d3dContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        m_d3dContext->IASetInputLayout(nullptr);
+        m_d3dContext->VSSetShader(m_vsFullscreen.Get(), nullptr, 0);
+        m_d3dContext->PSSetShader(ps, nullptr, 0);
+        m_d3dContext->PSSetConstantBuffers(0, 1, cbs);
+        m_d3dContext->PSSetSamplers(0, 1, samps);
+        m_d3dContext->PSSetShaderResources(0, 1, srvs);
+        m_d3dContext->Draw(3, 0);
+
+        ID3D11ShaderResourceView* nullSRV[] = { nullptr };
+        m_d3dContext->PSSetShaderResources(0, 1, nullSRV);
+    };
+
+    blurPass(m_responseLayerSRV.Get(), m_blurHalf, m_psKawaseDown.Get(), 1.00f);
+    blurPass(m_blurHalf.srv.Get(), m_responseBlurOut, m_psKawaseUp.Get(), 1.00f);
+    // Keep desktop blur clean inside m_blurOut (it wasn't overwritten; only m_blurHalf was used as scratch)
+
+    // 3. Composite feathered response text + floating frosted internal command pill onto backbuffer
+    D3D11_VIEWPORT vp{};
+    vp.Width = (float)m_canvasPhysW;
+    vp.Height = (float)m_canvasPhysH;
+    vp.MaxDepth = 1.0f;
+
+    ID3D11RenderTargetView* rtv = m_backbufferRTV.Get();
+    m_d3dContext->OMSetRenderTargets(1, &rtv, nullptr);
+    m_d3dContext->RSSetViewports(1, &vp);
+    m_d3dContext->OMSetBlendState(m_premulBlendState.Get(), nullptr, 0xFFFFFFFF);
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (SUCCEEDED(m_d3dContext->Map(m_cbResponseComp.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        auto* cb = static_cast<ResponseCompCB*>(mapped.pData);
+        cb->canvasSize[0] = (float)m_canvasPhysW;
+        cb->canvasSize[1] = (float)m_canvasPhysH;
+        cb->pillCenter[0] = (kCanvasLogicalW * 0.5f) * m_dpiScale;
+        cb->pillCenter[1] = (pillTop + pillH * 0.5f) * m_dpiScale;
+        cb->pillHalfSize[0] = (pillW * 0.5f) * m_dpiScale;
+        cb->pillHalfSize[1] = (pillH * 0.5f) * m_dpiScale;
+        cb->cornerRadius = cornerR * m_dpiScale;
+        cb->dpiScale = m_dpiScale;
+        if (followup.active) {
+            cb->pill2Center[0] = followup.centerX * m_dpiScale;
+            cb->pill2Center[1] = followup.centerY * m_dpiScale;
+            cb->pill2HalfSize[0] = (followup.width * 0.5f) * m_dpiScale;
+            cb->pill2HalfSize[1] = (followup.height * 0.5f) * m_dpiScale;
+            cb->pill2CornerR = followup.cornerR * m_dpiScale;
+            cb->pill2Opacity = followup.opacity * opacity;
+            cb->bottomWarp = followup.bottomWarp * m_dpiScale;
+        } else {
+            cb->pill2Center[0] = 0.0f;
+            cb->pill2Center[1] = 0.0f;
+            cb->pill2HalfSize[0] = 0.0f;
+            cb->pill2HalfSize[1] = 0.0f;
+            cb->pill2CornerR = 0.0f;
+            cb->pill2Opacity = 0.0f;
+            cb->bottomWarp = 0.0f;
+        }
+        cb->respAlpha = respAlpha;
+        cb->viewportTop = viewportTop * m_dpiScale;
+        cb->viewportBottom = viewportBottom * m_dpiScale;
+        cb->hasBackdrop = m_capture.hasValidFrame() ? 1.0f : 0.0f;
+        cb->pad = 0.0f;
+        m_d3dContext->Unmap(m_cbResponseComp.Get(), 0);
+    }
+
+    ID3D11Buffer* cbs[] = { m_cbResponseComp.Get() };
+    ID3D11SamplerState* samps[] = { m_linearClampSampler.Get() };
+    ID3D11ShaderResourceView* srvs[] = { m_blurOut.srv.Get(), m_responseLayerSRV.Get(), m_responseBlurOut.srv.Get() };
+
+    m_d3dContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    m_d3dContext->IASetInputLayout(nullptr);
+    m_d3dContext->VSSetShader(m_vsFullscreen.Get(), nullptr, 0);
+    m_d3dContext->PSSetShader(m_psResponseComp.Get(), nullptr, 0);
+    m_d3dContext->PSSetConstantBuffers(0, 1, cbs);
+    m_d3dContext->PSSetSamplers(0, 1, samps);
+    m_d3dContext->PSSetShaderResources(0, 3, srvs);
+    m_d3dContext->Draw(3, 0);
+
+    ID3D11ShaderResourceView* nullSRVs[3] = { nullptr, nullptr, nullptr };
+    m_d3dContext->PSSetShaderResources(0, 3, nullSRVs);
+    m_d3dContext->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    ID3D11RenderTargetView* nullRTV[] = { nullptr };
+    m_d3dContext->OMSetRenderTargets(1, nullRTV, nullptr);
+}
+
+void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, float opacity, const FollowupGeom& followup) {
     if (opacity <= 0.02f) return;
 
     m_d2dContext->BeginDraw();
@@ -1478,7 +1948,7 @@ void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, floa
     float pillLeft = (kCanvasLogicalW - pillW) * 0.5f;
     float pillTop = kShadowPadLogical + std::max(0.0f, (kInputPillH - pillH) * 0.5f);
 
-    // Clip all UI elements strictly inside the glass pill rounded rect
+    // Clip all UI elements strictly inside the primary glass pill rounded rect
     ComPtr<ID2D1RoundedRectangleGeometry> pillClipGeom;
     D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
         D2D1::RectF(pillLeft + 1.0f, pillTop + 1.0f, pillLeft + pillW - 1.0f, pillTop + pillH - 1.0f),
@@ -1521,24 +1991,23 @@ void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, floa
         );
     };
 
-    auto drawInputBar = [&](float barTop, float barH, const wchar_t* placeholder, float alphaScale) {
+    auto drawInputBar = [&](float barLeft, float barTop, float barW, float barH, const wchar_t* placeholder, float alphaScale) {
         float a = opacity * alphaScale;
         if (a <= 0.01f) return;
 
         float centerY = barTop + barH * 0.5f;
 
-        float textLeft = pillLeft + 32.0f;
-        float textRight = pillLeft + pillW - (m_inputText.empty() ? 28.0f : 50.0f);
-        float textBoxW = std::max(40.0f, textRight - textLeft);
+        float textLeft = barLeft + 32.0f;
+        float textRight = barLeft + barW - 32.0f;
 
         // Allow caret glow to breathe slightly left of textLeft without clipping
         m_d2dContext->PushAxisAlignedClip(
-            D2D1::RectF(textLeft - 16.0f, barTop + 2.0f, textRight, barTop + barH - 2.0f),
+            D2D1::RectF(textLeft - 16.0f, barTop + 6.0f, textRight, barTop + barH - 6.0f),
             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE
         );
 
         if (m_inputText.empty()) {
-            // Soft Apple neutral-gray placeholder
+            // Soft Apple neutral-gray placeholder (vertically centered inside barH)
             m_brush->SetColor(D2D1::ColorF(0.86f, 0.87f, 0.90f, 0.54f * a));
             m_d2dContext->DrawText(
                 placeholder,
@@ -1553,37 +2022,63 @@ void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, floa
             float caretAlpha = (0.55f + 0.45f * std::cos(m_caretBlinkTime * 4.8f)) * a;
             drawGlowingCaret(textLeft - 0.5f, centerY, caretAlpha);
         } else if (m_inputLayout) {
-            // Compute caret X to keep caret visible inside text box
-            FLOAT caretX = 0.0f, caretY = 0.0f;
-            DWRITE_HIT_TEST_METRICS htm{};
-            if (m_caretPos > 0) {
-                m_inputLayout->HitTestTextPosition((UINT32)(m_caretPos - 1), TRUE, &caretX, &caretY, &htm);
+            float innerH = std::max(24.0f, barH - 28.0f);
+            bool scrolling = (m_inputContentH > innerH);
+
+            if (!scrolling) {
+                m_inputScrollY = 0.0f;
+                m_inputLayout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                m_inputLayout->SetMaxHeight(barH);
             } else {
-                m_inputLayout->HitTestTextPosition(0, FALSE, &caretX, &caretY, &htm);
+                m_inputLayout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                m_inputLayout->SetMaxHeight(m_inputContentH + 40.0f);
             }
 
-            if (caretX - m_inputScrollX > textBoxW - 6.0f) {
-                m_inputScrollX = caretX - (textBoxW - 6.0f);
-            } else if (caretX - m_inputScrollX < 0.0f) {
-                m_inputScrollX = std::max(0.0f, caretX - 12.0f);
+            // Compute caret (x, y) for multiline layout
+            FLOAT caretX = 0.0f, caretY = 0.0f;
+            DWRITE_HIT_TEST_METRICS htm{};
+            if (m_caretPos == 0 || m_caretPos < m_inputText.size() || m_inputText[m_caretPos - 1] == L'\n') {
+                m_inputLayout->HitTestTextPosition((UINT32)m_caretPos, FALSE, &caretX, &caretY, &htm);
+            } else {
+                m_inputLayout->HitTestTextPosition((UINT32)(m_caretPos - 1), TRUE, &caretX, &caretY, &htm);
+            }
+            float lineH = (htm.height > 4.0f) ? htm.height : 23.0f;
+
+            float textTop = barTop;
+            if (scrolling) {
+                if (caretY + lineH - m_inputScrollY > innerH) {
+                    m_inputScrollY = (caretY + lineH) - innerH;
+                } else if (caretY - m_inputScrollY < 0.0f) {
+                    m_inputScrollY = std::max(0.0f, caretY);
+                }
+                m_inputScrollY = std::clamp(m_inputScrollY, 0.0f, std::max(0.0f, m_inputContentH - innerH));
+                textTop = barTop + 14.0f - m_inputScrollY;
             }
 
             if (m_selectAll) {
-                DWRITE_TEXT_METRICS tm{};
-                m_inputLayout->GetMetrics(&tm);
-                m_brush->SetColor(D2D1::ColorF(0.45f, 0.75f, 1.0f, 0.28f * a));
-                m_d2dContext->FillRoundedRectangle(
-                    D2D1::RoundedRect(
-                        D2D1::RectF(textLeft - m_inputScrollX, centerY - 12.0f,
-                                    textLeft - m_inputScrollX + tm.widthIncludingTrailingWhitespace + 2.0f, centerY + 12.0f),
-                        4.0f, 4.0f),
-                    m_brush.Get()
-                );
+                UINT32 actualCount = 0;
+                m_inputLayout->HitTestTextRange(0, (UINT32)m_inputText.size(), 0.0f, 0.0f, nullptr, 0, &actualCount);
+                if (actualCount > 0) {
+                    std::vector<DWRITE_HIT_TEST_METRICS> boxes(actualCount);
+                    if (SUCCEEDED(m_inputLayout->HitTestTextRange(0, (UINT32)m_inputText.size(), 0.0f, 0.0f, boxes.data(), actualCount, &actualCount))) {
+                        m_brush->SetColor(D2D1::ColorF(0.45f, 0.75f, 1.0f, 0.28f * a));
+                        for (UINT32 bi = 0; bi < actualCount; ++bi) {
+                            const auto& b = boxes[bi];
+                            m_d2dContext->FillRoundedRectangle(
+                                D2D1::RoundedRect(
+                                    D2D1::RectF(textLeft + b.left, textTop + b.top,
+                                                textLeft + b.left + std::max(6.0f, b.width), textTop + b.top + b.height),
+                                    4.0f, 4.0f),
+                                m_brush.Get()
+                            );
+                        }
+                    }
+                }
             }
 
             m_brush->SetColor(D2D1::ColorF(0.98f, 0.99f, 1.0f, 0.96f * a));
             m_d2dContext->DrawTextLayout(
-                D2D1::Point2F(textLeft - m_inputScrollX, centerY - 20.0f),
+                D2D1::Point2F(textLeft, textTop),
                 m_inputLayout.Get(),
                 m_brush.Get(),
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT
@@ -1592,24 +2087,10 @@ void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, floa
             float caretAlpha = (m_caretBlinkTime < 0.45f)
                 ? a
                 : ((0.55f + 0.45f * std::cos((m_caretBlinkTime - 0.45f) * 5.2f)) * a);
-            float cxPos = textLeft - m_inputScrollX + caretX;
-            drawGlowingCaret(cxPos, centerY, caretAlpha);
+            drawGlowingCaret(textLeft + caretX, textTop + caretY + lineH * 0.5f, caretAlpha);
         }
 
         m_d2dContext->PopAxisAlignedClip();
-
-        // Send arrow pill button on the right when text is entered
-        if (!m_inputText.empty()) {
-            float btnX = pillLeft + pillW - 28.0f;
-            float btnR = 14.0f;
-            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (m_hoverSendBtn ? 0.26f : 0.14f) * a));
-            m_d2dContext->FillEllipse(D2D1::Ellipse(D2D1::Point2F(btnX, centerY), btnR, btnR), m_brush.Get());
-
-            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f * a));
-            m_d2dContext->DrawLine(D2D1::Point2F(btnX, centerY + 4.5f), D2D1::Point2F(btnX, centerY - 4.5f), m_brush.Get(), 1.7f);
-            m_d2dContext->DrawLine(D2D1::Point2F(btnX - 3.8f, centerY - 0.8f), D2D1::Point2F(btnX, centerY - 4.8f), m_brush.Get(), 1.7f);
-            m_d2dContext->DrawLine(D2D1::Point2F(btnX + 3.8f, centerY - 0.8f), D2D1::Point2F(btnX, centerY - 4.8f), m_brush.Get(), 1.7f);
-        }
     };
 
     // -------------------------------------------------------------------------
@@ -1617,7 +2098,7 @@ void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, floa
     // -------------------------------------------------------------------------
     if (m_phase == PillPhase::Input) {
         float inputReveal = std::clamp((pillW - 140.0f) / 140.0f, 0.0f, 1.0f);
-        drawInputBar(pillTop, pillH, L"Ask Aiden", inputReveal);
+        drawInputBar(pillLeft, pillTop, pillW, pillH, L"Ask Aiden", inputReveal);
     }
 
     // -------------------------------------------------------------------------
@@ -1681,77 +2162,30 @@ void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, floa
     }
 
     // -------------------------------------------------------------------------
-    // 3. RESPONDING PHASE (Dynamic Response Body + Follow-Up Command Bar Below)
+    // 3. RESPONDING PHASE (Rendered in renderResponseAndFloatingGlass; only foreground input pill here)
     // -------------------------------------------------------------------------
-    if (m_phase == PillPhase::Responding) {
-        float respAlpha = opacity * std::clamp(m_responseFade.value, 0.0f, 1.0f);
-        float barTop = pillTop + pillH - kFollowupBarH;
-        float viewportTop = pillTop + kResponseTopPad;
-        float viewportBottom = std::max(viewportTop + 20.0f, barTop - kResponseBottomPad);
-        float viewportH = viewportBottom - viewportTop;
-
-        // Top-right subtle close (×) button
-        {
-            float btnX = pillLeft + pillW - 22.0f;
-            float btnY = pillTop + 20.0f;
-            if (m_hoverCloseBtn) {
-                m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f * respAlpha));
-                m_d2dContext->FillEllipse(D2D1::Ellipse(D2D1::Point2F(btnX, btnY), 12.0f, 12.0f), m_brush.Get());
-            }
-            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (m_hoverCloseBtn ? 0.92f : 0.42f) * respAlpha));
-            m_d2dContext->DrawLine(D2D1::Point2F(btnX - 4.0f, btnY - 4.0f), D2D1::Point2F(btnX + 4.0f, btnY + 4.0f), m_brush.Get(), 1.6f);
-            m_d2dContext->DrawLine(D2D1::Point2F(btnX + 4.0f, btnY - 4.0f), D2D1::Point2F(btnX - 4.0f, btnY + 4.0f), m_brush.Get(), 1.6f);
-        }
-
-        // Scrollable response viewport
-        m_d2dContext->PushAxisAlignedClip(
-            D2D1::RectF(pillLeft + 6.0f, viewportTop, pillLeft + pillW - 6.0f, viewportBottom),
-            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE
-        );
-        if (m_responseLayout) {
-            if (m_boldBrush) m_boldBrush->SetOpacity(respAlpha);
-            if (m_codeBrush) m_codeBrush->SetOpacity(respAlpha);
-            if (m_linkBrush) m_linkBrush->SetOpacity(respAlpha);
-            m_brush->SetColor(D2D1::ColorF(0.95f, 0.97f, 1.0f, 0.91f * respAlpha));
-            m_d2dContext->DrawTextLayout(
-                D2D1::Point2F(pillLeft + kResponseSidePad, viewportTop - m_responseScrollY),
-                m_responseLayout.Get(),
-                m_brush.Get(),
-                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT
-            );
-        }
-        m_d2dContext->PopAxisAlignedClip();
-
-        // Delicate frosted scrollbar thumb if response overflows viewport
-        if (m_responseContentH > viewportH + 4.0f) {
-            float maxScroll = m_responseContentH - viewportH;
-            float thumbH = std::max(28.0f, viewportH * (viewportH / m_responseContentH));
-            float scrollFrac = (maxScroll > 0.0f) ? std::clamp(m_responseScrollY / maxScroll, 0.0f, 1.0f) : 0.0f;
-            float thumbTop = viewportTop + scrollFrac * (viewportH - thumbH);
-            float trackX = pillLeft + pillW - 9.0f;
-
-            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.24f * respAlpha));
-            m_d2dContext->FillRoundedRectangle(
-                D2D1::RoundedRect(D2D1::RectF(trackX, thumbTop, trackX + 3.2f, thumbTop + thumbH), 1.6f, 1.6f),
-                m_brush.Get()
-            );
-        }
-
-        // Translucent hairline divider above follow-up bar
-        m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f * respAlpha));
-        m_d2dContext->DrawLine(
-            D2D1::Point2F(pillLeft + 16.0f, barTop),
-            D2D1::Point2F(pillLeft + pillW - 16.0f, barTop),
-            m_brush.Get(),
-            1.0f
-        );
-
-        // Follow-up command bar right below the response
-        drawInputBar(barTop, kFollowupBarH, L"Ask a follow-up...", respAlpha);
-    }
-
     if (pillClipGeom) {
         m_d2dContext->PopLayer();
+    }
+
+    // Draw foreground input text & glowing caret inside the floating frosted glass command pill
+    if (m_phase == PillPhase::Responding && followup.active && followup.uiAlpha > 0.02f) {
+        float fLeft = followup.centerX - followup.width * 0.5f;
+        float fTop = followup.centerY - followup.height * 0.5f;
+        ComPtr<ID2D1RoundedRectangleGeometry> followupClipGeom;
+        D2D1_ROUNDED_RECT frr = D2D1::RoundedRect(
+            D2D1::RectF(fLeft + 1.0f, fTop + 1.0f, fLeft + followup.width - 1.0f, fTop + followup.height - 1.0f),
+            std::max(0.0f, followup.cornerR - 1.0f),
+            std::max(0.0f, followup.cornerR - 1.0f)
+        );
+        m_d2dFactory->CreateRoundedRectangleGeometry(frr, &followupClipGeom);
+        if (followupClipGeom) {
+            m_d2dContext->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), followupClipGeom.Get()), nullptr);
+        }
+        drawInputBar(fLeft, fTop, followup.width, followup.height, L"Ask a follow-up...", followup.uiAlpha);
+        if (followupClipGeom) {
+            m_d2dContext->PopLayer();
+        }
     }
 
     m_d2dContext->EndDraw();
@@ -1770,35 +2204,41 @@ bool PillRenderer::tickAndRender() {
 
     bool pillActive = (m_windowShown || m_phase != PillPhase::Hidden);
 
+    if (!pillActive && (m_captureFx.isActive() || m_warpOverlay.isActive())) {
+        // Keep desktop SRV live while standalone CaptureFx or post-hide SleepWave plays
+        RECT captureRect = {
+            m_canvasScreenLeft,
+            m_canvasScreenTop,
+            m_canvasScreenLeft + (int)m_canvasPhysW,
+            m_canvasScreenTop + (int)m_canvasPhysH
+        };
+        bool updated = false;
+        m_capture.captureRegion(
+            m_d3dDevice.Get(),
+            m_d3dContext.Get(),
+            m_monitor,
+            captureRect,
+            m_backdropSharpTex.Get(),
+            0,
+            false,
+            updated
+        );
+    }
+
     if (m_captureFx.isActive()) {
-        if (!pillActive) {
-            // Keep desktop SRV live while standalone CaptureFx plays
-            RECT captureRect = {
-                m_canvasScreenLeft,
-                m_canvasScreenTop,
-                m_canvasScreenLeft + (int)m_canvasPhysW,
-                m_canvasScreenTop + (int)m_canvasPhysH
-            };
-            bool updated = false;
-            m_capture.captureRegion(
-                m_d3dDevice.Get(),
-                m_d3dContext.Get(),
-                m_monitor,
-                captureRect,
-                m_backdropSharpTex.Get(),
-                0,
-                false,
-                updated
-            );
-        }
         m_captureFx.tickAndRender(dt, m_capture.cachedDesktopSRV(), !pillActive);
-        if (!pillActive && !m_captureFx.isActive()) {
-            m_capture.release();
-        }
     }
 
     if (!pillActive) {
-        return m_captureFx.isActive();
+        if (m_warpOverlay.isActive()) {
+            bool dummyRelease = false;
+            m_warpOverlay.tickAndRender(dt, m_capture.cachedDesktopSRV(), dummyRelease, !m_captureFx.isActive());
+        }
+        bool stillActive = m_warpOverlay.isActive() || m_captureFx.isActive();
+        if (!stillActive) {
+            m_capture.release();
+        }
+        return stillActive;
     }
 
     m_elapsedTime += dt;
@@ -1862,19 +2302,44 @@ bool PillRenderer::tickAndRender() {
         m_opacity.target = 1.0f;
     }
 
-    // Volume-preserving liquid squash-and-stretch while the Input pill overshoots wide
+    // Volume-preserving liquid squash-and-stretch while the Input pill overshoots wide,
+    // and dynamic vertical growth for multiline Shift+Enter input
     if (m_phase == PillPhase::Input && !m_waitingForWarpBurst) {
+        float desiredH = targetInputPillH();
         float overW = std::max(0.0f, m_pillW.value - kInputPillW);
-        float stretchedH = std::clamp(kInputPillH - overW * 0.088f, 44.0f, kInputPillH);
+        float stretchedH = std::clamp(desiredH - overW * 0.088f, 44.0f, kInputMaxPillH);
         m_pillH.target = stretchedH;
-        m_cornerR.target = stretchedH * 0.5f;
+        m_cornerR.target = std::min(stretchedH * 0.5f, kInputCornerR);
     }
 
-    // Step spring animations (lively underdamped stretch for Input bloom, smooth collapse on hide)
-    float wStiff = (m_phase == PillPhase::Input) ? 255.0f : (m_phase == PillPhase::Hidden ? 360.0f : 300.0f);
-    float wDamp  = (m_phase == PillPhase::Input) ? 12.5f  : (m_phase == PillPhase::Hidden ? 28.0f  : 21.0f);
-    float hStiff = (m_phase == PillPhase::Input) ? 270.0f : (m_phase == PillPhase::Hidden ? 360.0f : 300.0f);
-    float hDamp  = (m_phase == PillPhase::Input) ? 14.0f  : (m_phase == PillPhase::Hidden ? 28.0f  : 21.0f);
+    // Bouncy outer swell & bottom expansion to reveal the internal command pill in Responding phase
+    bool hoverBounce = (m_phase == PillPhase::Responding);
+    float deployStiff = 260.0f;
+    float deployDamp  = (m_followupDeploy.target > 0.5f) ? 13.8f : 22.0f;
+    m_followupDeploy.step(dt, deployStiff, deployDamp);
+
+    if (hoverBounce) {
+        bool wantOpen = m_hoverFollowupZone || m_followupTypingOpen || !m_inputText.empty();
+        m_followupDeploy.target = wantOpen ? 1.0f : 0.0f;
+
+        float deploy = std::max(0.0f, m_followupDeploy.value);
+        float viewportH = std::clamp(m_responseContentH, kResponseMinViewportH, kResponseMaxViewportH);
+        float baseRespH = kResponseTopPad + viewportH + kResponseBottomPad;
+        float internalH = targetFollowupPillH();
+        float extraBottom = std::max(0.0f, (internalH + kInternalPillTopGap + kInternalPillBottomPad - kResponseBottomPad)) * deploy;
+
+        m_pillW.target = kResponsePillW + kResponseHoverBonusW * deploy;
+        m_pillH.target = baseRespH + extraBottom;
+        m_cornerR.target = kResponseCornerR;
+    } else {
+        m_followupDeploy.target = 0.0f;
+    }
+
+    // Step spring animations (lively underdamped stretch for Input bloom & hover bounce, smooth collapse on hide)
+    float wStiff = (m_phase == PillPhase::Input) ? 255.0f : (m_phase == PillPhase::Hidden ? 360.0f : (hoverBounce ? 265.0f : 300.0f));
+    float wDamp  = (m_phase == PillPhase::Input) ? 12.5f  : (m_phase == PillPhase::Hidden ? 28.0f  : (hoverBounce ? 14.5f : 21.0f));
+    float hStiff = (m_phase == PillPhase::Input) ? 270.0f : (m_phase == PillPhase::Hidden ? 360.0f : (hoverBounce ? 265.0f : 300.0f));
+    float hDamp  = (m_phase == PillPhase::Input) ? 14.0f  : (m_phase == PillPhase::Hidden ? 28.0f  : (hoverBounce ? 14.5f : 21.0f));
 
     m_pillW.step(dt, wStiff, wDamp);
     m_pillH.step(dt, hStiff, hDamp);
@@ -1901,35 +2366,61 @@ bool PillRenderer::tickAndRender() {
     // Smooth response scrolling
     m_responseScrollY += (m_responseTargetScrollY - m_responseScrollY) * std::min(1.0f, dt * 16.0f);
 
-    // If fully faded out while Hidden, park completely (0% CPU/GPU)
+    // Once the pill shrinks & fades away, hide the HUD window immediately while allowing
+    // any active SleepWave or CaptureFx overlay to finish its outward ripples cleanly.
     if (m_phase == PillPhase::Hidden && m_opacity.value <= 0.01f) {
-        hideImmediate();
-        return false;
+        hidePillWindow();
+        bool overlayRunning = m_warpOverlay.isActive() || m_captureFx.isActive();
+        if (!overlayRunning) {
+            m_capture.release();
+        }
+        return overlayRunning;
+    }
+
+    FollowupGeom followup = computeFollowupGeom(m_pillW.value, m_pillH.value);
+    float spanW = m_pillW.value;
+    float spanH = m_pillH.value;
+    if (followup.active) {
+        float pillTop = kShadowPadLogical + std::max(0.0f, (kInputPillH - m_pillH.value) * 0.5f);
+        float followupBottom = followup.centerY + followup.height * 0.5f;
+        spanW = std::max(spanW, followup.width);
+        spanH = std::max(spanH, followupBottom - pillTop);
     }
 
     // Update tight-fit HWND placement + DirectComposition offset (zero swapchain resize!)
-    updateWindowPlacement(m_pillW.value, m_pillH.value);
+    updateWindowPlacement(spanW, spanH);
 
-    // 1. D3D11 Refractive Liquid Glass pass
+    // 1. D3D11 Refractive Liquid Glass pass (outer bubble)
     renderGlassPass(
         m_pillW.value,
         m_pillH.value,
         m_cornerR.value,
         std::clamp(m_opacity.value, 0.0f, 1.0f),
-        std::clamp(m_thinkingBlend.value, 0.0f, 1.0f)
+        std::clamp(m_thinkingBlend.value, 0.0f, 1.0f),
+        followup
     );
 
-    // 2. Direct2D / DirectWrite crisp UI overlay pass
+    // 2. Response text top/bottom edge blur + floating frosted internal command pill pass
+    renderResponseAndFloatingGlass(
+        m_pillW.value,
+        m_pillH.value,
+        m_cornerR.value,
+        std::clamp(m_opacity.value, 0.0f, 1.0f),
+        followup
+    );
+
+    // 3. Direct2D / DirectWrite crisp foreground UI pass
     renderUiOverlay(
         m_pillW.value,
         m_pillH.value,
         m_cornerR.value,
-        std::clamp(m_opacity.value, 0.0f, 1.0f)
+        std::clamp(m_opacity.value, 0.0f, 1.0f),
+        followup
     );
 
     // Present synced to VSync (smooth 60/120Hz with zero tearing)
     m_swapChain->Present(1, 0);
-    m_prevRenderedPillW = m_pillW.value;
-    m_prevRenderedPillH = m_pillH.value;
+    m_prevRenderedPillW = spanW;
+    m_prevRenderedPillH = spanH;
     return true;
 }

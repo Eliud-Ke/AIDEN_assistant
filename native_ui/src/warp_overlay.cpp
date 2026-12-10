@@ -48,8 +48,17 @@ bool WarpOverlay::init(ID3D11Device* device, ID3D11DeviceContext* ctx, IDComposi
     );
     if (FAILED(hr) || !psBlob) return false;
 
+    ComPtr<ID3DBlob> psSleepBlob;
+    errBlob.Reset();
+    hr = D3DCompile(
+        kWarpShadersHLSL, std::strlen(kWarpShadersHLSL), "warp_shaders.hlsl",
+        nullptr, nullptr, "PS_SleepDip", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &psSleepBlob, &errBlob
+    );
+    if (FAILED(hr) || !psSleepBlob) return false;
+
     if (FAILED(m_device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_vs))) return false;
     if (FAILED(m_device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_ps))) return false;
+    if (FAILED(m_device->CreatePixelShader(psSleepBlob->GetBufferPointer(), psSleepBlob->GetBufferSize(), nullptr, &m_psSleepDip))) return false;
 
     D3D11_BUFFER_DESC cbDesc{};
     cbDesc.ByteWidth = sizeof(WarpParamsCB);
@@ -82,6 +91,7 @@ void WarpOverlay::shutdown() {
     m_swapChain.Reset();
     m_sampler.Reset();
     m_cbuffer.Reset();
+    m_psSleepDip.Reset();
     m_ps.Reset();
     m_vs.Reset();
     if (m_hwnd) {
@@ -175,8 +185,39 @@ bool WarpOverlay::trigger(const RECT& monitorRect, HWND pillHwnd) {
     m_params.aspect = (float)w / (float)h;
     m_params.rippleWidth = 0.08f;
     m_params.rippleFreq = 26.0f;
+    m_params.originU = 0.5f;
+    m_params.originV = 0.5f;
 
     // Position fullscreen warp overlay on the active monitor directly BEHIND the pill HWND
+    HWND insertAfter = (pillHwnd && IsWindow(pillHwnd)) ? pillHwnd : HWND_TOPMOST;
+    SetWindowPos(
+        m_hwnd,
+        insertAfter,
+        monitorRect.left,
+        monitorRect.top,
+        w,
+        h,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW
+    );
+    m_visible = true;
+    return true;
+}
+
+bool WarpOverlay::triggerSleepDip(const RECT& monitorRect, HWND pillHwnd, float originU, float originV) {
+    int w = monitorRect.right - monitorRect.left;
+    int h = monitorRect.bottom - monitorRect.top;
+    if (!m_hwnd || !ensureSwapChain(w, h)) return false;
+
+    m_state = State::SleepDip;
+    m_stateTime = 0.0f;
+    m_releasePull = 0.0f;
+    m_params = {};
+    m_params.aspect = (h > 0) ? ((float)w / (float)h) : 1.777f;
+    m_params.originU = std::clamp(originU, 0.05f, 0.95f);
+    m_params.originV = std::clamp(originV, 0.05f, 0.95f);
+    m_params.rippleWidth = 0.085f;
+    m_params.rippleFreq = 22.0f;
+
     HWND insertAfter = (pillHwnd && IsWindow(pillHwnd)) ? pillHwnd : HWND_TOPMOST;
     SetWindowPos(
         m_hwnd,
@@ -204,12 +245,15 @@ void WarpOverlay::cancel() {
     hideWindow();
 }
 
-void WarpOverlay::tickAndRender(float dt, ID3D11ShaderResourceView* desktopSRV, bool& outJustStartedRelease) {
+void WarpOverlay::tickAndRender(float dt, ID3D11ShaderResourceView* desktopSRV, bool& outJustStartedRelease, bool waitVSync) {
     outJustStartedRelease = false;
     if (m_state == State::Idle) return;
 
     m_params.aspect = (m_height > 0) ? ((float)m_width / (float)m_height) : 1.777f;
     const float scaledPull = kPeakPullDepth * kPullStrength;
+    constexpr float kSleepDipDuration  = 0.19f;
+    constexpr float kSleepWaveDuration = 0.72f;
+    constexpr float kSleepDipPeak      = 0.13f;
 
     if (m_state == State::Stretching) {
         m_stateTime += dt * kMasterSpeed * kStretchSpeed;
@@ -265,6 +309,44 @@ void WarpOverlay::tickAndRender(float dt, ID3D11ShaderResourceView* desktopSRV, 
             hideWindow();
             return;
         }
+    } else if (m_state == State::SleepDip) {
+        m_stateTime += dt;
+        float u = std::clamp(m_stateTime / kSleepDipDuration, 0.0f, 1.0f);
+        // Smooth inward sink that deepens right as the shrinking pill collapses to its vanishing sphere
+        float dipCurve = u * u * (2.0f - u);
+        m_params.pullDepth    = kSleepDipPeak * dipCurve;
+        m_params.rippleAmp    = 0.0f;
+        m_params.rippleRadius = 0.0f;
+        m_params.overallEnv   = smoothStep(0.0f, 0.25f, u);
+
+        if (m_stateTime >= kSleepDipDuration) {
+            m_releasePull = m_params.pullDepth;
+            m_state = State::SleepWave;
+            m_stateTime = 0.0f;
+        }
+    } else if (m_state == State::SleepWave) {
+        m_stateTime += dt;
+        float tau = m_stateTime;
+
+        // 1. Gentle elastic snap-back of the localized dip
+        float recoil = std::exp(-8.2f * tau) * std::cos(16.5f * tau);
+        m_params.pullDepth = m_releasePull * recoil;
+
+        // 2. Subtle local refractive ripples that dissipate well before screen edges
+        float rippleRamp  = smoothStep(0.0f, 0.050f, tau);
+        float rippleDecay = std::exp(-3.80f * tau);
+        m_params.rippleAmp    = 0.022f * rippleRamp * rippleDecay;
+        m_params.rippleRadius = 0.015f + 0.36f * tau;
+        m_params.rippleWidth  = 0.045f + 0.032f * tau;
+        m_params.rippleFreq   = 26.0f;
+
+        m_params.overallEnv = 1.0f - smoothStep(kSleepWaveDuration - 0.22f, kSleepWaveDuration, tau);
+
+        if (tau >= kSleepWaveDuration) {
+            m_state = State::Idle;
+            hideWindow();
+            return;
+        }
     }
 
     if (!desktopSRV || !m_rtv || !m_swapChain) return;
@@ -288,7 +370,7 @@ void WarpOverlay::tickAndRender(float dt, ID3D11ShaderResourceView* desktopSRV, 
     m_ctx->IASetInputLayout(nullptr);
     m_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     m_ctx->VSSetShader(m_vs.Get(), nullptr, 0);
-    m_ctx->PSSetShader(m_ps.Get(), nullptr, 0);
+    m_ctx->PSSetShader(isSleepEffect() ? m_psSleepDip.Get() : m_ps.Get(), nullptr, 0);
 
     ID3D11Buffer* cbs[] = { m_cbuffer.Get() };
     ID3D11ShaderResourceView* srvs[] = { desktopSRV };
@@ -305,6 +387,6 @@ void WarpOverlay::tickAndRender(float dt, ID3D11ShaderResourceView* desktopSRV, 
     ID3D11RenderTargetView* nullRTV[] = { nullptr };
     m_ctx->OMSetRenderTargets(1, nullRTV, nullptr);
 
-    // Present immediately without double-waiting VSync (PillRenderer paces VSync via Present(1, 0))
-    m_swapChain->Present(0, 0);
+    // Pace VSync here only when no PillRenderer swapchain is presenting on top of us
+    m_swapChain->Present(waitVSync ? 1 : 0, 0);
 }

@@ -1,9 +1,11 @@
 #pragma once
 
+#include "a2ui_renderer.h"
 #include "app_state.h"
 #include "capture_fx_overlay.h"
 #include "desktop_capture.h"
 #include "icon_cache.h"
+#include "markdown_renderer.h"
 #include "warp_overlay.h"
 
 #include <d3d11.h>
@@ -16,20 +18,10 @@
 #include <string>
 #include <vector>
 
-struct MarkdownStyleSpan {
-    UINT32 start = 0;
-    UINT32 length = 0;
-    bool bold = false;
-    bool italic = false;
-    bool code = false;
-    bool link = false;
-    float fontSize = 0.0f; // 0 = inherit
-};
-
 class PillRenderer {
 public:
     static constexpr float kCanvasLogicalW = 760.0f;
-    static constexpr float kCanvasLogicalH = 660.0f;
+    static constexpr float kCanvasLogicalH = 700.0f;
     static constexpr float kShadowPadLogical = 4.0f;
 
     PillRenderer() = default;
@@ -46,6 +38,7 @@ public:
     void updateStatusTag(const std::string& tag, const std::string& connector = "");
     void beginResponseStream();
     void updateResponseText(const std::string& utf8Markdown, bool isFinal);
+    void addA2uiSurface(const std::string& utf8SurfaceJson);
     void showErrorText(const std::string& utf8Error);
     void setBackendConnected(bool connected);
     void triggerCaptureFx(HMONITOR targetMonitor);
@@ -54,7 +47,7 @@ public:
     bool onChar(wchar_t ch);
     bool onKeyDown(WPARAM vk, std::string& outSubmittedCommand);
     void onMouseMove(int clientX, int clientY);
-    bool onMouseDown(int clientX, int clientY, std::string& outSubmittedCommand, bool& outRequestSleep);
+    bool onMouseDown(int clientX, int clientY, std::string& outSubmittedCommand, A2UIAction& outA2uiAction);
     void onMouseUp(int clientX, int clientY);
     void onCaptureChanged();
     void onMouseWheel(int delta);
@@ -66,10 +59,11 @@ public:
 
     PillPhase phase() const { return m_phase; }
     bool isVisibleOnScreen() const { return m_windowShown; }
-    bool isAnimating() const { return m_windowShown || m_phase != PillPhase::Hidden || m_captureFx.isActive(); }
+    bool isAnimating() const { return m_windowShown || m_phase != PillPhase::Hidden || m_warpOverlay.isActive() || m_captureFx.isActive(); }
     bool isCaptureFxActive() const { return m_captureFx.isActive(); }
 
 private:
+    void hidePillWindow();
     bool createDeviceAndShaders();
     bool createSwapChainAndTargets(UINT physW, UINT physH);
     bool createTextFormats();
@@ -77,16 +71,37 @@ private:
     void updateWindowPlacement(float pillW, float pillH);
 
     void rebuildResponseLayout();
+    void updateResponseMetrics();
     void rebuildInputLayout();
     void rebuildThinkingLayout();
-    void parseLiteMarkdown(const std::wstring& src, std::wstring& outPlain, std::vector<MarkdownStyleSpan>& outSpans);
+    MarkdownResources makeMarkdownResources() const;
+    A2UIResources makeA2uiResources() const;
+    float a2uiSectionOffsetY() const;
+
+    struct FollowupGeom {
+        bool active = false;
+        float centerX = 0.0f;
+        float centerY = 0.0f;
+        float width = 0.0f;
+        float height = 0.0f;
+        float cornerR = 0.0f;
+        float opacity = 0.0f;
+        float uiAlpha = 0.0f;
+        float bottomWarp = 0.0f;
+    };
 
     void runDualKawaseBlur();
-    void renderGlassPass(float pillW, float pillH, float cornerR, float opacity, float thinkingAmt);
-    void renderUiOverlay(float pillW, float pillH, float cornerR, float opacity);
+    float computeInputBoxWidth() const;
+    float targetInputPillH() const;
+    float targetFollowupPillH() const;
+    FollowupGeom computeFollowupGeom(float pillW, float pillH) const;
+    void renderGlassPass(float pillW, float pillH, float cornerR, float opacity, float thinkingAmt, const FollowupGeom& followup);
+    void renderResponseAndFloatingGlass(float pillW, float pillH, float cornerR, float opacity, const FollowupGeom& followup);
+    void renderUiOverlay(float pillW, float pillH, float cornerR, float opacity, const FollowupGeom& followup);
 
     void pasteFromClipboard();
     void copyToClipboard();
+    void copyTextToClipboard(const std::wstring& text);
 
     HWND m_hwnd = nullptr;
     HMONITOR m_monitor = nullptr;
@@ -114,13 +129,19 @@ private:
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psKawaseDown;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psKawaseUp;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psLiquidGlass;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psResponseComp;
+    Microsoft::WRL::ComPtr<ID3D11BlendState> m_premulBlendState;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> m_linearClampSampler;
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbBlur;
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbGlass;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbResponseComp;
 
     // Backdrop & Dual-Kawase blur chain textures
     Microsoft::WRL::ComPtr<ID3D11Texture2D> m_backdropSharpTex;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_backdropSharpSRV;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_responseLayerTex;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_responseLayerSRV;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> m_responseLayerBitmap;
 
     struct BlurTarget {
         Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
@@ -132,6 +153,7 @@ private:
     BlurTarget m_blurHalf;
     BlurTarget m_blurQuarter;
     BlurTarget m_blurOut;
+    BlurTarget m_responseBlurOut;
 
     // DirectComposition
     Microsoft::WRL::ComPtr<IDCompositionDevice> m_dcompDevice;
@@ -147,6 +169,10 @@ private:
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_boldBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_codeBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_linkBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_kwBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_strBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_numBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_commentBrush;
     Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> m_caretCoolGlowBrush;
     Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> m_caretWarmGlowBrush;
     std::wstring m_uiFontFamily = L"Segoe UI";
@@ -156,12 +182,19 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_inputFormat;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_thinkingFormat;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_responseFormat;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_closeIconFormat;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_codeFormat;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_codeHeaderFormat;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_tableCellFormat;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_a2uiTitleFormat;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_a2uiBodyFormat;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_a2uiCaptionFormat;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_a2uiMetricFormat;
 
     Microsoft::WRL::ComPtr<IDWriteTextLayout> m_inputLayout;
     Microsoft::WRL::ComPtr<IDWriteTextLayout> m_thinkingLayout;
     Microsoft::WRL::ComPtr<IDWriteTextLayout> m_prevThinkingLayout;
-    Microsoft::WRL::ComPtr<IDWriteTextLayout> m_responseLayout;
+    MarkdownDocument m_responseDoc;
+    A2UISurfaceHost m_a2ui;
 
     DesktopCapture m_capture;
     WarpOverlay m_warpOverlay;
@@ -180,7 +213,8 @@ private:
     size_t m_caretPos = 0;
     bool m_selectAll = false;
     float m_caretBlinkTime = 0.0f;
-    float m_inputScrollX = 0.0f;
+    float m_inputScrollY = 0.0f;
+    float m_inputContentH = 24.0f;
 
     // Thinking state
     std::string m_statusTagUtf8 = "Thinking";
@@ -198,8 +232,8 @@ private:
     bool m_isStreaming = false;
 
     // Hover & drag state
-    bool m_hoverCloseBtn = false;
-    bool m_hoverSendBtn = false;
+    bool m_hoverFollowupZone = false;
+    bool m_followupTypingOpen = false;
     bool m_pointerDown = false;
     bool m_isDragging = false;
     bool m_positionDirty = false;
@@ -214,6 +248,7 @@ private:
     SpringFloat m_opacity;
     SpringFloat m_thinkingBlend;
     SpringFloat m_responseFade;
+    SpringFloat m_followupDeploy;
     float m_prevRenderedPillW = 0.0f;
     float m_prevRenderedPillH = 0.0f;
 
