@@ -1,7 +1,7 @@
 {
   "productName": "AIDEN Assistant",
   "mainBinaryName": "AIDEN Assistant",
-  "version": "3.1.0",
+  "version": "4.0.0",
   "identifier": "com.aiden.assistant",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -43,7 +43,10 @@
     "homepage": "https://github.com/Eliud-Ke/AIDEN_assistant",
     "copyright": "AIDEN Assistant",
     "resources": {
-      "../../backend/dist/aiden-engine": "aiden-engine"
+      "../../backend/dist/aiden-engine": "aiden-engine",
+      "../../native_ui/build/Release/aiden-hud.exe": "aiden-hud.exe",
+      "../public/icons": "icons",
+      "icons/icon.ico": "icon.ico"
     },
     "icon": [
       "icons/32x32.png",

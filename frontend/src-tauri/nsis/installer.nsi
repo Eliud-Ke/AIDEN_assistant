@@ -226,7 +226,9 @@ Function ${UN_PREFIX}EnsureAidenStopped
     Pop $0
     Sleep 500
 
-    ; 2. Terminate process trees cleanly (sidecar engine + main app + legacy binary)
+    ; 2. Terminate process trees cleanly (native HUD + sidecar engine + main app + legacy binary)
+    nsExec::ExecToLog 'taskkill /F /T /IM "aiden-hud.exe"'
+    Pop $0
     nsExec::ExecToLog 'taskkill /F /T /IM "aiden-engine.exe"'
     Pop $0
     nsExec::ExecToLog 'taskkill /F /T /IM "${MAINBINARYNAME}.exe"'
@@ -243,6 +245,8 @@ Function ${UN_PREFIX}EnsureAidenStopped
     Pop $1
     ${If} $0 = 0
       DetailPrint "Retrying shutdown of lingering ${PRODUCTNAME} processes..."
+      nsExec::ExecToLog 'taskkill /F /T /IM "aiden-hud.exe"'
+      Pop $0
       nsExec::ExecToLog 'taskkill /F /T /IM "aiden-engine.exe"'
       Pop $0
       nsExec::ExecToLog 'taskkill /F /T /IM "${MAINBINARYNAME}.exe"'
