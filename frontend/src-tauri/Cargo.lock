@@ -1094,7 +1094,7 @@ dependencies = [
 
 [[package]]
 name = "frontend"
-version = "4.0.1"
+version = "4.0.2"
 dependencies = [
  "base64 0.22.1",
  "png 0.17.16",

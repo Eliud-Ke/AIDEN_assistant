@@ -453,12 +453,14 @@ def run_calendar_oauth_flow(port: int = 8766, timeout: int = 120) -> dict:
 # Spotify Authentication & Credentials
 # ---------------------------------------------------------------------------
 
-def save_spotify_client_credentials(client_id: str, client_secret: str):
-    """Securely saves custom Spotify developer credentials to Windows Credential Manager."""
+def save_spotify_client_credentials(client_id: str, client_secret: str = ""):
+    """Securely saves custom Spotify developer credentials (client_id required; client_secret optional for PKCE) to Windows Credential Manager."""
     cid_clean = client_id.strip()
-    sec_clean = client_secret.strip()
-    keyring.set_password(SPOTIFY_SERVICE_NAME, SPOTIFY_CUSTOM_CLIENT_ID_KEY, cid_clean)
-    keyring.set_password(SPOTIFY_SERVICE_NAME, SPOTIFY_CUSTOM_CLIENT_SECRET_KEY, sec_clean)
+    sec_clean = (client_secret or "").strip()
+    if cid_clean:
+        keyring.set_password(SPOTIFY_SERVICE_NAME, SPOTIFY_CUSTOM_CLIENT_ID_KEY, cid_clean)
+    if sec_clean:
+        keyring.set_password(SPOTIFY_SERVICE_NAME, SPOTIFY_CUSTOM_CLIENT_SECRET_KEY, sec_clean)
     print("✅ [SPOTIFY AUTH] Custom client credentials saved to Windows Credential Manager.")
 
 
@@ -484,22 +486,22 @@ def delete_custom_spotify_client_credentials():
 
 def load_spotify_client_credentials() -> tuple[str, str, str]:
     """
-    Finds the active Spotify OAuth client credentials.
+    Finds the active Spotify OAuth client credentials (PKCE only requires client_id).
     Priority:
     1. Custom client credentials stored in Windows Credential Manager.
-    2. Environment variables / .env (SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET).
+    2. Environment variables / .env (SPOTIFY_CLIENT_ID, optional SPOTIFY_CLIENT_SECRET).
     3. Local spotify_credentials.json file.
     Returns: (client_id, client_secret, source) where source is 'custom', 'env', 'file', or 'none'.
     """
     # 1. Custom vault
     cid, sec = get_custom_spotify_client_credentials()
-    if cid and sec:
+    if cid:
         return cid, sec, "custom"
 
     # 2. Environment variables (.env)
     env_cid = (os.environ.get("SPOTIFY_CLIENT_ID") or "").strip()
     env_sec = (os.environ.get("SPOTIFY_CLIENT_SECRET") or "").strip()
-    if env_cid and env_sec:
+    if env_cid:
         return env_cid, env_sec, "env"
 
     # 3. Optional spotify_credentials.json file
@@ -520,7 +522,7 @@ def load_spotify_client_credentials() -> tuple[str, str, str]:
                     data = json.load(f)
                 file_cid = (data.get("client_id") or "").strip()
                 file_sec = (data.get("client_secret") or "").strip()
-                if file_cid and file_sec:
+                if file_cid:
                     return file_cid, file_sec, "file"
             except Exception:
                 continue
@@ -572,7 +574,7 @@ def get_spotify_status() -> dict:
     custom_cid, custom_sec = get_custom_spotify_client_credentials()
 
     has_token = bool(tokens["refresh_token"])
-    has_client = bool(cid and sec)
+    has_client = bool(cid)
 
     return {
         "ok": True,
@@ -582,34 +584,43 @@ def get_spotify_status() -> dict:
         "email": tokens["email"] if has_token else "",
         "product": tokens["product"] if has_token else "",
         "client_source": source,
-        "has_custom_credentials": bool(custom_cid and custom_sec),
+        "has_custom_credentials": bool(custom_cid),
         "custom_client_id": (custom_cid[:16] + "...") if len(custom_cid) > 16 else custom_cid,
     }
 
 
+def _generate_pkce_pair() -> tuple[str, str]:
+    """Generates RFC 7636 PKCE (code_verifier, S256 code_challenge) pair."""
+    import base64
+    import hashlib
+
+    code_verifier = secrets.token_urlsafe(64)
+    digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
+    code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return code_verifier, code_challenge
+
+
 def get_spotify_access_token() -> str | None:
-    """Refreshes and returns a valid Bearer access token using stored refresh token."""
+    """Refreshes and returns a valid Bearer access token using OAuth 2.0 PKCE (client_id only)."""
     tokens = get_spotify_user_tokens()
     refresh_token = tokens.get("refresh_token")
     if not refresh_token:
         return None
 
-    cid, sec, _ = load_spotify_client_credentials()
-    if not cid or not sec:
+    cid, _, _ = load_spotify_client_credentials()
+    if not cid:
         return None
 
-    import base64
-    auth_header = base64.b64encode(f"{cid}:{sec}".encode("utf-8")).decode("utf-8")
     try:
         res = requests.post(
             "https://accounts.spotify.com/api/token",
             headers={
-                "Authorization": f"Basic {auth_header}",
                 "Content-Type": "application/x-www-form-urlencoded"
             },
             data={
                 "grant_type": "refresh_token",
-                "refresh_token": refresh_token
+                "refresh_token": refresh_token,
+                "client_id": cid,
             },
             timeout=10
         )
@@ -619,7 +630,7 @@ def get_spotify_access_token() -> str | None:
                 save_spotify_user_tokens(data["refresh_token"], tokens.get("display_name", ""), tokens.get("email", ""), tokens.get("product", ""))
             return data.get("access_token")
         else:
-            print(f"⚠️ [SPOTIFY AUTH] Token refresh failed: {res.status_code} {res.text}")
+            print(f"⚠️ [SPOTIFY AUTH] PKCE token refresh failed: {res.status_code} {res.text}")
             return None
     except Exception as e:
         print(f"⚠️ [SPOTIFY AUTH] Token refresh error: {e}")
@@ -629,19 +640,18 @@ def get_spotify_access_token() -> str | None:
 def run_spotify_oauth_flow(port: int = 8888, timeout: int = 120) -> dict:
     """
     Executes a temporary loopback HTTP server and opens user's browser
-    to complete the Spotify OAuth 2.0 authorization code flow.
+    to complete the Spotify OAuth 2.0 Authorization Code with PKCE flow (no client_secret required).
     """
-    import base64
-
-    client_id, client_secret, source = load_spotify_client_credentials()
-    if not client_id or not client_secret:
+    client_id, _, source = load_spotify_client_credentials()
+    if not client_id:
         return {
             "ok": False,
-            "error": "No Spotify Developer credentials found. Configure Custom Client Credentials in Settings or set SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET in backend/.env.",
+            "error": "No Spotify Client ID found. Configure Custom Client Credentials in Settings or set SPOTIFY_CLIENT_ID in backend/.env / spotify_credentials.json.",
         }
 
     redirect_uri = f"http://127.0.0.1:{port}/callback"
     state_token = secrets.token_urlsafe(16)
+    code_verifier, code_challenge = _generate_pkce_pair()
     scopes = (
         "user-modify-playback-state "
         "user-read-playback-state "
@@ -660,6 +670,8 @@ def run_spotify_oauth_flow(port: int = 8888, timeout: int = 120) -> dict:
         "redirect_uri": redirect_uri,
         "scope": scopes,
         "state": state_token,
+        "code_challenge_method": "S256",
+        "code_challenge": code_challenge,
         "show_dialog": "true",
     }
     auth_url = f"https://accounts.spotify.com/authorize?{urlencode(auth_params)}"
@@ -719,17 +731,17 @@ def run_spotify_oauth_flow(port: int = 8888, timeout: int = 120) -> dict:
                 user_tier = "PREMIUM"
                 token_data = None
                 try:
-                    auth_header = base64.b64encode(f"{client_id}:{client_secret}".encode("utf-8")).decode("utf-8")
                     token_res = requests.post(
                         "https://accounts.spotify.com/api/token",
                         headers={
-                            "Authorization": f"Basic {auth_header}",
                             "Content-Type": "application/x-www-form-urlencoded"
                         },
                         data={
+                            "client_id": client_id,
                             "grant_type": "authorization_code",
                             "code": code,
-                            "redirect_uri": redirect_uri
+                            "redirect_uri": redirect_uri,
+                            "code_verifier": code_verifier,
                         },
                         timeout=15
                     )
@@ -800,17 +812,17 @@ def run_spotify_oauth_flow(port: int = 8888, timeout: int = 120) -> dict:
         product_type = auth_code_result.get("product_type", "free").lower()
 
         if not token_data:
-            auth_header = base64.b64encode(f"{client_id}:{client_secret}".encode("utf-8")).decode("utf-8")
             token_res = requests.post(
                 "https://accounts.spotify.com/api/token",
                 headers={
-                    "Authorization": f"Basic {auth_header}",
                     "Content-Type": "application/x-www-form-urlencoded"
                 },
                 data={
+                    "client_id": client_id,
                     "grant_type": "authorization_code",
                     "code": code,
-                    "redirect_uri": redirect_uri
+                    "redirect_uri": redirect_uri,
+                    "code_verifier": code_verifier,
                 },
                 timeout=15
             )
@@ -1015,8 +1027,8 @@ if __name__ == "__main__":
             data = json.loads(raw_input)
             cid = str(data.get("client_id", "")).strip()
             sec = str(data.get("client_secret", "")).strip()
-            if not cid or not sec:
-                print(json.dumps({"ok": False, "error": "Client ID and Client Secret cannot be empty."}))
+            if not cid:
+                print(json.dumps({"ok": False, "error": "Client ID cannot be empty."}))
                 sys.exit(1)
             save_spotify_client_credentials(cid, sec)
             print(json.dumps({"ok": True, "message": "Custom Spotify credentials saved to Windows Credential Manager."}))
