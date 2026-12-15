@@ -56,9 +56,21 @@ def get_valid_token(force_refresh: bool = False) -> str:
 
     token = get_spotify_access_token()
     if not token:
+        status = get_spotify_status()
+        if not status.get("has_token"):
+            raise ValueError(
+                "Spotify is not connected yet. Please click 'Connect with Spotify' "
+                "under Settings -> Authentication -> Spotify."
+            )
+        if not status.get("has_client_config"):
+            raise ValueError(
+                "Spotify is connected, but Spotify app client credentials are missing. "
+                "Please add them under Settings -> Authentication -> Spotify -> Custom Credentials "
+                "or bundle spotify_credentials.json."
+            )
         raise ValueError(
-            "Spotify is not connected yet. Please click 'Connect with Spotify' "
-            "under Settings -> Authentication -> Spotify."
+            "Spotify access token refresh failed (token may be expired/revoked or network unavailable). "
+            "Please reconnect under Settings -> Authentication -> Spotify."
         )
 
     _cached_access_token = token

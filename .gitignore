@@ -45,6 +45,7 @@ native_ui/build/
 *.pem
 *.key
 credentials*.json
+spotify_credentials.json
 token*.json
 *calendar_token*
 

@@ -1,7 +1,7 @@
 {
   "productName": "AIDEN Assistant",
   "mainBinaryName": "AIDEN Assistant",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "identifier": "com.aiden.assistant",
   "build": {
     "beforeDevCommand": "npm run dev",
