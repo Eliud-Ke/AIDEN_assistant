@@ -418,6 +418,49 @@ async def handle_connection(websocket: Any):
 
             elif msg_type == "clear_response":
                 print("🧹 [WS BRIDGE] Clear response received.")
+
+            elif msg_type == "get_consciousness_state":
+                req_id = data.get("requestId")
+                try:
+                    try:
+                        from ans import system_ans
+                    except ImportError:
+                        from backend.ans import system_ans  # type: ignore
+
+                    with system_ans.lock:
+                        snapshot = {
+                            "user": system_ans.state.get("user_name", ""),
+                            "time": system_ans.state.get("time_str", ""),
+                            "vitals": system_ans.state.get("vitals_str", ""),
+                            "focus": system_ans.state.get("focus_str", ""),
+                            "vibe": system_ans.state.get("vibe_str", ""),
+                        }
+                        if system_ans.state.get("open_windows_str"):
+                            snapshot["open_windows"] = system_ans.state["open_windows_str"]
+                        if system_ans.state.get("media_str"):
+                            snapshot["media"] = system_ans.state["media_str"]
+                        ans_active = bool(system_ans.should_run())
+
+                    await _send_safe(
+                        websocket,
+                        json.dumps({
+                            "type": "consciousness_state",
+                            "requestId": req_id,
+                            "ok": True,
+                            "ansActive": ans_active,
+                            "state": snapshot,
+                        }),
+                    )
+                except Exception as ans_err:
+                    await _send_safe(
+                        websocket,
+                        json.dumps({
+                            "type": "consciousness_state",
+                            "requestId": req_id,
+                            "ok": False,
+                            "error": str(ans_err),
+                        }),
+                    )
                 await broadcast_event_async({
                     "type": "clear_response"
                 })

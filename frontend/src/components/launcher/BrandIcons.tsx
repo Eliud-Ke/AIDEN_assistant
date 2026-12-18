@@ -6,6 +6,45 @@ export function OpenAIIcon() {
   );
 }
 
+export function GeminiIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+      <defs>
+        <clipPath id="aiden-gemini-clip">
+          <path d="M12 0.5C13.6 0.5 14.3 5.7 16.3 7.7C18.3 9.7 23.5 10.4 23.5 12C23.5 13.6 18.3 14.3 16.3 16.3C14.3 18.3 13.6 23.5 12 23.5C10.4 23.5 9.7 18.3 7.7 16.3C5.7 14.3 0.5 13.6 0.5 12C0.5 10.4 5.7 9.7 7.7 7.7C9.7 5.7 10.4 0.5 12 0.5Z" />
+        </clipPath>
+        <radialGradient id="aiden-gemini-red" cx="46%" cy="8%" r="58%" fx="46%" fy="8%">
+          <stop offset="0%" stopColor="#EA4335" />
+          <stop offset="55%" stopColor="#EA4335" stopOpacity="0.65" />
+          <stop offset="100%" stopColor="#EA4335" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id="aiden-gemini-yellow" cx="8%" cy="50%" r="56%" fx="8%" fy="50%">
+          <stop offset="0%" stopColor="#FBBC04" />
+          <stop offset="52%" stopColor="#FBBC04" stopOpacity="0.7" />
+          <stop offset="100%" stopColor="#FBBC04" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id="aiden-gemini-green" cx="42%" cy="94%" r="56%" fx="42%" fy="94%">
+          <stop offset="0%" stopColor="#34A853" />
+          <stop offset="55%" stopColor="#34A853" stopOpacity="0.68" />
+          <stop offset="100%" stopColor="#34A853" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id="aiden-gemini-blue" cx="80%" cy="54%" r="65%" fx="80%" fy="54%">
+          <stop offset="0%" stopColor="#3186FF" />
+          <stop offset="65%" stopColor="#4285F4" stopOpacity="0.75" />
+          <stop offset="100%" stopColor="#4285F4" stopOpacity="0" />
+        </radialGradient>
+      </defs>
+      <g clipPath="url(#aiden-gemini-clip)">
+        <rect width="24" height="24" fill="#3186FF" />
+        <rect width="24" height="24" fill="url(#aiden-gemini-red)" />
+        <rect width="24" height="24" fill="url(#aiden-gemini-yellow)" />
+        <rect width="24" height="24" fill="url(#aiden-gemini-green)" />
+        <rect width="24" height="24" fill="url(#aiden-gemini-blue)" />
+      </g>
+    </svg>
+  );
+}
+
 export function GmailIcon() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">

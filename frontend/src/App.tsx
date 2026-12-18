@@ -7,6 +7,7 @@ import { AmbientDotsCanvas } from "./components/launcher/AmbientDotsCanvas";
 import { MiniAidenCube } from "./components/launcher/MiniAidenCube";
 import {
   BackArrowIcon,
+  GeminiIcon,
   GmailIcon,
   GoogleCalendarIcon,
   HamburgerIcon,
@@ -64,6 +65,12 @@ function App() {
   const [hasCheckedKey, setHasCheckedKey] = useState(false);
   const [isSavingKey, setIsSavingKey] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<"idle" | "saved" | "error">("idle");
+
+  // Gemini API Key state (Live mode)
+  const [geminiApiKeyInput, setGeminiApiKeyInput] = useState("");
+  const [hasStoredGeminiKey, setHasStoredGeminiKey] = useState(false);
+  const [isSavingGeminiKey, setIsSavingGeminiKey] = useState(false);
+  const [geminiSaveFeedback, setGeminiSaveFeedback] = useState<"idle" | "saved" | "error">("idle");
 
   // Gmail IMAP state
   const [gmailEmailInput, setGmailEmailInput] = useState("");
@@ -229,6 +236,17 @@ function App() {
       .catch(() => setHasStoredKey(false))
       .finally(() => setHasCheckedKey(true));
 
+    invoke<boolean>("check_gemini_key")
+      .then((exists) => {
+        if (exists) {
+          setHasStoredGeminiKey(true);
+          setGeminiApiKeyInput("••••••••••••••••••••••••");
+        } else {
+          setHasStoredGeminiKey(false);
+        }
+      })
+      .catch(() => setHasStoredGeminiKey(false));
+
     invoke<{ has_credentials?: boolean; email?: string }>("get_gmail_status")
       .then((res) => {
         if (res?.has_credentials) {
@@ -370,6 +388,29 @@ function App() {
       window.setTimeout(() => setSaveFeedback("idle"), 3200);
     } finally {
       setIsSavingKey(false);
+    }
+  };
+
+  const saveGeminiKeyValue = async (rawKey: string) => {
+    const cleanKey = rawKey.trim();
+    if (!cleanKey || cleanKey === "••••••••••••••••••••••••" || isSavingGeminiKey) return;
+
+    setIsSavingGeminiKey(true);
+    setGeminiSaveFeedback("idle");
+
+    try {
+      await invoke("save_gemini_key", { apiKey: cleanKey });
+      setHasStoredGeminiKey(true);
+      setGeminiApiKeyInput("••••••••••••••••••••••••");
+      setGeminiSaveFeedback("saved");
+      showToast("Gemini API key saved");
+      window.setTimeout(() => setGeminiSaveFeedback("idle"), 2800);
+    } catch {
+      setGeminiSaveFeedback("error");
+      showToast("Failed to save Gemini API key");
+      window.setTimeout(() => setGeminiSaveFeedback("idle"), 3200);
+    } finally {
+      setIsSavingGeminiKey(false);
     }
   };
 
@@ -769,6 +810,7 @@ function App() {
 
   const activeConnectionsCount = [
     hasStoredKey,
+    hasStoredGeminiKey,
     hasStoredGmail,
     calendarConnected,
     spotifyConnected,
@@ -919,7 +961,7 @@ function App() {
                       onClick={() => navigateTo("connections")}
                     >
                       <div className="system-metric-title">Connections</div>
-                      <div className="system-metric-sub">{activeConnectionsCount} of 4 active</div>
+                      <div className="system-metric-sub">{activeConnectionsCount} of 5 active</div>
                     </button>
 
                     <button
@@ -1126,6 +1168,84 @@ function App() {
                           onClick={() => saveOpenAIKeyValue(apiKeyInput)}
                         >
                           {isSavingKey ? "Saving..." : "Save"}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Gemini API Row (Live Mode) */}
+                  <div className="w-row">
+                    <div className="w-row-flex">
+                      <div className="w-row-left">
+                        <span className="w-row-icon">
+                          <GeminiIcon />
+                        </span>
+                        <div>
+                          <div className="w-row-title">Gemini API</div>
+                          <div className="w-row-desc">Enables real-time voice conversations with Gemini Live mode</div>
+                        </div>
+                      </div>
+
+                      <span
+                        className={`status-label ${
+                          geminiSaveFeedback === "error"
+                            ? "err"
+                            : geminiSaveFeedback === "saved" || hasStoredGeminiKey
+                              ? "ok"
+                              : "muted"
+                        }`}
+                      >
+                        {geminiSaveFeedback === "error"
+                          ? "Failed"
+                          : geminiSaveFeedback === "saved" || hasStoredGeminiKey
+                            ? "Saved"
+                            : "Optional"}
+                      </span>
+                    </div>
+
+                    <div className="w-row-body-indent">
+                      <div className="inline-row">
+                        <input
+                          id="gemini-api-key"
+                          type="password"
+                          className="w-input flex-1"
+                          placeholder="Paste your Gemini API key (AIza...)"
+                          value={geminiApiKeyInput}
+                          onFocus={() => {
+                            if (geminiApiKeyInput === "••••••••••••••••••••••••") {
+                              setGeminiApiKeyInput("");
+                            }
+                          }}
+                          onBlur={() => {
+                            if (geminiApiKeyInput.trim() === "" && hasStoredGeminiKey) {
+                              setGeminiApiKeyInput("••••••••••••••••••••••••");
+                            }
+                          }}
+                          onChange={(e) => {
+                            setGeminiApiKeyInput(e.target.value);
+                            if (geminiSaveFeedback !== "idle") setGeminiSaveFeedback("idle");
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              saveGeminiKeyValue(geminiApiKeyInput);
+                            }
+                          }}
+                          spellCheck={false}
+                          autoComplete="off"
+                        />
+
+                        <button
+                          type="button"
+                          className="w-btn-primary input-h"
+                          disabled={
+                            isSavingGeminiKey ||
+                            !geminiApiKeyInput.trim() ||
+                            geminiApiKeyInput === "••••••••••••••••••••••••"
+                          }
+                          onClick={() => saveGeminiKeyValue(geminiApiKeyInput)}
+                        >
+                          {isSavingGeminiKey ? "Saving..." : "Save"}
                         </button>
                       </div>
                     </div>

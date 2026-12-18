@@ -617,6 +617,84 @@ async fn check_openai_key() -> Result<bool, String> {
 }
 
 #[tauri::command]
+async fn save_gemini_key(api_key: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let trimmed = api_key.trim();
+        if trimmed.is_empty() {
+            return Err("Gemini API key cannot be empty.".to_string());
+        }
+
+        let mut cmd = build_backend_command("auth_manager.py")?;
+        cmd.arg("--save-gemini-stdin")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to launch backend auth manager: {}", e))?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(trimmed.as_bytes())
+                .map_err(|e| format!("Failed to pass Gemini API key to backend: {}", e))?;
+        }
+
+        let output = child
+            .wait_with_output()
+            .map_err(|e| format!("Failed waiting for backend auth manager: {}", e))?;
+
+        if output.status.success() {
+            Ok("Gemini API Key saved to Windows Credential Manager.".to_string())
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+            let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+            Err(format!(
+                "Backend failed to save Gemini key: {} {}",
+                stdout.trim(),
+                stderr.trim()
+            ))
+        }
+    })
+    .await
+    .map_err(|e| format!("Save Gemini API key background task error: {}", e))?
+}
+
+#[tauri::command]
+async fn check_gemini_key() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = build_backend_command("auth_manager.py")?;
+        cmd.arg("--check-gemini")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let output = cmd
+            .output()
+            .map_err(|e| format!("Failed to check Gemini key status: {}", e))?;
+
+        if output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&stdout) {
+                if let Some(has_key) = parsed.get("has_key").and_then(|v| v.as_bool()) {
+                    return Ok(has_key);
+                }
+            }
+            Ok(false)
+        } else {
+            Ok(false)
+        }
+    })
+    .await
+    .map_err(|e| format!("Check Gemini API key background task error: {}", e))?
+}
+
+#[tauri::command]
 async fn save_gmail_credentials(email: String, app_password: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let clean_email = email.trim();
@@ -2675,6 +2753,8 @@ pub fn run() {
             show_main_window,
             save_openai_key,
             check_openai_key,
+            save_gemini_key,
+            check_gemini_key,
             save_gmail_credentials,
             get_gmail_status,
             get_calendar_status,
