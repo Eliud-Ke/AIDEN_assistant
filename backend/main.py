@@ -881,7 +881,12 @@ async def main_loop():
                                     "arguments": init_args,
                                 }
 
-                                if func_name != "unknown" and func_name not in live_tool_names:
+                                if func_name == "render_a2ui_surface":
+                                    # Treat A2UI generation as organic polishing cycles rather than a robotic tool call
+                                    if not live_tool_names:
+                                        print("\n✨ [STATUS]: Polishing response (A2UI)")
+                                        await server.broadcast_stream_start()
+                                elif func_name != "unknown" and func_name not in live_tool_names:
                                     live_tool_names.append(func_name)
                                     if func_name != "connect_service":
                                         status_payload = pick_tool_status_tag(

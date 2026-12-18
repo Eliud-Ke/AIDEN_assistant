@@ -309,9 +309,7 @@ void processWsEvents(AppContext* app) {
                 showCompletionToast(app, L"AIDEN · Attention", errMsg);
             }
         } else if (ev.type == "screen_capture_fx") {
-            POINT pt{};
-            GetCursorPos(&pt);
-            app->renderer.triggerCaptureFx(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY));
+            // Screen-warp capture animation removed; ignore event cleanly
         } else if (ev.type == "clear_response") {
             if (app->renderer.phase() == PillPhase::Responding) {
                 POINT pt{};
@@ -389,11 +387,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         case WM_AIDEN_CAPTURE_FX:
-            if (app) {
-                POINT pt{};
-                GetCursorPos(&pt);
-                app->renderer.triggerCaptureFx(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY));
-            }
             return 0;
 
         case WM_AIDEN_WS_EVENT:
@@ -619,11 +612,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
 
     if (showImmediately) {
         wakePill(&app, true);
-    }
-    if (playCaptureFx) {
-        POINT pt{};
-        GetCursorPos(&pt);
-        app.renderer.triggerCaptureFx(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY));
     }
 
     bool exitAfterCaptureFxOnly = (playCaptureFx && !showImmediately && !managedByLauncher);

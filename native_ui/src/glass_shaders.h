@@ -212,7 +212,7 @@ float4 PS_LiquidGlass(VSOut input) : SV_Target {
     float3 premulRGB = bodyCol * outAlpha;
     return float4(premulRGB, outAlpha);
 }
-
+)HLSL" R"HLSL(
 // -----------------------------------------------------------------------------
 // Response Text Edge-Feather Blur + Floating Frosted Internal Command Pill
 // Draws response text with subtle top/bottom blurred fade (no hard clip) AND
@@ -274,66 +274,108 @@ float4 PS_ResponseComposite(VSOut input) : SV_Target {
     float4 sharpTxt = gRcResponseSharp.Sample(gSampler, input.uv);
     float4 blurTxt  = gRcResponseBlur.Sample(gSampler, input.uv);
     float4 textCol  = lerp(blurTxt, sharpTxt, blurToSharp) * (edgeFade * gRcRespAlpha);
+    return textCol * outerMask;
+}
 
+// -----------------------------------------------------------------------------
+// Floating Canvas-Refracting Command Pill
+// Samples a snapshot of the finished response canvas (smoked obsidian glass +
+// response text + cards) — NOT the raw desktop — so the pill genuinely refracts
+// and blurs what sits beneath it on the canvas, with a soft contact shadow and
+// whisper-thin specular arches at the bottom curved ends.
+//   t0 = sharp canvas snapshot (premultiplied)
+//   t1 = blurred canvas snapshot (premultiplied)
+// -----------------------------------------------------------------------------
+float4 PS_FloatingCommandPill(VSOut input) : SV_Target {
     if (gRcPill2Opacity <= 0.002 || gRcPill2HalfSize.x <= 0.5 || gRcPill2HalfSize.y <= 0.5) {
-        return textCol * outerMask;
+        return float4(0.0, 0.0, 0.0, 0.0);
     }
 
-    // 2. Floating Internal Frosted Glass Command Pill (zero drop shadow, pure frosted glass over text)
+    float2 px = input.uv * gRcCanvasSize;
+    float  dOuter = calcRcOuterSDF(px);
+    float  aa = max(1.0, 1.15 * gRcDpiScale);
+    float  outerMask = 1.0 - smoothstep(-aa * 0.65, aa * 0.65, dOuter);
+
+    if (outerMask <= 0.001) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+
     float2 p2 = px - gRcPill2Center;
     float  r2 = min(gRcPill2CornerR, min(gRcPill2HalfSize.x, gRcPill2HalfSize.y));
     float  d2 = sdRoundedBox(p2, gRcPill2HalfSize, r2);
     float  innerMask = (1.0 - smoothstep(-aa * 0.65, aa * 0.65, d2)) * gRcPill2Opacity;
 
     if (innerMask <= 0.002) {
-        return textCol * outerMask;
+        return float4(0.0, 0.0, 0.0, 0.0);
     }
 
-    // Refracted & blurred glass interior of the floating pill:
-    // blurs BOTH the desktop behind AND the scrolling response text passing beneath it!
-    float iEps = max(1.0, 1.15 * gRcDpiScale);
-    float idx = sdRoundedBox(p2 + float2(iEps, 0.0), gRcPill2HalfSize, r2) - sdRoundedBox(p2 - float2(iEps, 0.0), gRcPill2HalfSize, r2);
-    float idy = sdRoundedBox(p2 + float2(0.0, iEps), gRcPill2HalfSize, r2) - sdRoundedBox(p2 - float2(0.0, iEps), gRcPill2HalfSize, r2);
-    float ilen = length(float2(idx, idy));
+    // 1. Optical SDF edge refraction of the actual response canvas beneath the pill
+    float  iEps = max(1.0, 1.10 * gRcDpiScale);
+    float  idx = sdRoundedBox(p2 + float2(iEps, 0.0), gRcPill2HalfSize, r2)
+               - sdRoundedBox(p2 - float2(iEps, 0.0), gRcPill2HalfSize, r2);
+    float  idy = sdRoundedBox(p2 + float2(0.0, iEps), gRcPill2HalfSize, r2)
+               - sdRoundedBox(p2 - float2(0.0, iEps), gRcPill2HalfSize, r2);
+    float  ilen = length(float2(idx, idy));
     float2 iNormal = (ilen > 1e-5) ? (float2(idx, idy) / ilen) : float2(0.0, 0.0);
 
-    float iDepth = max(-d2, 0.0);
-    float iEdgeT = saturate(1.0 - iDepth / (15.0 * gRcDpiScale));
-    float iBevel = pow(iEdgeT, 2.0);
-    float2 iRefractUV = (iNormal * (8.5 * gRcDpiScale * iBevel)) / gRcCanvasSize;
+    float  iDepth = max(-d2, 0.0);
+    float  iBevelW = 19.0 * gRcDpiScale;
+    float  iEdgeT = saturate(1.0 - iDepth / iBevelW);
+    float  iBevel = pow(iEdgeT, 2.0);
+    float2 iNormCenter = p2 / max(gRcPill2HalfSize, float2(1.0, 1.0));
+
+    float  rimRefractPx  = 15.5 * gRcDpiScale * iBevel;
+    float  bodyRefractPx = 2.0  * gRcDpiScale * saturate(1.0 - dot(iNormCenter, iNormCenter) * 0.35);
+    float2 iRefractUV = (iNormal * rimRefractPx + iNormCenter * bodyRefractPx) / gRcCanvasSize;
     float2 sampleUV = saturate(input.uv - iRefractUV);
 
-    float3 bgBlur = (gRcHasBackdrop >= 0.5)
-        ? gRcBackdropBlur.Sample(gSampler, sampleUV).rgb
-        : float3(0.06, 0.07, 0.10);
+    // Subtle natural prism dispersion right along the curved glass edge
+    float  iChromatic = 0.11 * iBevel;
+    float2 uvR = saturate(input.uv - iRefractUV * (1.0 + iChromatic));
+    float2 uvG = sampleUV;
+    float2 uvB = saturate(input.uv - iRefractUV * (1.0 - iChromatic));
 
-    // Extra soft blur sampling of the scrolling response text behind the floating pill
-    float2 txtSpread = (3.5 * gRcDpiScale) / gRcCanvasSize;
-    float4 behindTxt = (
-        gRcResponseBlur.Sample(gSampler, sampleUV) * 2.0 +
-        gRcResponseBlur.Sample(gSampler, saturate(sampleUV + float2(txtSpread.x, 0.0))) +
-        gRcResponseBlur.Sample(gSampler, saturate(sampleUV - float2(txtSpread.x, 0.0))) +
-        gRcResponseBlur.Sample(gSampler, saturate(sampleUV + float2(0.0, txtSpread.y))) +
-        gRcResponseBlur.Sample(gSampler, saturate(sampleUV - float2(0.0, txtSpread.y)))
+    // Sample sharp refracted canvas (t0 = gRcBackdropBlur slot) & frosted canvas (t1 = gRcResponseSharp slot)
+    float3 sharpCanvas = float3(
+        gRcBackdropBlur.Sample(gSampler, uvR).r,
+        gRcBackdropBlur.Sample(gSampler, uvG).g,
+        gRcBackdropBlur.Sample(gSampler, uvB).b
+    );
+
+    float2 spread = (2.8 * gRcDpiScale) / gRcCanvasSize;
+    float3 blurCenter = float3(
+        gRcResponseSharp.Sample(gSampler, uvR).r,
+        gRcResponseSharp.Sample(gSampler, uvG).g,
+        gRcResponseSharp.Sample(gSampler, uvB).b
+    );
+    float3 blurCanvas = (
+        blurCenter * 2.0 +
+        gRcResponseSharp.Sample(gSampler, saturate(sampleUV + float2(spread.x, 0.0))).rgb +
+        gRcResponseSharp.Sample(gSampler, saturate(sampleUV - float2(spread.x, 0.0))).rgb +
+        gRcResponseSharp.Sample(gSampler, saturate(sampleUV + float2(0.0, spread.y))).rgb +
+        gRcResponseSharp.Sample(gSampler, saturate(sampleUV - float2(0.0, spread.y))).rgb
     ) / 6.0;
-    behindTxt *= gRcRespAlpha;
 
-    // Composite blurred desktop -> subtle dark frosted tint (no vignette) -> blurred scrolling text behind pill
-    float bgLuma = dot(bgBlur, float3(0.299, 0.587, 0.114));
-    float frostTintAmt = lerp(0.32, 0.52, smoothstep(0.45, 0.90, bgLuma));
-    float3 frostBase = lerp(bgBlur, float3(0.04, 0.05, 0.075), frostTintAmt);
-    float3 frostWithText = frostBase * (1.0 - behindTxt.a * 0.72) + behindTxt.rgb * 0.72;
-    // Slight frosted glass veil over the blurred text behind it so foreground prompt stays crisp
-    float3 floatingGlass = lerp(frostWithText, float3(0.055, 0.065, 0.095), 0.34);
+    // Creamy frosted canvas in the center (0.90), crisp optical refraction right at the curved lip (0.18)
+    float  frostBlend = lerp(0.90, 0.18, pow(iEdgeT, 1.7));
+    float3 glassRGB = lerp(sharpCanvas, blurCanvas, frostBlend);
 
-    // Delicate refractive floating glass rim
-    float iHairline = smoothstep(1.30 * gRcDpiScale, 0.0, abs(d2 + 0.5 * gRcDpiScale));
-    float upperSheen = smoothstep(0.4, -0.9, iNormal.y) * 0.16 + 0.12;
-    floatingGlass += float3(0.84, 0.89, 0.96) * iHairline * upperSheen;
-    floatingGlass = saturate(floatingGlass);
+    // Whisper-subtle colorless glass lift so the hovering lens separates cleanly from the obsidian canvas
+    glassRGB = saturate(glassRGB + float3(0.026, 0.026, 0.026));
 
-    float4 overCol = float4(floatingGlass * innerMask, innerMask);
-    float4 combined = overCol + textCol * (1.0 - innerMask);
-    return combined * outerMask;
+    // 3. Delicate razor-thin specular arch strictly at the bottom-left & bottom-right curved ends
+    float  iYFrac = saturate((p2.y + gRcPill2HalfSize.y) / max(gRcPill2HalfSize.y * 2.0, 1.0));
+    float  lowerHalf = smoothstep(0.45, 0.96, iYFrac);
+    float  curvedEnds = smoothstep(0.18, 0.78, abs(iNormal.x)) * smoothstep(-0.05, 0.85, iNormal.y);
+    float  cornerSweep = smoothstep(0.62, 1.0, abs(iNormCenter.x)) * smoothstep(0.42, 0.98, iNormal.y) * 0.45;
+    float  archMask = saturate((curvedEnds + cornerSweep) * lowerHalf);
+
+    float  archRim  = smoothstep(0.75 * gRcDpiScale, 0.0, abs(d2 + 0.35 * gRcDpiScale));
+    float  archKiss = exp(-iDepth / (2.2 * gRcDpiScale)) * 0.035;
+    glassRGB += float3(0.92, 0.94, 0.98) * (archRim * 0.22 + archKiss) * archMask;
+    glassRGB = saturate(glassRGB);
+
+    float4 pillCol = float4(glassRGB * innerMask, innerMask);
+    return pillCol * outerMask;
 }
 )HLSL";

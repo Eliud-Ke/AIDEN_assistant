@@ -2,13 +2,11 @@
 
 #include "a2ui_renderer.h"
 #include "app_state.h"
-#include "capture_fx_overlay.h"
 #include "cards_renderer.h"
 #include "desktop_capture.h"
 #include "icon_cache.h"
 #include "image_loader.h"
 #include "markdown_renderer.h"
-#include "warp_overlay.h"
 
 #include <d3d11.h>
 #include <dxgi1_2.h>
@@ -46,7 +44,6 @@ public:
     void addUiCard(const std::string& cardType, const std::string& utf8CardJson);
     void showErrorText(const std::string& utf8Error);
     void setBackendConnected(bool connected);
-    void triggerCaptureFx(HMONITOR targetMonitor);
 
     // Input handling (returns true if command/action should be dispatched via WS)
     bool onChar(wchar_t ch);
@@ -66,8 +63,7 @@ public:
     bool isSoftHidden() const { return m_softHidden; }
     PillPhase standbyPhase() const { return m_standbyPhase; }
     bool isVisibleOnScreen() const { return m_windowShown; }
-    bool isAnimating() const { return m_windowShown || m_phase != PillPhase::Hidden || m_warpOverlay.isActive() || m_captureFx.isActive(); }
-    bool isCaptureFxActive() const { return m_captureFx.isActive(); }
+    bool isAnimating() const { return m_windowShown || m_phase != PillPhase::Hidden; }
 
 private:
     void hidePillWindow();
@@ -86,6 +82,13 @@ private:
     CardRenderResources makeCardResources();
     float cardsSectionOffsetY() const;
     float a2uiSectionOffsetY() const;
+    float followupSectionOffsetY() const;
+    float totalResponseDocH() const;
+    void scrollToFollowupBar();
+    void applyResponseScrollDelta(float step);
+    void resetResponseScroll();
+    void drawGlowingCaret(float cxPos, float centerY, float caretAlpha);
+    void drawInputBar(float barLeft, float barTop, float barW, float barH, const wchar_t* placeholder, float alphaScale);
     std::string pickNextPolishTag();
     void revealBufferedResponse();
 
@@ -133,6 +136,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Device> m_d3dDevice;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> m_d3dContext;
     Microsoft::WRL::ComPtr<IDXGISwapChain1> m_swapChain;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_backbufferTex;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> m_backbufferRTV;
 
     // Shaders & pipeline state
@@ -141,6 +145,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psKawaseUp;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psLiquidGlass;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psResponseComp;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psFloatingPill;
     Microsoft::WRL::ComPtr<ID3D11BlendState> m_premulBlendState;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> m_linearClampSampler;
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbBlur;
@@ -150,6 +155,8 @@ private:
     // Backdrop & Dual-Kawase blur chain textures
     Microsoft::WRL::ComPtr<ID3D11Texture2D> m_backdropSharpTex;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_backdropSharpSRV;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_canvasSnapTex;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_canvasSnapSRV;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> m_responseLayerTex;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_responseLayerSRV;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> m_responseLayerBitmap;
@@ -211,8 +218,6 @@ private:
     AsyncImageCache m_images;
 
     DesktopCapture m_capture;
-    WarpOverlay m_warpOverlay;
-    CaptureFxOverlay m_captureFx;
     IconCache m_icons;
 
     // UI State
@@ -220,7 +225,6 @@ private:
     bool m_softHidden = false;
     PillPhase m_standbyPhase = PillPhase::Input;
     bool m_windowShown = false;
-    bool m_waitingForWarpBurst = false;
     bool m_backendConnected = false;
     bool m_backdropDirty = true;
 
@@ -243,8 +247,10 @@ private:
     // Response state
     std::wstring m_responseRawW;
     float m_responseContentH = 44.0f;
+    float m_responseBaseScrollY = 0.0f;
     float m_responseScrollY = 0.0f;
     float m_responseTargetScrollY = 0.0f;
+    SpringFloat m_scrollOverscroll;
     bool m_isStreaming = false;
     bool m_polishingResponse = false;
     bool m_responseReadyToReveal = false;
