@@ -58,6 +58,7 @@ struct ResponseCompCB {
 static_assert(sizeof(ResponseCompCB) == 80, "ResponseCompCB must be 80 bytes");
 
 constexpr float kInputPillW = 492.0f;
+constexpr float kInputLivePillW = 340.0f;
 constexpr float kInputPillH = 60.0f;
 constexpr float kInputMaxPillH = 180.0f;
 constexpr float kInputCornerR = 30.0f;
@@ -74,6 +75,7 @@ constexpr float kResponseSidePad = 24.0f;
 constexpr float kResponseMaxViewportH = 436.0f;
 constexpr float kResponseMinViewportH = 42.0f;
 constexpr float kFollowupPillW = 446.0f;
+constexpr float kFollowupLivePillW = 296.0f;
 constexpr float kFollowupBarH = 50.0f;
 constexpr float kFollowupMaxPillH = 156.0f;
 constexpr float kInternalPillSidePad = 14.0f;
@@ -146,6 +148,9 @@ bool PillRenderer::init(HWND hwnd) {
     m_thinkingBlend.snap(0.0f);
     m_responseFade.snap(0.0f);
     m_followupDeploy.snap(0.0f);
+    m_liveBlend.snap(0.0f);
+    m_liveMode = false;
+    m_hoverLiveBtn = false;
 
     rebuildInputLayout();
     rebuildThinkingLayout();
@@ -710,16 +715,16 @@ float PillRenderer::computeInputBoxWidth() const {
     float baseW = (m_phase == PillPhase::Responding)
         ? std::min(kFollowupPillW, kResponsePillW - kInternalPillSidePad * 2.0f)
         : kInputPillW;
-    return std::max(80.0f, baseW - 64.0f);
+    return std::max(80.0f, baseW - 92.0f);
 }
 
 float PillRenderer::targetInputPillH() const {
-    if (m_inputText.empty()) return kInputPillH;
+    if (m_liveMode || m_inputText.empty()) return kInputPillH;
     return std::clamp(std::ceil(m_inputContentH) + 36.0f, kInputPillH, kInputMaxPillH);
 }
 
 float PillRenderer::targetFollowupPillH() const {
-    if (m_inputText.empty()) return kFollowupBarH;
+    if (m_liveMode || m_inputText.empty()) return kFollowupBarH;
     return std::clamp(std::ceil(m_inputContentH) + 28.0f, kFollowupBarH, kFollowupMaxPillH);
 }
 
@@ -760,6 +765,9 @@ void PillRenderer::wakeToInput(HMONITOR targetMonitor, bool connectedToBackend) 
     m_inputContentH = 24.0f;
     m_caretBlinkTime = 0.0f;
     m_hoverFollowupZone = false;
+    m_hoverLiveBtn = false;
+    m_liveMode = false;
+    m_liveBlend.snap(0.0f);
     m_followupTypingOpen = false;
     m_followupDeploy.snap(0.0f);
     m_responseRawW.clear();
@@ -952,6 +960,9 @@ void PillRenderer::hideAnimated() {
     m_thinkingBlend.target = 0.0f;
     m_responseFade.target = 0.0f;
     m_followupDeploy.target = 0.0f;
+    m_liveMode = false;
+    m_liveBlend.target = 0.0f;
+    m_hoverLiveBtn = false;
     m_hoverFollowupZone = false;
     m_followupTypingOpen = false;
 }
@@ -961,6 +972,9 @@ void PillRenderer::hidePillWindow() {
     m_thinkingBlend.snap(0.0f);
     m_responseFade.snap(0.0f);
     m_followupDeploy.snap(0.0f);
+    m_liveBlend.snap(0.0f);
+    m_liveMode = false;
+    m_hoverLiveBtn = false;
     m_hoverFollowupZone = false;
     m_followupTypingOpen = false;
     if (m_windowShown) {
@@ -990,6 +1004,9 @@ void PillRenderer::enterThinking(const std::string& tag, const std::string& conn
     m_inputScrollY = 0.0f;
     m_inputContentH = 24.0f;
     m_hoverFollowupZone = false;
+    m_hoverLiveBtn = false;
+    m_liveMode = false;
+    m_liveBlend.snap(0.0f);
     m_followupTypingOpen = false;
     m_followupDeploy.snap(0.0f);
     m_responseRawW.clear();
@@ -1458,6 +1475,7 @@ void PillRenderer::rebuildThinkingLayout() {
 
 bool PillRenderer::onChar(wchar_t ch) {
     if (m_phase != PillPhase::Input && m_phase != PillPhase::Responding) return false;
+    if (m_liveMode) return false;
 
     // Route typing into focused inline A2UI TextField first
     if (m_phase == PillPhase::Responding && m_a2ui.hasFocusedTextField()) {
@@ -1781,6 +1799,25 @@ bool PillRenderer::onMouseMove(int clientX, int clientY, CardAction& outCardActi
     float pillLeft = (kCanvasLogicalW - pillW) * 0.5f;
     float pillTop = kShadowPadLogical + std::max(0.0f, (kInputPillH - pillH) * 0.5f);
 
+    // Track hover on right-end Live / Keyboard action button in Input & Responding phases
+    m_hoverLiveBtn = false;
+    if (m_phase == PillPhase::Input) {
+        m_hoverLiveBtn = hitTestCmdActionBtn(cx, cy, pillLeft, pillTop, pillW, pillH);
+    } else if (m_phase == PillPhase::Responding) {
+        float viewportTop = pillTop + kResponseTopPad;
+        float baseBarW = std::min(kFollowupPillW, std::max(120.0f, pillW - kResponseSidePad * 2.0f));
+        float liveAmt = std::clamp(m_liveBlend.value, 0.0f, 1.0f);
+        float liveW = std::min(kFollowupLivePillW, baseBarW);
+        float barW = baseBarW + (liveW - baseBarW) * liveAmt;
+        float barH = targetFollowupPillH();
+        float barTop = viewportTop - m_responseScrollY + followupSectionOffsetY();
+        float barLeft = pillLeft + (pillW - barW) * 0.5f;
+        m_hoverLiveBtn = hitTestCmdActionBtn(cx, cy, barLeft, barTop, barW, barH);
+    }
+    if (m_hoverLiveBtn) {
+        SetCursor(LoadCursor(nullptr, IDC_HAND));
+    }
+
     // Track hover anywhere on the glass response bubble to reveal the internal command pill
     if (m_phase == PillPhase::Responding) {
         if (m_cards.isDraggingSlider()) {
@@ -1833,6 +1870,36 @@ bool PillRenderer::onMouseDown(int clientX, int clientY, std::string& outSubmitt
     outCardAction = {};
     CardAction hoverAct{};
     onMouseMove(clientX, clientY, hoverAct);
+
+    // Check right-end Live / Keyboard button click FIRST in Input & Responding phases
+    if (m_phase == PillPhase::Input || m_phase == PillPhase::Responding) {
+        float offsetX = ((float)m_canvasPhysW - (float)m_lastWinW) * 0.5f;
+        float cx = ((float)clientX + offsetX) / m_dpiScale;
+        float cy = (float)clientY / m_dpiScale;
+        float pillW = m_pillW.value;
+        float pillH = m_pillH.value;
+        float pillLeft = (kCanvasLogicalW - pillW) * 0.5f;
+        float pillTop = kShadowPadLogical + std::max(0.0f, (kInputPillH - pillH) * 0.5f);
+
+        bool hitActionBtn = false;
+        if (m_phase == PillPhase::Input) {
+            hitActionBtn = hitTestCmdActionBtn(cx, cy, pillLeft, pillTop, pillW, pillH);
+        } else {
+            float viewportTop = pillTop + kResponseTopPad;
+            float baseBarW = std::min(kFollowupPillW, std::max(120.0f, pillW - kResponseSidePad * 2.0f));
+            float liveAmt = std::clamp(m_liveBlend.value, 0.0f, 1.0f);
+            float liveW = std::min(kFollowupLivePillW, baseBarW);
+            float barW = baseBarW + (liveW - baseBarW) * liveAmt;
+            float barH = targetFollowupPillH();
+            float barTop = viewportTop - m_responseScrollY + followupSectionOffsetY();
+            float barLeft = pillLeft + (pillW - barW) * 0.5f;
+            hitActionBtn = hitTestCmdActionBtn(cx, cy, barLeft, barTop, barW, barH);
+        }
+        if (hitActionBtn) {
+            toggleLiveMode();
+            return false;
+        }
+    }
 
     // Check dedicated native cards & inline A2UI widget interaction first (outside the floating follow-up command bar)
     if (m_phase == PillPhase::Responding && (!m_cards.empty() || !m_a2ui.empty())) {
@@ -2215,22 +2282,41 @@ void PillRenderer::renderResponseAndFloatingGlass(float pillW, float pillH, floa
             );
         }
 
-        // Inline follow-up command bar permanently anchored below AIDEN's response in the scroll flow
-        float barW = std::min(kFollowupPillW, std::max(120.0f, pillW - kResponseSidePad * 2.0f));
+        // Inline follow-up command bar: smoothly shrinks/expands in place (matching minimized pill)
+        float liveAmt = std::clamp(m_liveBlend.value, 0.0f, 1.0f);
+        float baseBarW = std::min(kFollowupPillW, std::max(120.0f, pillW - kResponseSidePad * 2.0f));
+        float liveW = std::min(kFollowupLivePillW, baseBarW);
+        float barW = baseBarW + (liveW - baseBarW) * liveAmt;
         float barH = targetFollowupPillH();
         float barR = std::min(barH * 0.5f, 25.0f);
         float barLeft = pillLeft + (pillW - barW) * 0.5f;
         float barTop = viewportTop - m_responseScrollY + followupSectionOffsetY();
-        if (barTop < clipBot + 12.0f && (barTop + barH) > clipTop - 12.0f) {
+
+        if (barTop < clipBot + 16.0f && (barTop + barH) > clipTop - 16.0f) {
             D2D1_ROUNDED_RECT barRR = D2D1::RoundedRect(
                 D2D1::RectF(barLeft, barTop, barLeft + barW, barTop + barH),
                 barR, barR
             );
-            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.065f));
+            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.065f + 0.02f * liveAmt));
             m_d2dContext->FillRoundedRectangle(barRR, m_brush.Get());
-            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
+
+            // Gemini-style animated wavy glow along the bottom edge of the pill
+            float listenAlpha = std::clamp((liveAmt - 0.12f) / 0.88f, 0.0f, 1.0f);
+            if (listenAlpha > 0.01f) {
+                drawGeminiBottomWave(barLeft, barTop, barW, barH, barR, listenAlpha);
+            }
+
+            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f + 0.05f * liveAmt));
             m_d2dContext->DrawRoundedRectangle(barRR, m_brush.Get(), 1.0f);
-            drawInputBar(barLeft, barTop, barW, barH, L"Ask a follow-up...", 1.0f);
+
+            float typingAlpha = std::clamp(1.0f - liveAmt * 1.3f, 0.0f, 1.0f);
+            if (typingAlpha > 0.01f) {
+                drawInputBar(barLeft, barTop, barW, barH, L"Ask a follow-up...", typingAlpha);
+            }
+            if (listenAlpha > 0.01f) {
+                drawListeningLabel(barLeft + 26.0f, barTop + barH * 0.5f, listenAlpha);
+            }
+            drawCmdActionButton(barLeft, barTop, barW, barH, 1.0f, m_hoverLiveBtn);
         }
 
         m_d2dContext->PopAxisAlignedClip();
@@ -2378,13 +2464,231 @@ void PillRenderer::drawGlowingCaret(float cxPos, float centerY, float caretAlpha
     );
 }
 
+void PillRenderer::toggleLiveMode() {
+    m_liveMode = !m_liveMode;
+    m_liveBlend.target = m_liveMode ? 1.0f : 0.0f;
+    m_caretBlinkTime = 0.0f;
+    if (m_phase == PillPhase::Responding) {
+        m_a2ui.clearFocus();
+    }
+}
+
+bool PillRenderer::hitTestCmdActionBtn(float cx, float cy, float barLeft, float barTop, float barW, float barH) const {
+    float btnR = std::min(19.0f, barH * 0.5f - 6.0f);
+    float btnCX = barLeft + barW - barH * 0.5f;
+    float btnCY = barTop + barH * 0.5f;
+    float dx = cx - btnCX;
+    float dy = cy - btnCY;
+    float hitR = btnR + 5.0f;
+    return (dx * dx + dy * dy) <= (hitR * hitR);
+}
+
+void PillRenderer::drawLiveWaveformIcon(float cx, float cy, float scale, float alpha) {
+    if (alpha <= 0.01f) return;
+    // Matches the 3 vertical waveform bars + top-right 4-point sparkle reference icon
+    m_brush->SetColor(D2D1::ColorF(0.08f, 0.09f, 0.11f, alpha));
+    float bw = 2.0f * scale;
+    float br = bw * 0.5f;
+
+    auto drawBar = [&](float ox, float halfH) {
+        float x = cx + ox * scale;
+        float h = halfH * scale;
+        m_d2dContext->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF(x - br, cy - h, x + br, cy + h), br, br),
+            m_brush.Get()
+        );
+    };
+
+    // Left (medium), center (tall), right (short)
+    drawBar(-5.2f, 4.0f);
+    drawBar(-1.2f, 6.2f);
+    drawBar(2.8f, 2.8f);
+
+    // Small 4-point sparkle in top-right
+    float sx = cx + 5.8f * scale;
+    float sy = cy - 4.8f * scale;
+    float sr = 3.8f * scale;
+    float inner = sr * 0.28f;
+    ComPtr<ID2D1PathGeometry> starGeom;
+    if (SUCCEEDED(m_d2dFactory->CreatePathGeometry(&starGeom))) {
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(starGeom->Open(&sink))) {
+            sink->BeginFigure(D2D1::Point2F(sx, sy - sr), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(sx + inner, sy - inner), D2D1::Point2F(sx + sr, sy)));
+            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(sx + inner, sy + inner), D2D1::Point2F(sx, sy + sr)));
+            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(sx - inner, sy + inner), D2D1::Point2F(sx - sr, sy)));
+            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(sx - inner, sy - inner), D2D1::Point2F(sx, sy - sr)));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink->Close();
+            m_d2dContext->FillGeometry(starGeom.Get(), m_brush.Get());
+        }
+    }
+}
+
+void PillRenderer::drawKeyboardIcon(float cx, float cy, float scale, float alpha) {
+    if (alpha <= 0.01f) return;
+    m_brush->SetColor(D2D1::ColorF(0.95f, 0.97f, 1.0f, alpha));
+    float hw = 8.4f * scale;
+    float hh = 5.6f * scale;
+    m_d2dContext->DrawRoundedRectangle(
+        D2D1::RoundedRect(D2D1::RectF(cx - hw, cy - hh, cx + hw, cy + hh), 2.0f * scale, 2.0f * scale),
+        m_brush.Get(),
+        1.4f * scale
+    );
+    // Top row keys
+    float dotR = 0.85f * scale;
+    for (int i = -1; i <= 1; ++i) {
+        m_d2dContext->FillEllipse(
+            D2D1::Ellipse(D2D1::Point2F(cx + i * 3.6f * scale, cy - 1.9f * scale), dotR, dotR),
+            m_brush.Get()
+        );
+    }
+    // Spacebar
+    m_d2dContext->FillRoundedRectangle(
+        D2D1::RoundedRect(
+            D2D1::RectF(cx - 4.4f * scale, cy + 1.5f * scale, cx + 4.4f * scale, cy + 3.0f * scale),
+            0.75f * scale, 0.75f * scale
+        ),
+        m_brush.Get()
+    );
+}
+
+void PillRenderer::drawCmdActionButton(float barLeft, float barTop, float barW, float barH, float alpha, bool hover) {
+    if (alpha <= 0.01f) return;
+    float btnR = std::min(19.0f, barH * 0.5f - 6.0f);
+    float btnCX = barLeft + barW - barH * 0.5f;
+    float btnCY = barTop + barH * 0.5f;
+    float liveAmt = std::clamp(m_liveBlend.value, 0.0f, 1.0f);
+    float iconScale = btnR / 19.0f;
+
+    // 1. Live mode (light frosted circle + dark waveform/sparkle icon)
+    float liveBtnAlpha = alpha * (1.0f - liveAmt);
+    if (liveBtnAlpha > 0.01f) {
+        float bgA = hover ? 0.96f : 0.86f;
+        m_brush->SetColor(D2D1::ColorF(0.92f, 0.93f, 0.95f, bgA * liveBtnAlpha));
+        m_d2dContext->FillEllipse(D2D1::Ellipse(D2D1::Point2F(btnCX, btnCY), btnR, btnR), m_brush.Get());
+        float s = (0.85f + 0.15f * (1.0f - liveAmt)) * iconScale;
+        drawLiveWaveformIcon(btnCX, btnCY, s, liveBtnAlpha);
+    }
+
+    // 2. Keyboard button (subtle glass circle + crisp white keyboard icon)
+    float kbBtnAlpha = alpha * liveAmt;
+    if (kbBtnAlpha > 0.01f) {
+        float bgA = hover ? 0.28f : 0.16f;
+        m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, bgA * kbBtnAlpha));
+        m_d2dContext->FillEllipse(D2D1::Ellipse(D2D1::Point2F(btnCX, btnCY), btnR, btnR), m_brush.Get());
+        m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (hover ? 0.42f : 0.26f) * kbBtnAlpha));
+        m_d2dContext->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(btnCX, btnCY), btnR, btnR), m_brush.Get(), 1.0f);
+        float s = (0.85f + 0.15f * liveAmt) * iconScale;
+        drawKeyboardIcon(btnCX, btnCY, s, kbBtnAlpha);
+    }
+}
+
+void PillRenderer::drawGeminiBottomWave(float left, float top, float w, float h, float cornerR, float alpha) {
+    if (alpha <= 0.01f || w < 20.0f || h < 20.0f) return;
+
+    ComPtr<ID2D1RoundedRectangleGeometry> clipGeom;
+    D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
+        D2D1::RectF(left + 0.5f, top + 0.5f, left + w - 0.5f, top + h - 0.5f),
+        std::max(0.0f, cornerR - 0.5f),
+        std::max(0.0f, cornerR - 0.5f)
+    );
+    if (FAILED(m_d2dFactory->CreateRoundedRectangleGeometry(rr, &clipGeom)) || !clipGeom) return;
+
+    m_d2dContext->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clipGeom.Get()), nullptr);
+
+    float bottom = top + h;
+    float t = m_elapsedTime;
+
+    auto drawWaveLayer = [&](float baseHeight, float amp1, float amp2, float speed1, float speed2,
+                             const D2D1_GRADIENT_STOP* stops, UINT32 stopCount, float layerAlpha) {
+        constexpr int kSamples = 40;
+        ComPtr<ID2D1PathGeometry> waveGeom;
+        if (FAILED(m_d2dFactory->CreatePathGeometry(&waveGeom))) return;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (FAILED(waveGeom->Open(&sink))) return;
+
+        sink->BeginFigure(D2D1::Point2F(left - 2.0f, bottom + 2.0f), D2D1_FIGURE_BEGIN_FILLED);
+        for (int i = 0; i <= kSamples; ++i) {
+            float u = (float)i / (float)kSamples;
+            float x = left + u * w;
+            // Gently curve upward near both left/right ends to hug the capsule corners like Gemini Live
+            float edge = std::fabs(u - 0.5f) * 2.0f;
+            float cornerLift = edge * edge * edge * (h * 0.44f);
+            float swell = std::sin(u * 6.28318f * 1.15f + t * speed1) * amp1
+                        + std::cos(u * 6.28318f * 2.10f - t * speed2) * amp2;
+            float y = bottom - (baseHeight + cornerLift + swell);
+            sink->AddLine(D2D1::Point2F(x, y));
+        }
+        sink->AddLine(D2D1::Point2F(left + w + 2.0f, bottom + 2.0f));
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink->Close();
+
+        ComPtr<ID2D1GradientStopCollection> stopColl;
+        if (SUCCEEDED(m_d2dContext->CreateGradientStopCollection(stops, stopCount, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, &stopColl))) {
+            ComPtr<ID2D1LinearGradientBrush> gradBrush;
+            if (SUCCEEDED(m_d2dContext->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(
+                        D2D1::Point2F(left + w * 0.5f, bottom - (baseHeight + h * 0.36f)),
+                        D2D1::Point2F(left + w * 0.5f, bottom)
+                    ),
+                    stopColl.Get(),
+                    &gradBrush))) {
+                gradBrush->SetOpacity(alpha * layerAlpha);
+                m_d2dContext->FillGeometry(waveGeom.Get(), gradBrush.Get());
+            }
+        }
+    };
+
+    // Layer 1: Wide soft royal-blue atmospheric halo wave
+    D2D1_GRADIENT_STOP outerStops[3] = {
+        { 0.00f, D2D1::ColorF(0.14f, 0.38f, 0.98f, 0.0f) },
+        { 0.52f, D2D1::ColorF(0.18f, 0.50f, 1.00f, 0.42f) },
+        { 1.00f, D2D1::ColorF(0.32f, 0.72f, 1.00f, 0.72f) },
+    };
+    drawWaveLayer(h * 0.36f, 4.5f, 2.5f, 2.1f, 3.0f, outerStops, 3, 0.92f);
+
+    // Layer 2: Mid cyan-blue flowing ribbon wave
+    D2D1_GRADIENT_STOP midStops[3] = {
+        { 0.00f, D2D1::ColorF(0.20f, 0.55f, 1.00f, 0.0f) },
+        { 0.45f, D2D1::ColorF(0.25f, 0.65f, 1.00f, 0.58f) },
+        { 1.00f, D2D1::ColorF(0.68f, 0.90f, 1.00f, 0.88f) },
+    };
+    drawWaveLayer(h * 0.20f, 3.4f, 2.2f, -2.8f, 2.2f, midStops, 3, 0.95f);
+
+    // Layer 3: Crisp luminous ice-white bottom core glow
+    D2D1_GRADIENT_STOP coreStops[3] = {
+        { 0.00f, D2D1::ColorF(0.42f, 0.78f, 1.00f, 0.0f) },
+        { 0.55f, D2D1::ColorF(0.72f, 0.92f, 1.00f, 0.62f) },
+        { 1.00f, D2D1::ColorF(0.92f, 0.98f, 1.00f, 0.92f) },
+    };
+    drawWaveLayer(h * 0.09f, 2.2f, 1.4f, 3.4f, -2.6f, coreStops, 3, 0.92f);
+
+    m_d2dContext->PopLayer();
+}
+
+void PillRenderer::drawListeningLabel(float leftX, float centerY, float alpha) {
+    if (alpha <= 0.01f) return;
+    const wchar_t* label = L"Listening";
+    m_brush->SetColor(D2D1::ColorF(0.96f, 0.98f, 1.0f, 0.92f * alpha));
+    m_d2dContext->DrawText(
+        label,
+        (UINT32)std::wcslen(label),
+        m_inputFormat.Get(),
+        D2D1::RectF(leftX, centerY - 22.0f, leftX + 160.0f, centerY + 22.0f),
+        m_brush.Get(),
+        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT
+    );
+}
+
 void PillRenderer::drawInputBar(float barLeft, float barTop, float barW, float barH, const wchar_t* placeholder, float a) {
     if (a <= 0.01f) return;
 
     float centerY = barTop + barH * 0.5f;
 
     float textLeft = barLeft + 32.0f;
-    float textRight = barLeft + barW - 32.0f;
+    float btnR = std::min(19.0f, barH * 0.5f - 6.0f);
+    float textRight = barLeft + barW - (barH * 0.5f + btnR + 12.0f);
 
     // Allow caret glow to breathe slightly left of textLeft without clipping
     m_d2dContext->PushAxisAlignedClip(
@@ -2500,11 +2804,22 @@ void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, floa
     }
 
     // -------------------------------------------------------------------------
-    // 1. INPUT PHASE ("Ask Aiden")
+    // 1. INPUT PHASE ("Ask Aiden" <-> compact "Listening" Live mode)
     // -------------------------------------------------------------------------
     if (m_phase == PillPhase::Input) {
         float inputReveal = std::clamp((pillW - 140.0f) / 140.0f, 0.0f, 1.0f);
-        drawInputBar(pillLeft, pillTop, pillW, pillH, L"Ask Aiden", opacity * inputReveal);
+        float liveAmt = std::clamp(m_liveBlend.value, 0.0f, 1.0f);
+        float typingAlpha = opacity * inputReveal * std::clamp(1.0f - liveAmt * 1.3f, 0.0f, 1.0f);
+        float listenAlpha = opacity * inputReveal * std::clamp((liveAmt - 0.15f) / 0.85f, 0.0f, 1.0f);
+
+        if (typingAlpha > 0.01f) {
+            drawInputBar(pillLeft, pillTop, pillW, pillH, L"Ask Aiden", typingAlpha);
+        }
+        if (listenAlpha > 0.01f) {
+            drawGeminiBottomWave(pillLeft, pillTop, pillW, pillH, cornerR, listenAlpha);
+            drawListeningLabel(pillLeft + 30.0f, pillTop + pillH * 0.5f, listenAlpha);
+        }
+        drawCmdActionButton(pillLeft, pillTop, pillW, pillH, opacity * inputReveal, m_hoverLiveBtn);
     }
 
     // -------------------------------------------------------------------------
@@ -2643,10 +2958,12 @@ bool PillRenderer::tickAndRender() {
     }
 
     // Volume-preserving liquid squash-and-stretch while the Input pill overshoots wide,
-    // and dynamic vertical growth for multiline Shift+Enter input
+    // dynamic vertical growth for multiline Shift+Enter input, and narrower width in Live Listening mode
     if (m_phase == PillPhase::Input) {
+        float targetW = m_liveMode ? kInputLivePillW : kInputPillW;
+        m_pillW.target = targetW;
         float desiredH = targetInputPillH();
-        float overW = std::max(0.0f, m_pillW.value - kInputPillW);
+        float overW = std::max(0.0f, m_pillW.value - targetW);
         float stretchedH = std::clamp(desiredH - overW * 0.088f, 44.0f, kInputMaxPillH);
         m_pillH.target = stretchedH;
         m_cornerR.target = std::min(stretchedH * 0.5f, kInputCornerR);
@@ -2673,6 +2990,7 @@ bool PillRenderer::tickAndRender() {
     m_opacity.step(dt, (m_phase == PillPhase::Hidden) ? 340.0f : 380.0f, (m_phase == PillPhase::Hidden) ? 28.0f : 30.0f);
     m_thinkingBlend.step(dt, 240.0f, 22.0f);
     m_responseFade.step(dt, 260.0f, 24.0f);
+    m_liveBlend.step(dt, 310.0f, 26.0f);
 
     // Ensure capsule/sphere corner radius never lags behind shrinking width/height on hide
     if (m_phase == PillPhase::Hidden) {

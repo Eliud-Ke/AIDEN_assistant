@@ -89,6 +89,13 @@ private:
     void resetResponseScroll();
     void drawGlowingCaret(float cxPos, float centerY, float caretAlpha);
     void drawInputBar(float barLeft, float barTop, float barW, float barH, const wchar_t* placeholder, float alphaScale);
+    void toggleLiveMode();
+    bool hitTestCmdActionBtn(float cx, float cy, float barLeft, float barTop, float barW, float barH) const;
+    void drawLiveWaveformIcon(float cx, float cy, float scale, float alpha);
+    void drawKeyboardIcon(float cx, float cy, float scale, float alpha);
+    void drawCmdActionButton(float barLeft, float barTop, float barW, float barH, float alpha, bool hover);
+    void drawGeminiBottomWave(float left, float top, float w, float h, float cornerR, float alpha);
+    void drawListeningLabel(float leftX, float centerY, float alpha);
     std::string pickNextPolishTag();
     void revealBufferedResponse();
 
@@ -261,6 +268,8 @@ private:
 
     // Hover & drag state
     bool m_hoverFollowupZone = false;
+    bool m_hoverLiveBtn = false;
+    bool m_liveMode = false;
     bool m_followupTypingOpen = false;
     bool m_pointerDown = false;
     bool m_isDragging = false;
@@ -277,6 +286,7 @@ private:
     SpringFloat m_thinkingBlend;
     SpringFloat m_responseFade;
     SpringFloat m_followupDeploy;
+    SpringFloat m_liveBlend;
     float m_prevRenderedPillW = 0.0f;
     float m_prevRenderedPillH = 0.0f;
 
