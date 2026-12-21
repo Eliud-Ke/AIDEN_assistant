@@ -111,6 +111,7 @@ class AsyncBridgeEvent(threading.Event):
 # ⚡ GLOBAL THREAD COORDINATION (SHORTCUT & SLEEP ENGINE) ⚡
 shortcut_wake_event = AsyncBridgeEvent()
 shortcut_sleep_event = threading.Event()
+cancel_task_event = threading.Event()
 stop_event = AsyncBridgeEvent()
 
 # ⚡ Import custom tool registry
@@ -434,7 +435,16 @@ async def async_input(prompt: str, sleep_event: threading.Event, stop_event: thr
         # 2. Check WebSocket UI command queue
         ui_cmd = server.get_pending_ui_command()
         if ui_cmd is not None:
-            txt = str(ui_cmd.get("text") or "") if isinstance(ui_cmd, dict) else str(ui_cmd)
+            if isinstance(ui_cmd, dict):
+                txt = str(ui_cmd.get("text") or "")
+                print(txt)
+                return {
+                    "source": "user",
+                    "text": txt,
+                    "delegate_id": str(ui_cmd.get("delegate_id") or ""),
+                    "from_live_agent": bool(ui_cmd.get("from_live_agent", False)),
+                }
+            txt = str(ui_cmd)
             print(txt)
             return {"source": "user", "text": txt}
 
@@ -524,6 +534,7 @@ async def main_loop():
 
     # ⚡ Start WebSocket UI Bridge on ws://127.0.0.1:8765
     server.init_bridge(shortcut_wake_event, shortcut_sleep_event, stop_event)
+    server.set_cancel_task_event(cancel_task_event)
     try:
         await server.start_ws_server("127.0.0.1", 8765)
     except Exception as ws_err:
@@ -645,6 +656,9 @@ async def main_loop():
                 break
 
             is_system_turn = isinstance(raw_command, dict) and raw_command.get("source") == "system"
+            is_live_delegated = isinstance(raw_command, dict) and bool(raw_command.get("from_live_agent", False))
+            delegate_id = str(raw_command.get("delegate_id") or "") if isinstance(raw_command, dict) else ""
+            delegate_resolved = False
             proactive_kind = raw_command.get("kind") if is_system_turn else None
             proactive_job_id = str(raw_command.get("job_id") or "") if is_system_turn else ""
             proactive_ui_tag = str(raw_command.get("ui_tag") or "") if is_system_turn else ""
@@ -655,8 +669,11 @@ async def main_loop():
             )
             clean_command = raw_text.strip()
             if not clean_command:
+                if delegate_id:
+                    server.complete_live_task(delegate_id, ok=False, error="Empty delegated request.")
                 continue
 
+            cancel_task_event.clear()
             command = clean_command
 
             if is_system_turn and proactive_kind == "agy_done" and proactive_job_id:
@@ -735,6 +752,16 @@ async def main_loop():
                 parts.append(conn_status)
                 if is_system_turn:
                     parts.append(f"[PROACTIVE SYSTEM EVENT]\n{command}")
+                elif is_live_delegated:
+                    parts.append(
+                        "[DELEGATED TASK FROM AIDEN LIVE VOICE AGENT]\n"
+                        "This is a request delegated by another agent (your real-time voice interface). "
+                        "Perform the requested task faithfully using your tools, strictly respecting every "
+                        "constraint in the request (e.g., if asked only to find a folder and not open it, "
+                        "do not open it). Return a clear, factual, concise summary of what you did or found "
+                        "so the voice agent can speak the result back to the user.\n\n"
+                        f"Task request:\n{command}"
+                    )
                 else:
                     parts.append(f"[USER REQUEST]\n{command}")
                 user_payload = "\n\n".join(parts)
@@ -751,7 +778,7 @@ async def main_loop():
                 pending_tool_outputs = []
 
                 while current_turn < max_turns:
-                    if shortcut_sleep_event.is_set() or stop_event.is_set():
+                    if shortcut_sleep_event.is_set() or stop_event.is_set() or cancel_task_event.is_set():
                         break
 
                     current_turn += 1
@@ -848,7 +875,7 @@ async def main_loop():
                     full_ai_msg = ""
 
                     async for event in response_stream:
-                        if shortcut_sleep_event.is_set() or stop_event.is_set():
+                        if shortcut_sleep_event.is_set() or stop_event.is_set() or cancel_task_event.is_set():
                             break
 
                         event_type = getattr(event, "type", "")
@@ -972,10 +999,15 @@ async def main_loop():
                                     except Exception:
                                         pass
 
-                    # If Hard Sleep (Alt+Space) or shutdown fired mid-stream, abort cleanly
+                    # If Hard Sleep (Alt+Space), stop_task, or shutdown fired mid-stream, abort cleanly
                     # without executing half-parsed tool calls or emitting partial replies/cards.
-                    if shortcut_sleep_event.is_set() or stop_event.is_set():
-                        print("\n💤 [SYSTEM] Turn aborted cleanly due to hard sleep/stop.")
+                    if shortcut_sleep_event.is_set() or stop_event.is_set() or cancel_task_event.is_set():
+                        if cancel_task_event.is_set():
+                            print("\n🛑 [SYSTEM] Active task aborted cleanly by Live stop_task.")
+                            cancel_task_event.clear()
+                            delegate_resolved = True
+                        else:
+                            print("\n💤 [SYSTEM] Turn aborted cleanly due to hard sleep/stop.")
                         break
 
                     # --- PROCESS TOOLS IF REQUIRED ---
@@ -1023,6 +1055,22 @@ async def main_loop():
 
                             messages.extend(ordered_results)
                             pending_tool_outputs = ordered_results
+
+                            if cancel_task_event.is_set():
+                                print("\n🛑 [SYSTEM] Active task cancelled after tool step.")
+                                cancel_task_event.clear()
+                                delegate_resolved = True
+                                break
+
+                            if delegate_id:
+                                step_tools = [tc["name"] for tc in valid_calls if tc.get("name") != "connect_service"]
+                                if step_tools:
+                                    server.record_live_task_step(
+                                        delegate_id,
+                                        tool_names=step_tools,
+                                        turn_num=current_turn,
+                                        step_label=pick_tool_status_tag(step_tools[0], is_multi_tool=(len(step_tools) > 1)),
+                                    )
                         else:
                             break
                     else:
@@ -1082,6 +1130,25 @@ async def main_loop():
                                 "surface": surf,
                             })
 
+                        cards_displayed = [c.get("cardType", "card") for c in native_ui_cards]
+                        if native_a2ui_surfaces:
+                            cards_displayed.append("a2ui_surface")
+
+                        if delegate_id and not delegate_resolved:
+                            server.complete_live_task(
+                                delegate_id,
+                                ok=True,
+                                result=ui_full_msg or full_ai_msg,
+                                cards_displayed=cards_displayed,
+                            )
+                            delegate_resolved = True
+                        elif is_system_turn and proactive_kind in ("file_agent_done", "agy_done"):
+                            server.notify_live_background_completion(
+                                proactive_kind,
+                                result=ui_full_msg or full_ai_msg,
+                                cards_displayed=cards_displayed,
+                            )
+
                         # 1. Append final text to active messages sequence
                         messages.append(
                             {"role": "assistant", "content": full_ai_msg})
@@ -1115,6 +1182,14 @@ async def main_loop():
                         "\n💀 [SYSTEM] Smart Chain hit the Max Turn Limit (Infinite Loop Protection).")
                     chat_history.append({"user": command, "aiden": full_ai_msg})
                     session_history.append({"user": command, "aiden": full_ai_msg})
+                    if delegate_id and not delegate_resolved:
+                        server.complete_live_task(
+                            delegate_id,
+                            ok=bool(full_ai_msg),
+                            result=full_ai_msg,
+                            error="Reached maximum tool turn limit.",
+                        )
+                        delegate_resolved = True
 
                 # ⚡ --- WORKING MEMORY SLIDING WINDOW GUARDRAIL --- ⚡
                 total_chars = sum(
@@ -1132,10 +1207,21 @@ async def main_loop():
 
             except Exception as e:
                 print(f"\n🔴 [CRITICAL BRAIN ERROR]: {e}\n")
+                if delegate_id and not delegate_resolved:
+                    server.complete_live_task(delegate_id, ok=False, error=str(e))
+                    delegate_resolved = True
                 await server.broadcast_event_async({
                     "type": "error",
                     "message": f"Error: {str(e)}",
                 })
+            finally:
+                if delegate_id and not delegate_resolved:
+                    server.complete_live_task(
+                        delegate_id,
+                        ok=False,
+                        error="Task was interrupted before completion.",
+                    )
+                    delegate_resolved = True
 
     await server.stop_ws_server()
 

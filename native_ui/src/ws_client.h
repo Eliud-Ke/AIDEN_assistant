@@ -29,6 +29,8 @@ public:
     void sendUiSurface(bool pipMinimized);
     void sendWake();
     void sendSleep();
+    void sendLiveStart();
+    void sendLiveStop();
     void sendRawJson(const std::string& jsonPayload);
 
     bool isConnected() const { return m_connected.load(); }

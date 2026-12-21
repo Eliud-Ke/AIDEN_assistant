@@ -156,6 +156,8 @@ WsIncomingEvent WsClient::parseJsonMessage(const std::string& raw) {
                 ev.connector = std::move(val);
             } else if (key == "cardType") {
                 ev.cardType = std::move(val);
+            } else if (key == "status") {
+                ev.status = std::move(val);
             }
         } else if (raw.compare(i, 4, "true") == 0) {
             i += 4;
@@ -279,6 +281,14 @@ void WsClient::sendWake() {
 
 void WsClient::sendSleep() {
     sendRawJson("{\"type\":\"sleep\"}");
+}
+
+void WsClient::sendLiveStart() {
+    sendRawJson("{\"type\":\"live_start\"}");
+}
+
+void WsClient::sendLiveStop() {
+    sendRawJson("{\"type\":\"live_stop\"}");
 }
 
 void WsClient::sendRawJson(const std::string& jsonPayload) {

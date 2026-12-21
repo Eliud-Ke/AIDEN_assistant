@@ -171,6 +171,9 @@ void wakePill(AppContext* app, bool notifyBackendWake) {
 void softHidePill(AppContext* app) {
     if (!app) return;
     if (app->renderer.phase() == PillPhase::Hidden) return;
+    if (app->renderer.isLiveMode()) {
+        app->ws.sendLiveStop();
+    }
     app->renderer.softHideAnimated();
     app->ws.sendUiSurface(true);
     restorePreviousForeground(app);
@@ -196,6 +199,9 @@ void restoreSoftHiddenPill(AppContext* app) {
 void hardSleepPill(AppContext* app, bool notifyBackendSleep) {
     if (!app) return;
     dismissCompletionToast(app);
+    if (app->renderer.isLiveMode()) {
+        app->ws.sendLiveStop();
+    }
     app->renderer.hideAnimated();
     app->ws.sendUiSurface(true);
     if (notifyBackendSleep) {
@@ -271,6 +277,11 @@ void processWsEvents(AppContext* app) {
             app->renderer.setBackendConnected(true);
         } else if (ev.type == "_ws_disconnected") {
             app->renderer.setBackendConnected(false);
+            app->renderer.onLiveStatus("stopped");
+        } else if (ev.type == "live_status") {
+            app->renderer.onLiveStatus(ev.status);
+        } else if (ev.type == "live_return_to_listening") {
+            app->renderer.returnToListeningPill();
         } else if (ev.type == "state") {
             app->renderer.setBackendConnected(ev.backendOnline);
             if (ev.hasIsAwake) {
@@ -394,6 +405,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_AIDEN_SHUTDOWN:
+            if (app && app->renderer.isLiveMode()) {
+                app->ws.sendLiveStop();
+            }
             DestroyWindow(hwnd);
             return 0;
 
@@ -477,6 +491,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                         );
                     } else if (cardAction.kind != CardAction::Kind::None) {
                         dispatchCardAction(app, cardAction);
+                    }
+                }
+                bool wantLive = false;
+                if (app->renderer.consumeLiveToggle(wantLive)) {
+                    if (wantLive) {
+                        app->ws.sendLiveStart();
+                    } else {
+                        app->ws.sendLiveStop();
                     }
                 }
             }

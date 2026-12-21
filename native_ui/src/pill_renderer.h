@@ -44,6 +44,10 @@ public:
     void addUiCard(const std::string& cardType, const std::string& utf8CardJson);
     void showErrorText(const std::string& utf8Error);
     void setBackendConnected(bool connected);
+    void onLiveStatus(const std::string& status);
+    void returnToListeningPill();
+    bool consumeLiveToggle(bool& outWantLive);
+    bool isLiveMode() const { return m_liveMode; }
 
     // Input handling (returns true if command/action should be dispatched via WS)
     bool onChar(wchar_t ch);
@@ -270,6 +274,9 @@ private:
     bool m_hoverFollowupZone = false;
     bool m_hoverLiveBtn = false;
     bool m_liveMode = false;
+    bool m_liveTogglePending = false;
+    bool m_liveToggleTarget = false;
+    std::wstring m_liveStatusLabel = L"Connecting...";
     bool m_followupTypingOpen = false;
     bool m_pointerDown = false;
     bool m_isDragging = false;

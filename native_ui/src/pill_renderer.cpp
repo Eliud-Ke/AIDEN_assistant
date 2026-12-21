@@ -844,6 +844,10 @@ void PillRenderer::softHideAnimated() {
     }
 
     // Preserve active Thinking / Responding / Input state for silent background completion
+    // (Always exit Live voice mode on Esc so mic/speaker session is terminated cleanly)
+    m_liveMode = false;
+    m_liveBlend.snap(0.0f);
+    m_hoverLiveBtn = false;
     m_standbyPhase = m_phase;
     m_softHidden = true;
     m_phase = PillPhase::Hidden;
@@ -1005,8 +1009,8 @@ void PillRenderer::enterThinking(const std::string& tag, const std::string& conn
     m_inputContentH = 24.0f;
     m_hoverFollowupZone = false;
     m_hoverLiveBtn = false;
-    m_liveMode = false;
-    m_liveBlend.snap(0.0f);
+    // Keep m_liveMode & m_liveBlend intact across Thinking -> Responding so delegated Live tasks
+    // keep the voice session active and land in expanded Listening mode with cards visible.
     m_followupTypingOpen = false;
     m_followupDeploy.snap(0.0f);
     m_responseRawW.clear();
@@ -2467,10 +2471,75 @@ void PillRenderer::drawGlowingCaret(float cxPos, float centerY, float caretAlpha
 void PillRenderer::toggleLiveMode() {
     m_liveMode = !m_liveMode;
     m_liveBlend.target = m_liveMode ? 1.0f : 0.0f;
+    m_liveTogglePending = true;
+    m_liveToggleTarget = m_liveMode;
+    if (m_liveMode) {
+        m_liveStatusLabel = L"Connecting...";
+    }
     m_caretBlinkTime = 0.0f;
     if (m_phase == PillPhase::Responding) {
         m_a2ui.clearFocus();
     }
+}
+
+void PillRenderer::onLiveStatus(const std::string& status) {
+    if (status == "connecting") {
+        if (m_liveMode) {
+            m_liveStatusLabel = L"Connecting...";
+        }
+    } else if (status == "listening") {
+        if (m_liveMode) {
+            m_liveStatusLabel = L"Listening";
+        }
+    } else if (status == "stopped" || status == "error") {
+        m_liveMode = false;
+        m_liveBlend.target = 0.0f;
+        m_hoverLiveBtn = false;
+        m_liveStatusLabel = L"Connecting...";
+    }
+}
+
+bool PillRenderer::consumeLiveToggle(bool& outWantLive) {
+    if (!m_liveTogglePending) return false;
+    m_liveTogglePending = false;
+    outWantLive = m_liveToggleTarget;
+    return true;
+}
+
+void PillRenderer::returnToListeningPill() {
+    if (m_phase == PillPhase::Hidden) return;
+    m_phase = PillPhase::Input;
+    m_inputText.clear();
+    m_caretPos = 0;
+    m_selectAll = false;
+    m_inputScrollY = 0.0f;
+    m_inputContentH = 24.0f;
+    m_hoverFollowupZone = false;
+    m_hoverLiveBtn = false;
+    m_followupTypingOpen = false;
+    m_followupDeploy.snap(0.0f);
+    m_responseRawW.clear();
+    m_responseDoc.clear();
+    m_cards.clear();
+    m_a2ui.clear();
+    resetResponseScroll();
+    m_isStreaming = false;
+    m_polishingResponse = false;
+    m_responseReadyToReveal = false;
+    m_polishRotateTimer = 0.0f;
+    m_activeConnector.clear();
+    m_iconMorph = 0.0f;
+
+    // Keep Live Mode active and spring smoothly back to the compact Listening pill
+    m_liveMode = true;
+    m_liveBlend.target = 1.0f;
+    m_liveStatusLabel = L"Listening";
+    m_pillW.target = kInputLivePillW;
+    m_pillH.target = kInputPillH;
+    m_cornerR.target = kInputCornerR;
+    m_thinkingBlend.target = 0.0f;
+    m_responseFade.target = 0.0f;
+    rebuildInputLayout();
 }
 
 bool PillRenderer::hitTestCmdActionBtn(float cx, float cy, float barLeft, float barTop, float barW, float barH) const {
@@ -2669,13 +2738,13 @@ void PillRenderer::drawGeminiBottomWave(float left, float top, float w, float h,
 
 void PillRenderer::drawListeningLabel(float leftX, float centerY, float alpha) {
     if (alpha <= 0.01f) return;
-    const wchar_t* label = L"Listening";
+    const std::wstring& label = m_liveStatusLabel.empty() ? std::wstring(L"Listening") : m_liveStatusLabel;
     m_brush->SetColor(D2D1::ColorF(0.96f, 0.98f, 1.0f, 0.92f * alpha));
     m_d2dContext->DrawText(
-        label,
-        (UINT32)std::wcslen(label),
+        label.c_str(),
+        (UINT32)label.size(),
         m_inputFormat.Get(),
-        D2D1::RectF(leftX, centerY - 22.0f, leftX + 160.0f, centerY + 22.0f),
+        D2D1::RectF(leftX, centerY - 22.0f, leftX + 185.0f, centerY + 22.0f),
         m_brush.Get(),
         D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT
     );
@@ -2826,6 +2895,9 @@ void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, floa
     // 2. THINKING PHASE (Apple Constellation Spinner + Connector Icons + Status)
     // -------------------------------------------------------------------------
     if (m_phase == PillPhase::Thinking) {
+        if (m_liveMode && m_liveBlend.value > 0.05f) {
+            drawGeminiBottomWave(pillLeft, pillTop, pillW, pillH, cornerR, opacity * std::clamp(m_liveBlend.value, 0.0f, 1.0f) * 0.65f);
+        }
         float centerY = pillTop + pillH * 0.5f;
         float iconCX = pillLeft + 27.0f;
 

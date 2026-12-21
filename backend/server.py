@@ -1,9 +1,17 @@
 import asyncio
+import atexit
+import importlib.util
 import json
+import os
 import queue
+import random
+import re
 import sys
 import threading
-from typing import Any, Dict, Optional, Set
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Dict, Optional, Set, Tuple
 import websockets
 
 if sys.platform == "win32":
@@ -20,6 +28,396 @@ _ws_server: Optional[Any] = None
 
 # Thread-safe command queue from UI -> main.py (str or structured dict with text)
 ui_command_queue: "queue.Queue[Any]" = queue.Queue()
+
+# In-process pre-warmed Gemini Live controller (backend/live-main.py)
+_live_controller: Optional[Any] = None
+_live_lock = threading.Lock()
+_cancel_task_event: Optional[threading.Event] = None
+
+# Single-task Live delegation state machine (strict 1 active task at a time)
+_active_task_lock = threading.Lock()
+_active_task: Dict[str, Any] = {
+    "task_id": "",
+    "request": "",
+    "status": "idle",        # idle | running | completed | cancelled | failed
+    "current_step": "",
+    "steps_log": [],
+    "started_at": 0.0,
+    "finished_at": 0.0,
+    "last_spoken_progress_at": 0.0,
+    "result": "",
+    "error": "",
+    "cards_displayed": [],
+}
+
+_CARD_TAG_STRIP_RE = re.compile(
+    r"::(?:weather|gmail|calendar|location|youtube|spotify-[a-z-]+|a2ui)-card\[[\s\S]*?\]::|::system-slider\[[\s\S]*?\]::",
+    flags=re.IGNORECASE,
+)
+
+
+def set_cancel_task_event(ev: threading.Event) -> None:
+    """Registers main.py's dedicated cancel_task_event (aborts active turn without sleeping)."""
+    global _cancel_task_event
+    _cancel_task_event = ev
+
+
+def _clean_delegated_result_text(raw_text: str) -> str:
+    """Strips embedded UI card tags so the voice agent receives clean spoken-ready text."""
+    cleaned = _CARD_TAG_STRIP_RE.sub("", raw_text or "")
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned
+
+
+def push_live_context_message(text: str, turn_complete: bool = True) -> bool:
+    """Pushes a progress or completion message straight into the active Gemini Live session."""
+    if not text:
+        return False
+    with _live_lock:
+        ctrl = _live_controller
+    if ctrl is None:
+        return False
+    try:
+        return bool(ctrl.push_context_message(text, turn_complete=turn_complete))
+    except Exception as e:
+        print(f"⚠️ [LIVE PUSH] Failed to push context to Live session: {e}")
+        return False
+
+
+def delegate_live_task(request_text: str) -> Dict[str, Any]:
+    """
+    Queues a task from Gemini Live into main.py's command queue with strict 1-task concurrency.
+    Returns immediately with status='started' or busy=True if another task is already running.
+    """
+    clean_req = (request_text or "").strip()
+    if not clean_req:
+        return {"ok": False, "error": "Delegated request cannot be empty."}
+
+    now = time.time()
+    with _active_task_lock:
+        if _active_task["status"] == "running":
+            elapsed = round(max(0.0, now - _active_task["started_at"]), 1)
+            return {
+                "ok": False,
+                "busy": True,
+                "active_task": _active_task["request"],
+                "current_step": _active_task["current_step"] or "Working",
+                "elapsed_seconds": elapsed,
+                "message": (
+                    f"Already busy with another task ('{_active_task['request']}', "
+                    f"currently: {_active_task['current_step'] or 'Working'}). "
+                    "Only one task can run at a time; ask if the user wants to stop it first."
+                ),
+            }
+
+        task_id = str(uuid.uuid4())
+        _active_task.update({
+            "task_id": task_id,
+            "request": clean_req,
+            "status": "running",
+            "current_step": "Starting task",
+            "steps_log": [],
+            "started_at": now,
+            "finished_at": 0.0,
+            "last_spoken_progress_at": now,
+            "result": "",
+            "error": "",
+            "cards_displayed": [],
+        })
+
+    if _cancel_task_event is not None:
+        _cancel_task_event.clear()
+
+    ui_command_queue.put({
+        "text": clean_req,
+        "delegate_id": task_id,
+        "from_live_agent": True,
+    })
+    if not _current_state["isAwake"] and _wake_event is not None:
+        _wake_event.set()
+    print(f"📨 [LIVE DELEGATE] Started task {task_id[:8]} -> main.py: {clean_req[:90]}")
+    return {
+        "ok": True,
+        "status": "started",
+        "task_id": task_id,
+        "request": clean_req,
+    }
+
+
+def get_live_task_progress() -> Dict[str, Any]:
+    """Returns a live RAM snapshot of the current/last delegated task for check_task_progress()."""
+    now = time.time()
+    with _active_task_lock:
+        st = _active_task["status"]
+        started = _active_task["started_at"]
+        finished = _active_task["finished_at"]
+        elapsed = 0.0
+        if started > 0:
+            elapsed = round(max(0.0, (finished if finished > 0 else now) - started), 1)
+        payload: Dict[str, Any] = {
+            "ok": True,
+            "status": st,
+            "active": (st == "running"),
+            "request": _active_task["request"],
+            "current_step": _active_task["current_step"],
+            "steps_completed": list(_active_task["steps_log"][-8:]),
+            "elapsed_seconds": elapsed,
+        }
+        if st == "completed":
+            payload["result"] = _active_task["result"]
+            if _active_task["cards_displayed"]:
+                payload["visual_cards_on_screen"] = list(_active_task["cards_displayed"])
+        elif st == "failed":
+            payload["error"] = _active_task["error"]
+        return payload
+
+
+def update_live_task_ui_tag(tag: str) -> None:
+    """Updates current_step whenever main.py broadcasts a UI status tag during a running task."""
+    clean_tag = (tag or "").strip()
+    if not clean_tag:
+        return
+    with _active_task_lock:
+        if _active_task["status"] == "running":
+            _active_task["current_step"] = clean_tag
+
+
+def record_live_task_step(
+    task_id: str,
+    tool_names: list,
+    turn_num: int = 0,
+    step_label: str = "",
+) -> None:
+    """
+    Records a completed tool turn on the active delegated task and sends an organic
+    progress signal to Gemini Live (randomly silent turn_complete=False vs brief check-in turn_complete=True).
+    """
+    now = time.time()
+    tools_str = ", ".join(tool_names) if tool_names else "step"
+    label = (step_label or "").strip() or f"Completed {tools_str}"
+
+    with _active_task_lock:
+        if _active_task["status"] != "running" or (task_id and _active_task["task_id"] != task_id):
+            return
+        _active_task["current_step"] = label
+        _active_task["steps_log"].append(label)
+        req_preview = _active_task["request"]
+        since_spoken = now - _active_task["last_spoken_progress_at"]
+        # Organic random feel: ~38% chance to give a quick casual check-in (with >=3.5s cooldown),
+        # otherwise update Live context silently so Aiden stays aware without chattering every micro-step.
+        should_speak = (since_spoken >= 3.5) and (random.random() < 0.38)
+        if should_speak:
+            _active_task["last_spoken_progress_at"] = now
+
+    if should_speak:
+        msg = (
+            f"[TASK PROGRESS - TURN {turn_num}] Still working on '{req_preview}'. "
+            f"Just finished step: {label} (tools: {tools_str}). "
+            "Give the user a brief, natural 1-sentence casual status check-in (do NOT claim the task is finished yet)."
+        )
+    else:
+        msg = (
+            f"[TASK PROGRESS - SILENT UPDATE] Task '{req_preview}' completed step {turn_num}: "
+            f"{label} (tools: {tools_str}). Still running."
+        )
+    push_live_context_message(msg, turn_complete=should_speak)
+
+
+def complete_live_task(
+    task_id: str,
+    ok: bool,
+    result: str = "",
+    error: str = "",
+    cards_displayed: Optional[list] = None,
+) -> None:
+    """Marks the active delegated task complete/failed and pushes a spoken completion signal to Gemini Live."""
+    if not task_id:
+        return
+    clean_res = _clean_delegated_result_text(result)
+    cards = list(cards_displayed or [])
+
+    with _active_task_lock:
+        if _active_task["task_id"] != task_id:
+            return
+        if _active_task["status"] == "cancelled":
+            return
+        req_text = _active_task["request"]
+        _active_task["status"] = "completed" if ok else "failed"
+        _active_task["finished_at"] = time.time()
+        _active_task["current_step"] = "Completed" if ok else "Failed"
+        _active_task["result"] = clean_res or ("Task completed." if ok else "")
+        _active_task["error"] = error or ""
+        _active_task["cards_displayed"] = cards
+
+    if ok:
+        cards_note = f" Visual cards now displayed on screen: {', '.join(cards)}." if cards else ""
+        msg = (
+            f"[TASK COMPLETED] The delegated task '{req_text}' is now finished.\n"
+            f"Result from supporting agent: {clean_res or 'Completed successfully.'}{cards_note}\n"
+            "Proactively tell the user naturally and concisely that it's done and share the result."
+        )
+    else:
+        msg = (
+            f"[TASK FAILED] The delegated task '{req_text}' could not complete.\n"
+            f"Reason: {error or 'Unknown error.'}\n"
+            "Briefly let the user know what happened."
+        )
+    push_live_context_message(msg, turn_complete=True)
+
+
+def notify_live_background_completion(
+    proactive_kind: str,
+    result: str = "",
+    cards_displayed: Optional[list] = None,
+) -> None:
+    """Pushes completion of background File Agent / Antigravity jobs directly to Gemini Live if active."""
+    clean_res = _clean_delegated_result_text(result)
+    cards = list(cards_displayed or [])
+    cards_note = f" Visual cards on screen: {', '.join(cards)}." if cards else ""
+    msg = (
+        f"[BACKGROUND TASK COMPLETED ({proactive_kind})] "
+        f"Result: {clean_res or 'Completed.'}{cards_note}\n"
+        "Proactively tell the user naturally and concisely what finished."
+    )
+    push_live_context_message(msg, turn_complete=True)
+
+
+def stop_active_live_task() -> Dict[str, Any]:
+    """
+    Aborts the currently running delegated task (plus any background Antigravity/File Agent jobs)
+    WITHOUT putting Aiden to sleep or stopping Live Mode, and returns the HUD to the compact Listening pill.
+    """
+    with _active_task_lock:
+        was_running = (_active_task["status"] == "running")
+        prev_req = _active_task["request"]
+        if was_running:
+            _active_task["status"] = "cancelled"
+            _active_task["finished_at"] = time.time()
+            _active_task["current_step"] = "Cancelled"
+
+    if _cancel_task_event is not None:
+        _cancel_task_event.set()
+
+    # Clear any queued delegated commands not yet picked up by main.py
+    clear_pending_ui_commands()
+
+    # Also cancel any active background Antigravity or File Agent jobs
+    bg_cancelled = False
+    try:
+        import tools_antigravity
+        if tools_antigravity.has_active_work_job() or tools_antigravity.has_active_plan_run():
+            tools_antigravity.agy_cancel_task("")
+            tools_antigravity.agy_cancel_plan_run("")
+            bg_cancelled = True
+    except Exception:
+        pass
+    try:
+        import file_agent
+        if hasattr(file_agent, "stop_file_hunt"):
+            res = file_agent.stop_file_hunt("")
+            if res and "stopped" in str(res).lower():
+                bg_cancelled = True
+    except Exception:
+        pass
+
+    # Return HUD pill smoothly to compact Listening pill while keeping Live Mode running
+    broadcast_event({"type": "live_return_to_listening"})
+
+    if was_running or bg_cancelled:
+        print(f"🛑 [LIVE DELEGATE] Stopped active task: {prev_req[:80]}")
+        return {
+            "ok": True,
+            "stopped": True,
+            "cancelled_task": prev_req or "background task",
+            "message": "Active task stopped cleanly.",
+        }
+    return {
+        "ok": True,
+        "stopped": False,
+        "message": "No task was currently running.",
+    }
+
+
+def reset_live_task_state(reason: str = "Live mode stopped.") -> None:
+    """Resets active task tracking when Live mode stops or Aiden enters full sleep."""
+    with _active_task_lock:
+        if _active_task["status"] == "running":
+            _active_task["status"] = "cancelled"
+            _active_task["finished_at"] = time.time()
+            _active_task["current_step"] = reason
+
+
+def _ensure_live_controller() -> Optional[Any]:
+    """Lazily loads backend/live-main.py once in-process and caches its LiveSessionController."""
+    global _live_controller
+    with _live_lock:
+        if _live_controller is not None:
+            return _live_controller
+
+    script_path = Path(__file__).resolve().parent / "live-main.py"
+    if not script_path.exists():
+        print(f"⚠️ [LIVE] live-main.py not found at {script_path}")
+        return None
+
+    try:
+        spec = importlib.util.spec_from_file_location("aiden_live_main", str(script_path))
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        ctrl = mod.LiveSessionController()
+        ctrl.warm_up()
+        with _live_lock:
+            if _live_controller is None:
+                _live_controller = ctrl
+            return _live_controller
+    except Exception as e:
+        print(f"⚠️ [LIVE] Failed to load live-main.py in-process: {e}")
+        return None
+
+
+def preload_live_mode_async() -> None:
+    """Preloads google-genai, sounddevice, and genai.Client in the background at backend boot."""
+    def _warm():
+        ctrl = _ensure_live_controller()
+        if ctrl is not None:
+            print("⚡ [LIVE] Gemini Live SDK & audio pre-warmed in RAM (instant connect ready).")
+
+    threading.Thread(target=_warm, daemon=True, name="AidenLivePreload").start()
+
+
+def _on_live_status(status: str, message: str = "") -> None:
+    ev: Dict[str, Any] = {"type": "live_status", "status": status}
+    if message:
+        ev["message"] = message
+    broadcast_event(ev)
+
+
+def stop_live_mode(broadcast: bool = True) -> None:
+    """Immediately stops the active in-process Gemini Live session."""
+    reset_live_task_state("Live mode stopped.")
+    with _live_lock:
+        ctrl = _live_controller
+    if ctrl is not None:
+        ctrl.stop(notify=broadcast, status_cb=_on_live_status if broadcast else None)
+        print("🛑 [LIVE] Gemini Live session stopped.")
+
+
+def start_live_mode() -> None:
+    """Starts an in-process Gemini Live session using the pre-warmed SDK & client."""
+    broadcast_event({"type": "live_status", "status": "connecting"})
+
+    def _launch():
+        ctrl = _ensure_live_controller()
+        if ctrl is None:
+            _on_live_status("error", "Failed to initialize Gemini Live module.")
+            return
+        ctrl.start(status_cb=_on_live_status)
+
+    threading.Thread(target=_launch, daemon=True, name="AidenLiveStart").start()
+
+
+atexit.register(stop_live_mode, False)
 
 # UI surface visibility state (tracks whether chat_pill is minimized to 68x68 Living Cube)
 _ui_surface_lock = threading.Lock()
@@ -54,6 +452,7 @@ def init_bridge(
     _wake_event = wake_event
     _sleep_event = sleep_event
     _stop_event = stop_event
+    preload_live_mode_async()
 
 
 def set_ui_pip_minimized(minimized: bool) -> None:
@@ -126,6 +525,7 @@ def pop_ready_system_turn() -> Optional[Dict[str, Any]]:
 
 def clear_transient_system_turns_on_sleep() -> None:
     """Clears all queued system turns when AIDEN enters Full Sleep (active tasks are cancelled)."""
+    stop_live_mode(broadcast=True)
     with _system_mailbox_lock:
         _system_mailbox.clear()
 
@@ -217,6 +617,7 @@ def broadcast_state(
 
 async def broadcast_ui_tag_async(tag: str, connector: Optional[str] = None):
     """Directly pushes an active execution status tag to the Reply Window."""
+    update_live_task_ui_tag(tag)
     payload: Dict[str, Any] = {
         "type": "ui_tag",
         "tag": tag,
@@ -418,6 +819,14 @@ async def handle_connection(websocket: Any):
 
             elif msg_type == "clear_response":
                 print("🧹 [WS BRIDGE] Clear response received.")
+
+            elif msg_type == "live_start":
+                print("🎙️ [WS BRIDGE] Live start requested from HUD.")
+                start_live_mode()
+
+            elif msg_type == "live_stop":
+                print("🛑 [WS BRIDGE] Live stop requested from HUD.")
+                stop_live_mode(broadcast=False)
 
             elif msg_type == "get_consciousness_state":
                 req_id = data.get("requestId")

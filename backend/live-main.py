@@ -24,6 +24,7 @@ import sys
 import threading
 import uuid
 from pathlib import Path
+from typing import Callable, Optional
 
 # Ensure sibling backend modules (auth_manager, configuration) are importable
 # whether launched from repo root or from inside backend/.
@@ -51,7 +52,7 @@ OUTPUT_BLOCK_SIZE = 1024  # ~42 ms playback callback
 DEFAULT_MODEL = os.environ.get("GEMINI_LIVE_MODEL", "gemini-4-live")
 MAIN_WS_URL = os.environ.get("AIDEN_WS_URL", "ws://127.0.0.1:8765")
 
-CONSCIOUSNESS_TOOL = types.Tool(
+LIVE_TOOLS = types.Tool(
     function_declarations=[
         types.FunctionDeclaration(
             name="get_consciousness_state",
@@ -61,8 +62,67 @@ CONSCIOUSNESS_TOOL = types.Tool(
                 "focused window, open windows, currently playing media, and Aiden's mood/vibe."
             ),
             behavior=types.Behavior.NON_BLOCKING,
-        )
+        ),
+        types.FunctionDeclaration(
+            name="delegate_task",
+            description=(
+                "Delegates an action, search, or PC/service task to Aiden's supporting main agent, "
+                "which has full access to desktop apps, browser, files, screen vision, web search, "
+                "weather, location, system controls, YouTube, Spotify, Gmail, Calendar, Obsidian notes, "
+                "Antigravity coding/work mode, and interactive glass UI cards. "
+                "Only ONE delegated task can run at a time: returns status='started' immediately, or "
+                "busy=true if another task is already running. Progress and final completion signals "
+                "are pushed automatically into this conversation."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "request": types.Schema(
+                        type=types.Type.STRING,
+                        description=(
+                            "Clear, complete task instruction for the supporting agent, preserving every "
+                            "constraint the user specified (e.g., 'Find my projects folder on the PC, "
+                            "do not open it, just return its path')."
+                        ),
+                    )
+                },
+                required=["request"],
+            ),
+            behavior=types.Behavior.NON_BLOCKING,
+        ),
+        types.FunctionDeclaration(
+            name="check_task_progress",
+            description=(
+                "Checks whether a delegated task is currently active, what step it is on, "
+                "completed steps so far, elapsed time, and the final result if it just finished."
+            ),
+            behavior=types.Behavior.NON_BLOCKING,
+        ),
+        types.FunctionDeclaration(
+            name="stop_task",
+            description=(
+                "Stops and cancels the currently running delegated task (including any active "
+                "File Explorer hunt or Antigravity work job) without ending this live voice conversation."
+            ),
+            behavior=types.Behavior.NON_BLOCKING,
+        ),
     ]
+)
+
+SUPPORTING_AGENT_CAPABILITIES = (
+    "A supporting Aiden agent running directly on the user's PC has tools for the following capabilities "
+    "(accessible by calling `delegate_task` with a clear natural-language request):\n"
+    "- Apps & Websites: Launch or close installed desktop/Store apps, list installed apps, and open any website or URL (e.g., YouTube, Gmail, docs) in the browser.\n"
+    "- Screen Vision & Windows: Inspect active/open windows and visually look at the user's screen or a specific window to read text, code, errors, or UI.\n"
+    "- System Hardware Controls: Adjust system volume and display brightness, open Windows Settings pages (Wi-Fi, Bluetooth, Display, etc.), and trigger system power actions (lock, sleep, restart, shutdown).\n"
+    "- Live Web Search, Weather & Location: Grounded real-time web search for news/facts/docs, live weather forecasts with visual cards, and current GPS/Wi-Fi location.\n"
+    "- Media, YouTube & Spotify: Universal playback controls (play, pause, skip, previous, restart, currently playing), YouTube video search & visual walkthrough cards, and Spotify search/playlists/playback/shuffle/repeat/liking tracks.\n"
+    "- Gmail: List unread emails, search emails, read email contents, and draft/send emails.\n"
+    "- Google Calendar: View daily/weekly agenda, check schedule conflicts/availability, create events, and cancel events.\n"
+    "- Obsidian / Notes Vault: Find vaults, search/browse/read/edit/open markdown notes and wikilink graphs.\n"
+    "- Local Files (Privacy-First): Instant local file and folder search, deep multi-agent folder search, and opening, moving, copying, or trashing files/folders (metadata-only, never reads file contents).\n"
+    "- Antigravity Work Mode: Delegate complex multi-step coding, bug fixing, UI polishing, refactoring, scripts, or bulk PC work.\n"
+    "- Interactive Visual UI Cards: Display rich Liquid-Glass cards (checklists, calculators, comparisons, weather, calendar, Gmail, Spotify, YouTube, location map, volume/brightness sliders) on screen."
 )
 
 
@@ -126,8 +186,9 @@ def build_voice_system_instruction() -> str:
 
     voice_rules = [
         "VOICE STYLE: You are currently in a live real-time audio-to-audio voice conversation. Keep responses natural, conversational, punchy, and concise. Strictly NEVER use markdown, code fences, LaTeX, emojis, URLs, bullet symbols, em dashes, or special card tags because your reply is spoken aloud.",
-        "CONSCIOUSNESS TOOL: Use the `get_consciousness_state` tool whenever you need to know the current time or date, understand the user's PC environment (focused app, open windows, system vitals, playing media, or mood/vibe), or before requesting a task to be done where live context is relevant. Because tools run asynchronously without blocking our conversation, briefly let the user know you're checking if needed, and once the result comes back, proactively follow up with the answer naturally. Never guess the time, open apps, or what's playing. If the tool says Aiden's main backend isn't running or ANS is asleep, tell the user briefly instead of making up values.",
-        "CLARITY & MEMORY: Rely on [LONG TERM FACTS] and [PAST EPISODES] below and organically reference past topics when relevant. If a request is ambiguous, ask before guessing. Never claim to have executed tools, opened apps, searched the web, or read the screen beyond `get_consciousness_state`.",
+        "CONSCIOUSNESS TOOL: Use `get_consciousness_state` whenever you need the current time or date, want to understand the user's PC environment (focused app, open windows, system vitals, playing media, or mood/vibe), or before planning/delegating a task where live context is relevant. Never guess the time, open apps, or what's playing.",
+        "DELEGATION & TASK MANAGEMENT (`delegate_task`, `check_task_progress`, `stop_task`): For casual conversation, jokes, ideas, explanations, or memory recall, answer directly yourself without delegating. Whenever the user asks to perform ANY action or lookup listed under [SUPPORTING AGENT CAPABILITIES] (such as opening YouTube or an app, searching local files/folders, checking weather/news/email/calendar/Spotify, looking at the screen, adjusting volume/brightness, or running Antigravity work), call `delegate_task(request=...)` immediately, preserving every user constraint verbatim (e.g., 'don't open it, just find it'). ONLY ONE delegated task can run at a time: if `delegate_task` returns `busy: true`, tell the user you are still busy with the current task and ask if they want to stop it first. While a task runs, you may receive `[TASK PROGRESS]` updates and will always receive a `[TASK COMPLETED]` or `[TASK FAILED]` signal once finished — whenever `[TASK COMPLETED]` or `[TASK FAILED]` arrives, immediately tell the user the outcome concisely in natural speech (and mention if a visual card is on screen when relevant). Use `check_task_progress` whenever the user asks how a task is going or if anything is still running, and call `stop_task` immediately whenever the user asks to stop, cancel, or abort the active task. Never claim a task succeeded before `[TASK COMPLETED]` arrives.",
+        "CLARITY & MEMORY: Rely on [LONG TERM FACTS] and [PAST EPISODES] below and organically reference past topics when relevant. If a request is ambiguous, ask before delegating or guessing.",
         "IDENTITY & NAME: Any name recorded in [LONG TERM FACTS] ALWAYS supersedes generic, device-generated, or OEM profile names (e.g., 'User', 'Admin', 'Owner', 'PC', 'Desktop', 'HP'). If you don't know their real name yet, teasingly ask for it.",
     ]
 
@@ -142,7 +203,8 @@ def build_voice_system_instruction() -> str:
         prompt += "".join(f"- {rule}\n" for rule in extra_rules)
 
     prompt += (
-        f"\n\n[LONG TERM FACTS]\n{fresh_memory}\n\n"
+        f"\n\n[SUPPORTING AGENT CAPABILITIES]\n{SUPPORTING_AGENT_CAPABILITIES}\n\n"
+        f"[LONG TERM FACTS]\n{fresh_memory}\n\n"
         f"[PAST EPISODES]\n{recent_episodes}"
     )
     return prompt
@@ -160,7 +222,7 @@ def build_live_config(voice: str | None = None) -> types.LiveConnectConfig:
     return types.LiveConnectConfig(
         response_modalities=["AUDIO"],
         speech_config=speech_config,
-        tools=[CONSCIOUSNESS_TOOL],
+        tools=[LIVE_TOOLS],
         input_audio_transcription=types.AudioTranscriptionConfig(),
         output_audio_transcription=types.AudioTranscriptionConfig(),
         system_instruction=build_voice_system_instruction(),
@@ -168,7 +230,29 @@ def build_live_config(voice: str | None = None) -> types.LiveConnectConfig:
 
 
 async def fetch_ans_state_from_main(timeout: float = 1.5) -> dict:
-    """Queries the already-running main.py WebSocket bridge for the filtered ANS state."""
+    """Reads filtered ANS state directly from in-process RAM if available, else via main.py WS bridge."""
+    try:
+        import ans as _ans_mod
+        if _ans_mod.system_ans.should_run():
+            with _ans_mod.system_ans.lock:
+                st = _ans_mod.system_ans.state
+                snapshot = {
+                    "ok": True,
+                    "ans_active": True,
+                    "user": st.get("user_name", ""),
+                    "time": st.get("time_str", ""),
+                    "vitals": st.get("vitals_str", ""),
+                    "focus": st.get("focus_str", ""),
+                    "vibe": st.get("vibe_str", ""),
+                }
+                if st.get("open_windows_str"):
+                    snapshot["open_windows"] = st["open_windows_str"]
+                if st.get("media_str"):
+                    snapshot["media"] = st["media_str"]
+                return snapshot
+    except Exception:
+        pass
+
     req_id = str(uuid.uuid4())
     try:
         async with websockets.connect(MAIN_WS_URL, open_timeout=timeout, close_timeout=0.5) as ws:
@@ -194,6 +278,44 @@ async def fetch_ans_state_from_main(timeout: float = 1.5) -> dict:
         }
 
 
+def execute_delegated_task(request_text: str) -> dict:
+    """Queues a task into main.py's single-task manager via server.py and returns immediately (started or busy)."""
+    clean_req = (request_text or "").strip()
+    if not clean_req:
+        return {"ok": False, "error": "Delegated request cannot be empty."}
+
+    try:
+        import server as _server_mod
+    except Exception as e:
+        return {"ok": False, "error": f"Supporting Aiden backend is unavailable ({e})."}
+
+    if getattr(_server_mod, "_ws_server", None) is None:
+        return {
+            "ok": False,
+            "error": "Aiden's main agent backend is not running right now. Launch Aiden from the launcher to enable task delegation.",
+        }
+
+    return _server_mod.delegate_live_task(clean_req)
+
+
+def execute_check_task_progress() -> dict:
+    """Reads the current delegated task status/progress from server.py."""
+    try:
+        import server as _server_mod
+    except Exception as e:
+        return {"ok": False, "error": f"Supporting Aiden backend is unavailable ({e})."}
+    return _server_mod.get_live_task_progress()
+
+
+def execute_stop_task() -> dict:
+    """Cancels the active delegated task without stopping Live Mode."""
+    try:
+        import server as _server_mod
+    except Exception as e:
+        return {"ok": False, "error": f"Supporting Aiden backend is unavailable ({e})."}
+    return _server_mod.stop_active_live_task()
+
+
 async def _run_single_tool_call(session, fc, pending_tools: dict[str, asyncio.Task]) -> None:
     """Runs a single Gemini Live tool call asynchronously and schedules its response WHEN_IDLE."""
     try:
@@ -201,6 +323,17 @@ async def _run_single_tool_call(session, fc, pending_tools: dict[str, asyncio.Ta
             payload = await fetch_ans_state_from_main()
             status = "ok" if payload.get("ok") else "unavailable"
             print(f"\n[TOOL] get_consciousness_state() -> {status}", flush=True)
+        elif fc.name == "delegate_task":
+            req_text = str((fc.args or {}).get("request") or "").strip()
+            payload = execute_delegated_task(req_text)
+            tag = "busy" if payload.get("busy") else ("started" if payload.get("ok") else "failed")
+            print(f"\n[TOOL] delegate_task({req_text[:80]!r}) -> {tag}", flush=True)
+        elif fc.name == "check_task_progress":
+            payload = execute_check_task_progress()
+            print(f"\n[TOOL] check_task_progress() -> {payload.get('status', 'unknown')}", flush=True)
+        elif fc.name == "stop_task":
+            payload = execute_stop_task()
+            print(f"\n[TOOL] stop_task() -> stopped={payload.get('stopped')}", flush=True)
         else:
             print(f"\n[TOOL] unknown tool requested: {fc.name}", flush=True)
             payload = {"ok": False, "error": f"Unknown tool: {fc.name}"}
@@ -321,31 +454,87 @@ async def receive_live_audio(session, out_buffer: AudioOutputBuffer, stop_event:
             await asyncio.gather(*pending_tools.values(), return_exceptions=True)
 
 
-async def run_live_session(model: str, voice: str | None) -> None:
-    api_key = get_gemini_api_key()
-    if not api_key:
-        print(
-            "[ERROR] No Gemini API key found in Windows Credential Manager.\n"
-            "Open the AIDEN Launcher -> Connections -> Gemini API, paste your key, and click Save."
+def _emit_status(
+    status: str,
+    message: str = "",
+    status_cb: Optional[Callable[[str, str], None]] = None,
+) -> None:
+    """Emits status to an in-process callback (when hosted by server.py) or stdout."""
+    if status_cb is not None:
+        try:
+            status_cb(status, message)
+        except Exception:
+            pass
+    if message:
+        print(f"[LIVE_STATUS] {status}: {message}", flush=True)
+    else:
+        print(f"[LIVE_STATUS] {status}", flush=True)
+
+
+async def send_pushed_context(
+    session,
+    push_queue: asyncio.Queue[tuple[str, bool]],
+    stop_event: asyncio.Event,
+) -> None:
+    """Delivers pushed task progress and completion signals into the active Gemini Live session."""
+    while not stop_event.is_set():
+        try:
+            text, turn_complete = await asyncio.wait_for(push_queue.get(), timeout=0.25)
+        except asyncio.TimeoutError:
+            continue
+        if not text:
+            continue
+        try:
+            await session.send_client_content(
+                turns=types.Content(role="user", parts=[types.Part(text=text)]),
+                turn_complete=bool(turn_complete),
+            )
+            mode_lbl = "spoken" if turn_complete else "silent"
+            print(f"\n[LIVE PUSH ({mode_lbl})] {text[:90]}", flush=True)
+        except Exception as e:
+            print(f"\n[LIVE PUSH] Failed to send client content: {e}", flush=True)
+
+
+async def run_live_session(
+    model: str,
+    voice: str | None,
+    *,
+    client: Optional[genai.Client] = None,
+    stop_event: Optional[asyncio.Event] = None,
+    push_queue: Optional[asyncio.Queue[tuple[str, bool]]] = None,
+    status_cb: Optional[Callable[[str, str], None]] = None,
+) -> None:
+    if client is None:
+        api_key = get_gemini_api_key()
+        if not api_key:
+            err = (
+                "No Gemini API key found in Windows Credential Manager. "
+                "Open the AIDEN Launcher -> Connections -> Gemini API, paste your key, and click Save."
+            )
+            _emit_status("error", err, status_cb)
+            print(f"[ERROR] {err}", flush=True)
+            if status_cb is None:
+                sys.exit(1)
+            return
+
+        client = genai.Client(
+            api_key=api_key,
+            http_options={"api_version": "v1beta"},
         )
-        sys.exit(1)
 
-    print(f"[AIDEN Live] Connecting to {model} (voice={voice or 'default'})...")
+    _emit_status("connecting", "", status_cb)
+    print(f"[AIDEN Live] Connecting to {model} (voice={voice or 'default'})...", flush=True)
 
-    client = genai.Client(
-        api_key=api_key,
-        http_options={"api_version": "v1beta"},
-    )
     live_config = build_live_config(voice=voice)
 
     loop = asyncio.get_running_loop()
     mic_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=100)
     out_buffer = AudioOutputBuffer()
-    stop_event = asyncio.Event()
+    if stop_event is None:
+        stop_event = asyncio.Event()
 
     def mic_callback(indata, frames, time_info, status) -> None:
         if status:
-            # Drop noisy PortAudio warnings unless fatal
             pass
         raw = bytes(indata)
 
@@ -353,13 +542,21 @@ async def run_live_session(model: str, voice: str | None) -> None:
             if not mic_queue.full():
                 mic_queue.put_nowait(raw)
 
-        loop.call_soon_threadsafe(_enqueue)
+        try:
+            loop.call_soon_threadsafe(_enqueue)
+        except RuntimeError:
+            pass
 
     def speaker_callback(outdata, frames, time_info, status) -> None:
         needed_bytes = frames * CHANNELS * 2  # int16 = 2 bytes/sample
         outdata[:] = out_buffer.read(needed_bytes)
 
+    if stop_event.is_set():
+        return
+
     async with client.aio.live.connect(model=model, config=live_config) as session:
+        if stop_event.is_set():
+            return
         with (
             sd.RawInputStream(
                 samplerate=SEND_SAMPLE_RATE,
@@ -376,14 +573,19 @@ async def run_live_session(model: str, voice: str | None) -> None:
                 callback=speaker_callback,
             ),
         ):
-            print("[AIDEN Live] Connected! Speak into your mic. Press Ctrl+C to quit.")
-            print("[TIP] Use headphones for the cleanest echo-free barge-in test.\n")
+            _emit_status("listening", "", status_cb)
+            print("[AIDEN Live] Connected! Speak into your mic. Press Ctrl+C to quit.", flush=True)
+            print("[TIP] Use headphones for the cleanest echo-free barge-in test.\n", flush=True)
 
             send_task = asyncio.create_task(send_mic_audio(session, mic_queue, stop_event))
             recv_task = asyncio.create_task(receive_live_audio(session, out_buffer, stop_event))
+            stop_waiter = asyncio.create_task(stop_event.wait())
+            tasks = [send_task, recv_task, stop_waiter]
+            if push_queue is not None:
+                tasks.append(asyncio.create_task(send_pushed_context(session, push_queue, stop_event)))
 
             done, pending = await asyncio.wait(
-                [send_task, recv_task],
+                tasks,
                 return_when=asyncio.FIRST_COMPLETED,
             )
             stop_event.set()
@@ -393,9 +595,162 @@ async def run_live_session(model: str, voice: str | None) -> None:
 
             # Surface any exception from the task that finished first
             for task in done:
+                if task is stop_waiter:
+                    continue
                 exc = task.exception()
                 if exc and not isinstance(exc, asyncio.CancelledError):
                     raise exc
+
+
+class LiveSessionController:
+    """In-process pre-warmed controller for near-instant Gemini Live activation from server.py."""
+
+    def __init__(self, model: str = DEFAULT_MODEL, voice: Optional[str] = None) -> None:
+        self.model = model
+        self.voice = voice
+        self._lock = threading.Lock()
+        self._client: Optional[genai.Client] = None
+        self._cached_key: str = ""
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._stop_event: Optional[asyncio.Event] = None
+        self._push_queue: Optional[asyncio.Queue[tuple[str, bool]]] = None
+        self._thread: Optional[threading.Thread] = None
+        self._active_gen: int = 0
+
+    def push_context_message(self, text: str, turn_complete: bool = True) -> bool:
+        """Thread-safely pushes a task progress or completion message into the live Gemini session."""
+        with self._lock:
+            loop = self._loop
+            pq = self._push_queue
+        if loop is None or pq is None:
+            return False
+
+        def _enqueue() -> None:
+            try:
+                pq.put_nowait((text, bool(turn_complete)))
+            except asyncio.QueueFull:
+                pass
+
+        try:
+            loop.call_soon_threadsafe(_enqueue)
+            return True
+        except RuntimeError:
+            return False
+
+    def warm_up(self) -> None:
+        """Pre-initializes the genai.Client and PortAudio device table so first connect is instant."""
+        try:
+            key = get_gemini_api_key()
+            if key:
+                with self._lock:
+                    if key != self._cached_key or self._client is None:
+                        self._cached_key = key
+                        self._client = genai.Client(
+                            api_key=key,
+                            http_options={"api_version": "v1beta"},
+                        )
+            # Touch default device lookup once to warm PortAudio
+            _ = sd.default.device
+        except Exception as e:
+            print(f"[AIDEN Live] Warm-up notice: {e}", flush=True)
+
+    def _get_or_refresh_client(self) -> Optional[genai.Client]:
+        key = get_gemini_api_key()
+        if not key:
+            return None
+        with self._lock:
+            if key != self._cached_key or self._client is None:
+                self._cached_key = key
+                self._client = genai.Client(
+                    api_key=key,
+                    http_options={"api_version": "v1beta"},
+                )
+            return self._client
+
+    def start(self, status_cb: Optional[Callable[[str, str], None]] = None) -> None:
+        self.stop(notify=False)
+        with self._lock:
+            self._active_gen += 1
+            gen = self._active_gen
+
+        def _runner() -> None:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            stop_ev = asyncio.Event()
+            push_q: asyncio.Queue[tuple[str, bool]] = asyncio.Queue(maxsize=64)
+            with self._lock:
+                if gen != self._active_gen:
+                    loop.close()
+                    return
+                self._loop = loop
+                self._stop_event = stop_ev
+                self._push_queue = push_q
+
+            client = self._get_or_refresh_client()
+            if client is None:
+                err = "No Gemini API key found in Windows Credential Manager."
+                _emit_status("error", err, status_cb)
+                loop.close()
+                return
+
+            try:
+                loop.run_until_complete(
+                    run_live_session(
+                        model=self.model,
+                        voice=self.voice,
+                        client=client,
+                        stop_event=stop_ev,
+                        push_queue=push_q,
+                        status_cb=status_cb,
+                    )
+                )
+            except asyncio.CancelledError:
+                pass
+            except Exception as e:
+                with self._lock:
+                    still_active = (gen == self._active_gen)
+                if still_active and not stop_ev.is_set():
+                    _emit_status("error", str(e), status_cb)
+            finally:
+                with self._lock:
+                    still_active = (gen == self._active_gen)
+                    if still_active:
+                        self._loop = None
+                        self._stop_event = None
+                        self._push_queue = None
+                try:
+                    pending = asyncio.all_tasks(loop)
+                    for t in pending:
+                        t.cancel()
+                    if pending:
+                        loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+                except Exception:
+                    pass
+                loop.close()
+                if still_active:
+                    _emit_status("stopped", "", status_cb)
+
+        t = threading.Thread(target=_runner, daemon=True, name="AidenGeminiLive")
+        with self._lock:
+            self._thread = t
+        t.start()
+
+    def stop(self, notify: bool = True, status_cb: Optional[Callable[[str, str], None]] = None) -> None:
+        with self._lock:
+            self._active_gen += 1
+            loop = self._loop
+            stop_ev = self._stop_event
+            self._loop = None
+            self._stop_event = None
+            self._push_queue = None
+
+        if loop is not None and stop_ev is not None:
+            try:
+                loop.call_soon_threadsafe(stop_ev.set)
+            except RuntimeError:
+                pass
+        if notify:
+            _emit_status("stopped", "", status_cb)
 
 
 def main() -> None:
@@ -415,7 +770,12 @@ def main() -> None:
     try:
         asyncio.run(run_live_session(model=args.model, voice=args.voice))
     except KeyboardInterrupt:
-        print("\n[AIDEN Live] Session ended.")
+        _emit_status("stopped")
+        print("\n[AIDEN Live] Session ended.", flush=True)
+    except Exception as e:
+        _emit_status("error", str(e))
+        print(f"\n[AIDEN Live] Error: {e}", flush=True)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
