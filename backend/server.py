@@ -347,6 +347,23 @@ def reset_live_task_state(reason: str = "Live mode stopped.") -> None:
             _active_task["current_step"] = reason
 
 
+def _find_live_main_script() -> Optional[Path]:
+    """Resolves live-main.py in both dev source trees and frozen PyInstaller bundles."""
+    candidates = [
+        Path(__file__).resolve().parent / "live-main.py",
+    ]
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.insert(0, Path(meipass) / "live-main.py")
+        candidates.insert(1, Path(sys.executable).resolve().parent / "live-main.py")
+        candidates.insert(2, Path(sys.executable).resolve().parent / "_internal" / "live-main.py")
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
+
+
 def _ensure_live_controller() -> Optional[Any]:
     """Lazily loads backend/live-main.py once in-process and caches its LiveSessionController."""
     global _live_controller
@@ -354,9 +371,9 @@ def _ensure_live_controller() -> Optional[Any]:
         if _live_controller is not None:
             return _live_controller
 
-    script_path = Path(__file__).resolve().parent / "live-main.py"
-    if not script_path.exists():
-        print(f"⚠️ [LIVE] live-main.py not found at {script_path}")
+    script_path = _find_live_main_script()
+    if script_path is None:
+        print("⚠️ [LIVE] live-main.py not found in backend or frozen bundle.")
         return None
 
     try:

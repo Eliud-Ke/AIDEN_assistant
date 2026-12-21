@@ -454,6 +454,24 @@ async def receive_live_audio(session, out_buffer: AudioOutputBuffer, stop_event:
             await asyncio.gather(*pending_tools.values(), return_exceptions=True)
 
 
+def _format_live_error(exc: Exception) -> str:
+    """Converts raw SDK/WebSocket/PortAudio exceptions into concise, user-friendly HUD messages."""
+    raw = str(exc or "").strip()
+    low = raw.lower()
+    if "quota" in low or "resource_exhausted" in low or "429" in low:
+        return "Gemini Live quota exceeded. Check your Google AI plan or billing details."
+    if "api_key_invalid" in low or "api key not valid" in low or "401" in low or "403" in low or "permission" in low:
+        return "Gemini API key was rejected. Update it in AIDEN Launcher -> Connections -> Gemini API."
+    if "portaudio" in low or "audio" in low or "device" in low:
+        return f"Audio device error ({raw.splitlines()[0][:100]}). Check your default mic and speakers."
+    if "timed out" in low or "timeout" in low or "connectionclosed" in low or "getaddrinfo" in low or "network" in low:
+        return "Gemini Live connection lost or timed out. Check your internet and try again."
+    first_line = raw.splitlines()[0].strip() if raw else type(exc).__name__
+    if len(first_line) > 140:
+        first_line = first_line[:137] + "..."
+    return first_line or "Failed to connect to Gemini Live."
+
+
 def _emit_status(
     status: str,
     message: str = "",
@@ -688,11 +706,12 @@ class LiveSessionController:
 
             client = self._get_or_refresh_client()
             if client is None:
-                err = "No Gemini API key found in Windows Credential Manager."
+                err = "No Gemini API key saved. Add it in AIDEN Launcher -> Connections -> Gemini API."
                 _emit_status("error", err, status_cb)
                 loop.close()
                 return
 
+            errored = False
             try:
                 loop.run_until_complete(
                     run_live_session(
@@ -710,7 +729,8 @@ class LiveSessionController:
                 with self._lock:
                     still_active = (gen == self._active_gen)
                 if still_active and not stop_ev.is_set():
-                    _emit_status("error", str(e), status_cb)
+                    errored = True
+                    _emit_status("error", _format_live_error(e), status_cb)
             finally:
                 with self._lock:
                     still_active = (gen == self._active_gen)
@@ -727,7 +747,7 @@ class LiveSessionController:
                 except Exception:
                     pass
                 loop.close()
-                if still_active:
+                if still_active and not errored:
                     _emit_status("stopped", "", status_cb)
 
         t = threading.Thread(target=_runner, daemon=True, name="AidenGeminiLive")

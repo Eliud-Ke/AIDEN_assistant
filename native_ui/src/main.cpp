@@ -280,6 +280,17 @@ void processWsEvents(AppContext* app) {
             app->renderer.onLiveStatus("stopped");
         } else if (ev.type == "live_status") {
             app->renderer.onLiveStatus(ev.status);
+            if (ev.status == "error") {
+                bool wasSoftHidden = app->renderer.isSoftHidden();
+                std::string detail = ev.text.empty()
+                    ? "Could not connect to Gemini Live."
+                    : ev.text;
+                std::string errMsg = "**Gemini Live unavailable:** " + detail;
+                app->renderer.showErrorText(errMsg);
+                if (wasSoftHidden) {
+                    showCompletionToast(app, L"AIDEN Live · Attention", detail);
+                }
+            }
         } else if (ev.type == "live_return_to_listening") {
             app->renderer.returnToListeningPill();
         } else if (ev.type == "state") {
