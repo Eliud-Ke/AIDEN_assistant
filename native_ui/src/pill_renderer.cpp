@@ -57,6 +57,22 @@ struct ResponseCompCB {
 };
 static_assert(sizeof(ResponseCompCB) == 80, "ResponseCompCB must be 80 bytes");
 
+struct alignas(16) LiveGlowCB {
+    float canvasSize[2];
+    float pillCenter[2];
+    float pillHalfSize[2];
+    float cornerR;
+    float dpiScale;
+    float time;
+    float alpha;
+    float userLevel;
+    float aiLevel;
+    float clipTop;
+    float clipBot;
+    float pad[2];
+};
+static_assert(sizeof(LiveGlowCB) == 64, "LiveGlowCB must be 64 bytes");
+
 constexpr float kInputPillW = 492.0f;
 constexpr float kInputLivePillW = 340.0f;
 constexpr float kInputPillH = 60.0f;
@@ -214,12 +230,15 @@ void PillRenderer::shutdown() {
 
     m_backbufferRTV.Reset();
     m_backbufferTex.Reset();
+    m_responseLayerRTV.Reset();
     m_swapChain.Reset();
+    m_cbLiveGlow.Reset();
     m_cbResponseComp.Reset();
     m_cbGlass.Reset();
     m_cbBlur.Reset();
     m_linearClampSampler.Reset();
     m_premulBlendState.Reset();
+    m_psLiveGlow.Reset();
     m_psFloatingPill.Reset();
     m_psResponseComp.Reset();
     m_psLiquidGlass.Reset();
@@ -281,13 +300,14 @@ bool PillRenderer::createDeviceAndShaders() {
         return SUCCEEDED(res) && blob != nullptr;
     };
 
-    ComPtr<ID3DBlob> vsBlob, psDownBlob, psUpBlob, psGlassBlob, psRespCompBlob, psFloatingPillBlob;
+    ComPtr<ID3DBlob> vsBlob, psDownBlob, psUpBlob, psGlassBlob, psRespCompBlob, psFloatingPillBlob, psLiveGlowBlob;
     if (!compileShader("VS_Fullscreen", "vs_5_0", vsBlob)) return false;
     if (!compileShader("PS_GaussianH", "ps_5_0", psDownBlob)) return false;
     if (!compileShader("PS_GaussianV", "ps_5_0", psUpBlob)) return false;
     if (!compileShader("PS_LiquidGlass", "ps_5_0", psGlassBlob)) return false;
     if (!compileShader("PS_ResponseComposite", "ps_5_0", psRespCompBlob)) return false;
     if (!compileShader("PS_FloatingCommandPill", "ps_5_0", psFloatingPillBlob)) return false;
+    if (!compileShader("PS_GeminiLiveGlow", "ps_5_0", psLiveGlowBlob)) return false;
 
     if (FAILED(m_d3dDevice->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_vsFullscreen))) return false;
     if (FAILED(m_d3dDevice->CreatePixelShader(psDownBlob->GetBufferPointer(), psDownBlob->GetBufferSize(), nullptr, &m_psKawaseDown))) return false;
@@ -295,6 +315,7 @@ bool PillRenderer::createDeviceAndShaders() {
     if (FAILED(m_d3dDevice->CreatePixelShader(psGlassBlob->GetBufferPointer(), psGlassBlob->GetBufferSize(), nullptr, &m_psLiquidGlass))) return false;
     if (FAILED(m_d3dDevice->CreatePixelShader(psRespCompBlob->GetBufferPointer(), psRespCompBlob->GetBufferSize(), nullptr, &m_psResponseComp))) return false;
     if (FAILED(m_d3dDevice->CreatePixelShader(psFloatingPillBlob->GetBufferPointer(), psFloatingPillBlob->GetBufferSize(), nullptr, &m_psFloatingPill))) return false;
+    if (FAILED(m_d3dDevice->CreatePixelShader(psLiveGlowBlob->GetBufferPointer(), psLiveGlowBlob->GetBufferSize(), nullptr, &m_psLiveGlow))) return false;
 
     D3D11_BLEND_DESC blendDesc{};
     blendDesc.RenderTarget[0].BlendEnable = TRUE;
@@ -328,6 +349,9 @@ bool PillRenderer::createDeviceAndShaders() {
 
     cbDesc.ByteWidth = sizeof(ResponseCompCB);
     if (FAILED(m_d3dDevice->CreateBuffer(&cbDesc, nullptr, &m_cbResponseComp))) return false;
+
+    cbDesc.ByteWidth = sizeof(LiveGlowCB);
+    if (FAILED(m_d3dDevice->CreateBuffer(&cbDesc, nullptr, &m_cbLiveGlow))) return false;
 
     // Direct2D 1.1 device & context
     D2D1_FACTORY_OPTIONS d2dOpts{};
@@ -606,6 +630,7 @@ bool PillRenderer::createSwapChainAndTargets(UINT physW, UINT physH) {
 
     // Offscreen response text layer (for subtle top/bottom edge blur & blurring behind floating glass pill)
     m_responseLayerBitmap.Reset();
+    m_responseLayerRTV.Reset();
     m_responseLayerSRV.Reset();
     m_responseLayerTex.Reset();
     D3D11_TEXTURE2D_DESC respDesc{};
@@ -618,6 +643,7 @@ bool PillRenderer::createSwapChainAndTargets(UINT physW, UINT physH) {
     respDesc.Usage = D3D11_USAGE_DEFAULT;
     respDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     if (FAILED(m_d3dDevice->CreateTexture2D(&respDesc, nullptr, &m_responseLayerTex))) return false;
+    if (FAILED(m_d3dDevice->CreateRenderTargetView(m_responseLayerTex.Get(), nullptr, &m_responseLayerRTV))) return false;
     if (FAILED(m_d3dDevice->CreateShaderResourceView(m_responseLayerTex.Get(), nullptr, &m_responseLayerSRV))) return false;
     ComPtr<IDXGISurface> respSurface;
     if (FAILED(m_responseLayerTex.As(&respSurface))) return false;
@@ -2235,13 +2261,36 @@ void PillRenderer::renderResponseAndFloatingGlass(float pillW, float pillH, floa
     float viewportTop = pillTop + kResponseTopPad;
     float viewportBottom = std::max(viewportTop + 20.0f, pillTop + pillH - kResponseBottomPad);
 
-    // 1. Render structured Markdown + dedicated native cards + inline A2UI widgets + inline follow-up bar
+    // 1. Pre-clear response layer RTV and render volumetric blurry HLSL Gemini glow for expanded follow-up pill
+    float clipTop = pillTop + 4.0f;
+    float clipBot = pillTop + pillH - 4.0f;
+    float liveAmtPre = std::clamp(m_liveBlend.value, 0.0f, 1.0f);
+    float listenAlphaPre = std::clamp((liveAmtPre - 0.12f) / 0.88f, 0.0f, 1.0f);
+
+    if (m_responseLayerRTV) {
+        float clearZero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        m_d3dContext->ClearRenderTargetView(m_responseLayerRTV.Get(), clearZero);
+        if (listenAlphaPre > 0.01f) {
+            float baseBarW = std::min(kFollowupPillW, std::max(120.0f, pillW - kResponseSidePad * 2.0f));
+            float liveW = std::min(kFollowupLivePillW, baseBarW);
+            float barW = baseBarW + (liveW - baseBarW) * liveAmtPre;
+            float barH = targetFollowupPillH();
+            float barR = std::min(barH * 0.5f, 25.0f);
+            float barLeft = pillLeft + (pillW - barW) * 0.5f;
+            float barTop = viewportTop - m_responseScrollY + followupSectionOffsetY();
+            if (barTop < clipBot + 16.0f && (barTop + barH) > clipTop - 16.0f) {
+                renderLiveGlowPass(m_responseLayerRTV.Get(), barLeft, barTop, barW, barH, barR, listenAlphaPre, clipTop, clipBot);
+            }
+        }
+    }
+
+    // 2. Render structured Markdown + dedicated native cards + inline A2UI widgets + inline follow-up bar
     m_d2dContext->SetTarget(m_responseLayerBitmap.Get());
     m_d2dContext->BeginDraw();
-    m_d2dContext->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    if (!m_responseLayerRTV) {
+        m_d2dContext->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    }
     {
-        float clipTop = pillTop + 4.0f;
-        float clipBot = pillTop + pillH - 4.0f;
         m_d2dContext->PushAxisAlignedClip(
             D2D1::RectF(pillLeft + 6.0f, clipTop, pillLeft + pillW - 6.0f, clipBot),
             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE
@@ -2304,11 +2353,8 @@ void PillRenderer::renderResponseAndFloatingGlass(float pillW, float pillH, floa
             m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.065f + 0.02f * liveAmt));
             m_d2dContext->FillRoundedRectangle(barRR, m_brush.Get());
 
-            // Gemini-style animated wavy glow along the bottom edge of the pill
+            // Volumetric blurry Gemini bottom glow is rendered by PS_GeminiLiveGlow directly beneath D2D text
             float listenAlpha = std::clamp((liveAmt - 0.12f) / 0.88f, 0.0f, 1.0f);
-            if (listenAlpha > 0.01f) {
-                drawGeminiBottomWave(barLeft, barTop, barW, barH, barR, listenAlpha);
-            }
 
             m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f + 0.05f * liveAmt));
             m_d2dContext->DrawRoundedRectangle(barRR, m_brush.Get(), 1.0f);
@@ -2496,7 +2542,14 @@ void PillRenderer::onLiveStatus(const std::string& status) {
         m_liveBlend.target = 0.0f;
         m_hoverLiveBtn = false;
         m_liveStatusLabel = L"Connecting...";
+        m_liveUserTarget = 0.0f;
+        m_liveAiTarget = 0.0f;
     }
+}
+
+void PillRenderer::setLiveAudioLevels(float userLevel, float aiLevel) {
+    m_liveUserTarget = std::clamp(userLevel, 0.0f, 1.0f);
+    m_liveAiTarget = std::clamp(aiLevel, 0.0f, 1.0f);
 }
 
 bool PillRenderer::consumeLiveToggle(bool& outWantLive) {
@@ -2653,87 +2706,62 @@ void PillRenderer::drawCmdActionButton(float barLeft, float barTop, float barW, 
     }
 }
 
-void PillRenderer::drawGeminiBottomWave(float left, float top, float w, float h, float cornerR, float alpha) {
-    if (alpha <= 0.01f || w < 20.0f || h < 20.0f) return;
+void PillRenderer::renderLiveGlowPass(
+    ID3D11RenderTargetView* targetRTV,
+    float left,
+    float top,
+    float w,
+    float h,
+    float cornerR,
+    float alpha,
+    float clipTop,
+    float clipBot
+) {
+    if (!targetRTV || !m_psLiveGlow || !m_cbLiveGlow || !m_premulBlendState) return;
+    if (alpha <= 0.005f || w < 10.0f || h < 10.0f) return;
 
-    ComPtr<ID2D1RoundedRectangleGeometry> clipGeom;
-    D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
-        D2D1::RectF(left + 0.5f, top + 0.5f, left + w - 0.5f, top + h - 0.5f),
-        std::max(0.0f, cornerR - 0.5f),
-        std::max(0.0f, cornerR - 0.5f)
-    );
-    if (FAILED(m_d2dFactory->CreateRoundedRectangleGeometry(rr, &clipGeom)) || !clipGeom) return;
+    D3D11_VIEWPORT vp{};
+    vp.Width = (float)m_canvasPhysW;
+    vp.Height = (float)m_canvasPhysH;
+    vp.MaxDepth = 1.0f;
 
-    m_d2dContext->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clipGeom.Get()), nullptr);
+    m_d3dContext->OMSetRenderTargets(1, &targetRTV, nullptr);
+    m_d3dContext->RSSetViewports(1, &vp);
+    m_d3dContext->OMSetBlendState(m_premulBlendState.Get(), nullptr, 0xFFFFFFFF);
 
-    float bottom = top + h;
-    float t = m_elapsedTime;
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (SUCCEEDED(m_d3dContext->Map(m_cbLiveGlow.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        auto* cb = static_cast<LiveGlowCB*>(mapped.pData);
+        cb->canvasSize[0] = (float)m_canvasPhysW;
+        cb->canvasSize[1] = (float)m_canvasPhysH;
+        cb->pillCenter[0] = (left + w * 0.5f) * m_dpiScale;
+        cb->pillCenter[1] = (top + h * 0.5f) * m_dpiScale;
+        cb->pillHalfSize[0] = (w * 0.5f) * m_dpiScale;
+        cb->pillHalfSize[1] = (h * 0.5f) * m_dpiScale;
+        cb->cornerR = cornerR * m_dpiScale;
+        cb->dpiScale = m_dpiScale;
+        cb->time = m_elapsedTime;
+        cb->alpha = std::clamp(alpha, 0.0f, 1.0f);
+        cb->userLevel = m_liveUserLevel;
+        cb->aiLevel = m_liveAiLevel;
+        cb->clipTop = clipTop * m_dpiScale;
+        cb->clipBot = clipBot * m_dpiScale;
+        cb->pad[0] = 0.0f;
+        cb->pad[1] = 0.0f;
+        m_d3dContext->Unmap(m_cbLiveGlow.Get(), 0);
+    }
 
-    auto drawWaveLayer = [&](float baseHeight, float amp1, float amp2, float speed1, float speed2,
-                             const D2D1_GRADIENT_STOP* stops, UINT32 stopCount, float layerAlpha) {
-        constexpr int kSamples = 40;
-        ComPtr<ID2D1PathGeometry> waveGeom;
-        if (FAILED(m_d2dFactory->CreatePathGeometry(&waveGeom))) return;
-        ComPtr<ID2D1GeometrySink> sink;
-        if (FAILED(waveGeom->Open(&sink))) return;
+    ID3D11Buffer* cbs[] = { m_cbLiveGlow.Get() };
+    m_d3dContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    m_d3dContext->IASetInputLayout(nullptr);
+    m_d3dContext->VSSetShader(m_vsFullscreen.Get(), nullptr, 0);
+    m_d3dContext->PSSetShader(m_psLiveGlow.Get(), nullptr, 0);
+    m_d3dContext->PSSetConstantBuffers(0, 1, cbs);
+    m_d3dContext->Draw(3, 0);
 
-        sink->BeginFigure(D2D1::Point2F(left - 2.0f, bottom + 2.0f), D2D1_FIGURE_BEGIN_FILLED);
-        for (int i = 0; i <= kSamples; ++i) {
-            float u = (float)i / (float)kSamples;
-            float x = left + u * w;
-            // Gently curve upward near both left/right ends to hug the capsule corners like Gemini Live
-            float edge = std::fabs(u - 0.5f) * 2.0f;
-            float cornerLift = edge * edge * edge * (h * 0.44f);
-            float swell = std::sin(u * 6.28318f * 1.15f + t * speed1) * amp1
-                        + std::cos(u * 6.28318f * 2.10f - t * speed2) * amp2;
-            float y = bottom - (baseHeight + cornerLift + swell);
-            sink->AddLine(D2D1::Point2F(x, y));
-        }
-        sink->AddLine(D2D1::Point2F(left + w + 2.0f, bottom + 2.0f));
-        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-        sink->Close();
-
-        ComPtr<ID2D1GradientStopCollection> stopColl;
-        if (SUCCEEDED(m_d2dContext->CreateGradientStopCollection(stops, stopCount, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, &stopColl))) {
-            ComPtr<ID2D1LinearGradientBrush> gradBrush;
-            if (SUCCEEDED(m_d2dContext->CreateLinearGradientBrush(
-                    D2D1::LinearGradientBrushProperties(
-                        D2D1::Point2F(left + w * 0.5f, bottom - (baseHeight + h * 0.36f)),
-                        D2D1::Point2F(left + w * 0.5f, bottom)
-                    ),
-                    stopColl.Get(),
-                    &gradBrush))) {
-                gradBrush->SetOpacity(alpha * layerAlpha);
-                m_d2dContext->FillGeometry(waveGeom.Get(), gradBrush.Get());
-            }
-        }
-    };
-
-    // Layer 1: Wide soft royal-blue atmospheric halo wave
-    D2D1_GRADIENT_STOP outerStops[3] = {
-        { 0.00f, D2D1::ColorF(0.14f, 0.38f, 0.98f, 0.0f) },
-        { 0.52f, D2D1::ColorF(0.18f, 0.50f, 1.00f, 0.42f) },
-        { 1.00f, D2D1::ColorF(0.32f, 0.72f, 1.00f, 0.72f) },
-    };
-    drawWaveLayer(h * 0.36f, 4.5f, 2.5f, 2.1f, 3.0f, outerStops, 3, 0.92f);
-
-    // Layer 2: Mid cyan-blue flowing ribbon wave
-    D2D1_GRADIENT_STOP midStops[3] = {
-        { 0.00f, D2D1::ColorF(0.20f, 0.55f, 1.00f, 0.0f) },
-        { 0.45f, D2D1::ColorF(0.25f, 0.65f, 1.00f, 0.58f) },
-        { 1.00f, D2D1::ColorF(0.68f, 0.90f, 1.00f, 0.88f) },
-    };
-    drawWaveLayer(h * 0.20f, 3.4f, 2.2f, -2.8f, 2.2f, midStops, 3, 0.95f);
-
-    // Layer 3: Crisp luminous ice-white bottom core glow
-    D2D1_GRADIENT_STOP coreStops[3] = {
-        { 0.00f, D2D1::ColorF(0.42f, 0.78f, 1.00f, 0.0f) },
-        { 0.55f, D2D1::ColorF(0.72f, 0.92f, 1.00f, 0.62f) },
-        { 1.00f, D2D1::ColorF(0.92f, 0.98f, 1.00f, 0.92f) },
-    };
-    drawWaveLayer(h * 0.09f, 2.2f, 1.4f, 3.4f, -2.6f, coreStops, 3, 0.92f);
-
-    m_d2dContext->PopLayer();
+    m_d3dContext->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    ID3D11RenderTargetView* nullRTV[] = { nullptr };
+    m_d3dContext->OMSetRenderTargets(1, nullRTV, nullptr);
 }
 
 void PillRenderer::drawListeningLabel(float leftX, float centerY, float alpha) {
@@ -2885,7 +2913,6 @@ void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, floa
             drawInputBar(pillLeft, pillTop, pillW, pillH, L"Ask Aiden", typingAlpha);
         }
         if (listenAlpha > 0.01f) {
-            drawGeminiBottomWave(pillLeft, pillTop, pillW, pillH, cornerR, listenAlpha);
             drawListeningLabel(pillLeft + 30.0f, pillTop + pillH * 0.5f, listenAlpha);
         }
         drawCmdActionButton(pillLeft, pillTop, pillW, pillH, opacity * inputReveal, m_hoverLiveBtn);
@@ -2895,9 +2922,6 @@ void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, floa
     // 2. THINKING PHASE (Apple Constellation Spinner + Connector Icons + Status)
     // -------------------------------------------------------------------------
     if (m_phase == PillPhase::Thinking) {
-        if (m_liveMode && m_liveBlend.value > 0.05f) {
-            drawGeminiBottomWave(pillLeft, pillTop, pillW, pillH, cornerR, opacity * std::clamp(m_liveBlend.value, 0.0f, 1.0f) * 0.65f);
-        }
         float centerY = pillTop + pillH * 0.5f;
         float iconCX = pillLeft + 27.0f;
 
@@ -3064,6 +3088,16 @@ bool PillRenderer::tickAndRender() {
     m_responseFade.step(dt, 260.0f, 24.0f);
     m_liveBlend.step(dt, 310.0f, 26.0f);
 
+    // Smooth dual user/AI voice levels at 60/120Hz (fast attack, silky release)
+    float uTarget = m_liveMode ? m_liveUserTarget : 0.0f;
+    float aTarget = m_liveMode ? m_liveAiTarget : 0.0f;
+    float uRate = (uTarget > m_liveUserLevel) ? 20.0f : 6.5f;
+    float aRate = (aTarget > m_liveAiLevel) ? 20.0f : 6.5f;
+    m_liveUserLevel += (uTarget - m_liveUserLevel) * std::min(1.0f, dt * uRate);
+    m_liveAiLevel += (aTarget - m_liveAiLevel) * std::min(1.0f, dt * aRate);
+    if (m_liveUserLevel < 0.002f) m_liveUserLevel = 0.0f;
+    if (m_liveAiLevel < 0.002f) m_liveAiLevel = 0.0f;
+
     // Ensure capsule/sphere corner radius never lags behind shrinking width/height on hide
     if (m_phase == PillPhase::Hidden) {
         m_cornerR.value = std::min(m_pillW.value, m_pillH.value) * 0.5f;
@@ -3103,21 +3137,51 @@ bool PillRenderer::tickAndRender() {
     updateWindowPlacement(spanW, spanH);
 
     // 1. D3D11 Refractive Liquid Glass pass (outer bubble)
+    float clampedOpacity = std::clamp(m_opacity.value, 0.0f, 1.0f);
     renderGlassPass(
         m_pillW.value,
         m_pillH.value,
         m_cornerR.value,
-        std::clamp(m_opacity.value, 0.0f, 1.0f),
+        clampedOpacity,
         std::clamp(m_thinkingBlend.value, 0.0f, 1.0f),
         followup
     );
+
+    // 1b. Volumetric blurry audio-reactive Gemini Live glow (for minimized Input & Thinking pills)
+    if (m_phase == PillPhase::Input || m_phase == PillPhase::Thinking) {
+        float liveAmt = std::clamp(m_liveBlend.value, 0.0f, 1.0f);
+        if (liveAmt > 0.02f) {
+            float pillLeft = (kCanvasLogicalW - m_pillW.value) * 0.5f;
+            float pillTop = kShadowPadLogical + std::max(0.0f, (kInputPillH - m_pillH.value) * 0.5f);
+            float glowAlpha = clampedOpacity * liveAmt;
+            if (m_phase == PillPhase::Input) {
+                float inputReveal = std::clamp((m_pillW.value - 140.0f) / 140.0f, 0.0f, 1.0f);
+                glowAlpha *= inputReveal * std::clamp((liveAmt - 0.10f) / 0.90f, 0.0f, 1.0f);
+            } else {
+                glowAlpha *= 0.72f;
+            }
+            if (glowAlpha > 0.01f) {
+                renderLiveGlowPass(
+                    m_backbufferRTV.Get(),
+                    pillLeft,
+                    pillTop,
+                    m_pillW.value,
+                    m_pillH.value,
+                    m_cornerR.value,
+                    glowAlpha,
+                    0.0f,
+                    kCanvasLogicalH
+                );
+            }
+        }
+    }
 
     // 2. Response text top/bottom edge blur + floating frosted internal command pill pass
     renderResponseAndFloatingGlass(
         m_pillW.value,
         m_pillH.value,
         m_cornerR.value,
-        std::clamp(m_opacity.value, 0.0f, 1.0f),
+        clampedOpacity,
         followup
     );
 
@@ -3126,7 +3190,7 @@ bool PillRenderer::tickAndRender() {
         m_pillW.value,
         m_pillH.value,
         m_cornerR.value,
-        std::clamp(m_opacity.value, 0.0f, 1.0f),
+        clampedOpacity,
         followup
     );
 

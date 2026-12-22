@@ -67,6 +67,8 @@ struct WsIncomingEvent {
     std::string cardType;   // dedicated native card type for ui_card
     std::string cardJson;   // raw JSON object for ui_card
     std::string status;     // live_status: connecting | listening | stopped | error
+    float userLevel = 0.0f; // live_audio_level: user mic RMS [0..1]
+    float aiLevel = 0.0f;   // live_audio_level: AI speaker RMS [0..1]
     bool isAwake = false;
     bool hasIsAwake = false;
     bool backendOnline = true;

@@ -291,6 +291,8 @@ void processWsEvents(AppContext* app) {
                     showCompletionToast(app, L"AIDEN Live · Attention", detail);
                 }
             }
+        } else if (ev.type == "live_audio_level") {
+            app->renderer.setLiveAudioLevels(ev.userLevel, ev.aiLevel);
         } else if (ev.type == "live_return_to_listening") {
             app->renderer.returnToListeningPill();
         } else if (ev.type == "state") {

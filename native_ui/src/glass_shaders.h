@@ -378,4 +378,113 @@ float4 PS_FloatingCommandPill(VSOut input) : SV_Target {
     float4 pillCol = float4(glassRGB * innerMask, innerMask);
     return pillCol * outerMask;
 }
+
+// -----------------------------------------------------------------------------
+// Volumetric Blurry Audio-Reactive Gemini Live Bottom Glow
+// Pure analytic Gaussian light field hugging the rounded pill's bottom curve
+// (zero rigid polygon ribbons, zero banding, ~0.05ms GPU cost).
+// Reacts smoothly to both User mic voice (sky-cyan) and AI voice (royal-blue/ice-white).
+// -----------------------------------------------------------------------------
+cbuffer LiveGlowParams : register(b0) {
+    float2 gLgCanvasSize;
+    float2 gLgPillCenter;
+    float2 gLgPillHalfSize;
+    float  gLgCornerR;
+    float  gLgDpiScale;
+    float  gLgTime;
+    float  gLgAlpha;
+    float  gLgUserLevel;
+    float  gLgAiLevel;
+    float  gLgClipTop;
+    float  gLgClipBot;
+    float2 gLgPad;
+};
+
+float4 PS_GeminiLiveGlow(VSOut input) : SV_Target {
+    if (gLgAlpha <= 0.002 || gLgPillHalfSize.x <= 1.0 || gLgPillHalfSize.y <= 1.0) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+
+    float2 px = input.uv * gLgCanvasSize;
+    if (px.y < gLgClipTop || px.y > gLgClipBot) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+
+    float2 p = px - gLgPillCenter;
+    float  r = min(gLgCornerR, min(gLgPillHalfSize.x, gLgPillHalfSize.y));
+    float  d = sdRoundedBox(p, gLgPillHalfSize, r);
+    float  aa = max(1.0, 1.15 * gLgDpiScale);
+    float  pillMask = 1.0 - smoothstep(-aa * 0.65, aa * 0.65, d);
+    if (pillMask <= 0.001) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+
+    // Normalized pill coords: xNorm in [-1..1], yFromBottom = 0 at bottom edge -> 1 at top edge
+    float  xNorm = p.x / max(gLgPillHalfSize.x, 1.0);
+    float  yFromBottom = saturate((gLgPillHalfSize.y - p.y) / max(gLgPillHalfSize.y * 2.0, 1.0));
+
+    float  userLvl = saturate(gLgUserLevel);
+    float  aiLvl   = saturate(gLgAiLevel);
+    float  energy  = saturate(max(userLvl, aiLvl));
+    float  t       = gLgTime;
+
+    // Gentle upward wrap near both rounded capsule ends (classic Gemini bottom-bar curve)
+    float  absX = abs(xNorm);
+    float  cornerWrap = pow(absX, 2.3) * (0.28 + 0.14 * energy);
+
+    // Three softly drifting organic Gaussian light clouds along the bottom rim
+    float  lobe1X = xNorm - (0.36 * sin(t * 1.15));
+    float  lobe2X = xNorm + (0.42 * cos(t * 0.92 + 1.1));
+    float  lobe3X = xNorm - (0.24 * sin(t * 1.75 - 0.8));
+
+    float  waveDrift = 0.055 * sin(xNorm * 3.2 + t * 2.1)
+                     + 0.035 * cos(xNorm * 5.4 - t * 2.7);
+    float  yEff = max(0.0, yFromBottom - cornerWrap - waveDrift * (0.65 + 0.85 * energy));
+
+    // Broad atmospheric blue halo (expands upward organically as user/AI speaks)
+    float  sigmaWide = 0.34 + 0.24 * energy;
+    float  haloY = exp(-(yEff * yEff) / max(sigmaWide * sigmaWide, 0.01));
+    float  haloLobes = 0.68
+                     + 0.22 * exp(-(lobe1X * lobe1X) / 0.38)
+                     + 0.20 * exp(-(lobe2X * lobe2X) / 0.42);
+    float  wideGlow = saturate(haloY * haloLobes);
+
+    // Mid diffused luminous cyan-blue body
+    float  sigmaMid = 0.17 + 0.15 * energy;
+    float  midY = exp(-(yEff * yEff) / max(sigmaMid * sigmaMid, 0.005));
+    float  midLobes = 0.62
+                    + 0.30 * exp(-(lobe2X * lobe2X) / 0.28)
+                    + 0.24 * exp(-(lobe3X * lobe3X) / 0.22) * (0.55 + 0.65 * energy);
+    float  midGlow = saturate(midY * midLobes);
+
+    // Soft bright ice-white core kissing the bottom edge (intensifies with voice)
+    float  sigmaCore = 0.075 + 0.055 * energy;
+    float  coreY = exp(-(yEff * yEff) / max(sigmaCore * sigmaCore, 0.002));
+    float  coreGlow = saturate(coreY * (0.72 + 0.28 * exp(-(lobe1X * lobe1X) / 0.50)));
+
+    // Subtle color personality:
+    // - Idle: velvety Gemini royal blue -> soft sky cyan -> ice white
+    // - User speaking: brighter crisp sky-cyan tint
+    // - AI speaking: richer electric royal-blue / soft periwinkle-violet bloom
+    float  aiBias = saturate(aiLvl / max(aiLvl + userLvl + 0.05, 0.05));
+    float  userBias = saturate(userLvl / max(aiLvl + userLvl + 0.05, 0.05));
+
+    float3 deepBlue = lerp(float3(0.08, 0.36, 0.98), float3(0.22, 0.34, 1.00), aiBias * 0.65);
+    float3 midCyan  = lerp(float3(0.24, 0.64, 1.00), float3(0.32, 0.84, 1.00), userBias * 0.70);
+    midCyan = lerp(midCyan, float3(0.44, 0.62, 1.00), aiBias * 0.45);
+    float3 iceWhite = float3(0.88, 0.96, 1.00);
+
+    float3 glowRGB = deepBlue * (wideGlow * (0.62 + 0.35 * energy))
+                   + midCyan  * (midGlow  * (0.56 + 0.42 * energy))
+                   + iceWhite * (coreGlow * (0.48 + 0.45 * energy));
+
+    float  glowAlpha = saturate((wideGlow * 0.56 + midGlow * 0.42 + coreGlow * 0.38) * (0.82 + 0.26 * energy));
+    glowAlpha *= pillMask * gLgAlpha;
+
+    // Micro-dither to keep smooth gradients completely free of 8-bit banding
+    float grain = (hash12(px + gLgTime * 13.0) - 0.5) * 0.005;
+    glowRGB = saturate(glowRGB + grain);
+
+    return float4(glowRGB * glowAlpha, glowAlpha);
+}
 )HLSL";

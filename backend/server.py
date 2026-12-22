@@ -410,6 +410,14 @@ def _on_live_status(status: str, message: str = "") -> None:
     broadcast_event(ev)
 
 
+def _on_live_audio_level(user_level: float, ai_level: float) -> None:
+    broadcast_event({
+        "type": "live_audio_level",
+        "user": round(float(user_level), 3),
+        "ai": round(float(ai_level), 3),
+    })
+
+
 def stop_live_mode(broadcast: bool = True) -> None:
     """Immediately stops the active in-process Gemini Live session."""
     reset_live_task_state("Live mode stopped.")
@@ -429,7 +437,7 @@ def start_live_mode() -> None:
         if ctrl is None:
             _on_live_status("error", "Failed to initialize Gemini Live module.")
             return
-        ctrl.start(status_cb=_on_live_status)
+        ctrl.start(status_cb=_on_live_status, audio_level_cb=_on_live_audio_level)
 
     threading.Thread(target=_launch, daemon=True, name="AidenLiveStart").start()
 

@@ -45,6 +45,7 @@ public:
     void showErrorText(const std::string& utf8Error);
     void setBackendConnected(bool connected);
     void onLiveStatus(const std::string& status);
+    void setLiveAudioLevels(float userLevel, float aiLevel);
     void returnToListeningPill();
     bool consumeLiveToggle(bool& outWantLive);
     bool isLiveMode() const { return m_liveMode; }
@@ -98,8 +99,8 @@ private:
     void drawLiveWaveformIcon(float cx, float cy, float scale, float alpha);
     void drawKeyboardIcon(float cx, float cy, float scale, float alpha);
     void drawCmdActionButton(float barLeft, float barTop, float barW, float barH, float alpha, bool hover);
-    void drawGeminiBottomWave(float left, float top, float w, float h, float cornerR, float alpha);
     void drawListeningLabel(float leftX, float centerY, float alpha);
+    void renderLiveGlowPass(ID3D11RenderTargetView* targetRTV, float left, float top, float w, float h, float cornerR, float alpha, float clipTop, float clipBot);
     std::string pickNextPolishTag();
     void revealBufferedResponse();
 
@@ -157,11 +158,13 @@ private:
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psLiquidGlass;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psResponseComp;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psFloatingPill;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psLiveGlow;
     Microsoft::WRL::ComPtr<ID3D11BlendState> m_premulBlendState;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> m_linearClampSampler;
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbBlur;
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbGlass;
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbResponseComp;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbLiveGlow;
 
     // Backdrop & Dual-Kawase blur chain textures
     Microsoft::WRL::ComPtr<ID3D11Texture2D> m_backdropSharpTex;
@@ -169,6 +172,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> m_canvasSnapTex;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_canvasSnapSRV;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> m_responseLayerTex;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> m_responseLayerRTV;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_responseLayerSRV;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> m_responseLayerBitmap;
 
@@ -277,6 +281,10 @@ private:
     bool m_liveTogglePending = false;
     bool m_liveToggleTarget = false;
     std::wstring m_liveStatusLabel = L"Connecting...";
+    float m_liveUserTarget = 0.0f;
+    float m_liveAiTarget = 0.0f;
+    float m_liveUserLevel = 0.0f;
+    float m_liveAiLevel = 0.0f;
     bool m_followupTypingOpen = false;
     bool m_pointerDown = false;
     bool m_isDragging = false;

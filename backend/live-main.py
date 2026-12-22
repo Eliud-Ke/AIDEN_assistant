@@ -16,9 +16,11 @@ Optional flags:
 from __future__ import annotations
 
 import argparse
+import array
 import asyncio
 import collections
 import json
+import math
 import os
 import sys
 import threading
@@ -454,6 +456,31 @@ async def receive_live_audio(session, out_buffer: AudioOutputBuffer, stop_event:
             await asyncio.gather(*pending_tools.values(), return_exceptions=True)
 
 
+def _pcm16_rms_level(pcm_bytes: bytes) -> float:
+    """Computes a normalized [0.0..1.0] voice energy level from raw 16-bit PCM bytes (zero numpy)."""
+    if not pcm_bytes or len(pcm_bytes) < 4:
+        return 0.0
+    samples = array.array("h")
+    # Ensure even byte length
+    trimmed = pcm_bytes[: len(pcm_bytes) & ~1]
+    samples.frombytes(trimmed)
+    step = 4
+    acc = 0.0
+    count = 0
+    for i in range(0, len(samples), step):
+        v = samples[i]
+        acc += v * v
+        count += 1
+    if count == 0:
+        return 0.0
+    rms = math.sqrt(acc / count) / 32768.0
+    # Subtract tiny room noise floor and apply perceptual curve so normal speech hits 0.35..0.95
+    if rms < 0.010:
+        return 0.0
+    norm = min(1.0, (rms - 0.010) * 6.2)
+    return round(math.sqrt(norm), 3)
+
+
 def _format_live_error(exc: Exception) -> str:
     """Converts raw SDK/WebSocket/PortAudio exceptions into concise, user-friendly HUD messages."""
     raw = str(exc or "").strip()
@@ -513,6 +540,30 @@ async def send_pushed_context(
             print(f"\n[LIVE PUSH] Failed to send client content: {e}", flush=True)
 
 
+async def emit_audio_levels(
+    levels_box: list[float],
+    stop_event: asyncio.Event,
+    audio_level_cb: Callable[[float, float], None],
+) -> None:
+    """Pushes smoothed user & AI voice levels to the HUD at ~25 Hz for the audio-reactive glow."""
+    last_u = -1.0
+    last_a = -1.0
+    while not stop_event.is_set():
+        await asyncio.sleep(0.04)
+        u = levels_box[0]
+        a = levels_box[1]
+        # Decay slightly if callbacks haven't refreshed yet
+        levels_box[0] = u * 0.72
+        levels_box[1] = a * 0.72
+        if abs(u - last_u) > 0.012 or abs(a - last_a) > 0.012 or (u == 0.0 and last_u > 0.0) or (a == 0.0 and last_a > 0.0):
+            last_u = u if u >= 0.008 else 0.0
+            last_a = a if a >= 0.008 else 0.0
+            try:
+                audio_level_cb(last_u, last_a)
+            except Exception:
+                pass
+
+
 async def run_live_session(
     model: str,
     voice: str | None,
@@ -521,6 +572,7 @@ async def run_live_session(
     stop_event: Optional[asyncio.Event] = None,
     push_queue: Optional[asyncio.Queue[tuple[str, bool]]] = None,
     status_cb: Optional[Callable[[str, str], None]] = None,
+    audio_level_cb: Optional[Callable[[float, float], None]] = None,
 ) -> None:
     if client is None:
         api_key = get_gemini_api_key()
@@ -548,6 +600,7 @@ async def run_live_session(
     loop = asyncio.get_running_loop()
     mic_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=100)
     out_buffer = AudioOutputBuffer()
+    levels_box = [0.0, 0.0]  # [user_level, ai_level]
     if stop_event is None:
         stop_event = asyncio.Event()
 
@@ -555,6 +608,10 @@ async def run_live_session(
         if status:
             pass
         raw = bytes(indata)
+        if audio_level_cb is not None:
+            lvl = _pcm16_rms_level(raw)
+            if lvl > levels_box[0]:
+                levels_box[0] = lvl
 
         def _enqueue() -> None:
             if not mic_queue.full():
@@ -567,7 +624,12 @@ async def run_live_session(
 
     def speaker_callback(outdata, frames, time_info, status) -> None:
         needed_bytes = frames * CHANNELS * 2  # int16 = 2 bytes/sample
-        outdata[:] = out_buffer.read(needed_bytes)
+        chunk = out_buffer.read(needed_bytes)
+        outdata[:] = chunk
+        if audio_level_cb is not None:
+            lvl = _pcm16_rms_level(chunk)
+            if lvl > levels_box[1]:
+                levels_box[1] = lvl
 
     if stop_event.is_set():
         return
@@ -601,6 +663,8 @@ async def run_live_session(
             tasks = [send_task, recv_task, stop_waiter]
             if push_queue is not None:
                 tasks.append(asyncio.create_task(send_pushed_context(session, push_queue, stop_event)))
+            if audio_level_cb is not None:
+                tasks.append(asyncio.create_task(emit_audio_levels(levels_box, stop_event, audio_level_cb)))
 
             done, pending = await asyncio.wait(
                 tasks,
@@ -685,7 +749,11 @@ class LiveSessionController:
                 )
             return self._client
 
-    def start(self, status_cb: Optional[Callable[[str, str], None]] = None) -> None:
+    def start(
+        self,
+        status_cb: Optional[Callable[[str, str], None]] = None,
+        audio_level_cb: Optional[Callable[[float, float], None]] = None,
+    ) -> None:
         self.stop(notify=False)
         with self._lock:
             self._active_gen += 1
@@ -721,6 +789,7 @@ class LiveSessionController:
                         stop_event=stop_ev,
                         push_queue=push_q,
                         status_cb=status_cb,
+                        audio_level_cb=audio_level_cb,
                     )
                 )
             except asyncio.CancelledError:

@@ -174,6 +174,10 @@ WsIncomingEvent WsClient::parseJsonMessage(const std::string& raw) {
                 ev.surfaceJson = raw.substr(startIdx, i - startIdx);
             } else if (key == "card" && i > startIdx) {
                 ev.cardJson = raw.substr(startIdx, i - startIdx);
+            } else if ((key == "user" || key == "ai") && i > startIdx) {
+                float numVal = std::strtof(raw.substr(startIdx, i - startIdx).c_str(), nullptr);
+                if (key == "user") ev.userLevel = std::clamp(numVal, 0.0f, 1.0f);
+                else ev.aiLevel = std::clamp(numVal, 0.0f, 1.0f);
             }
         }
     }
