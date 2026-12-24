@@ -208,6 +208,7 @@ private:
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_commentBrush;
     Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> m_caretCoolGlowBrush;
     Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> m_caretWarmGlowBrush;
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> m_unitStarGeom;
     std::wstring m_uiFontFamily = L"Segoe UI";
     std::wstring m_monoFontFamily = L"Cascadia Code";
 
@@ -242,6 +243,12 @@ private:
     bool m_windowShown = false;
     bool m_backendConnected = false;
     bool m_backdropDirty = true;
+    float m_lastBackdropCaptureTime = -1.0f;
+    bool m_responseLayerDirty = true;
+    float m_cachedRespPillW = 0.0f;
+    float m_cachedRespPillH = 0.0f;
+    float m_cachedRespScrollY = -99999.0f;
+    float m_lastAnimCardRedrawTime = -1.0f;
 
     // Text input state
     std::wstring m_inputText;

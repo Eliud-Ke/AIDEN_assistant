@@ -315,11 +315,19 @@ void WsClient::sendRawJson(const std::string& jsonPayload) {
 }
 
 void WsClient::pushIncoming(WsIncomingEvent ev) {
+    bool shouldPost = true;
     {
         std::lock_guard<std::mutex> lock(m_inMutex);
-        m_inQueue.push_back(std::move(ev));
+        // Coalesce high-frequency audio level updates so they never pile up PostMessageW
+        if (ev.type == "live_audio_level" && !m_inQueue.empty() && m_inQueue.back().type == "live_audio_level") {
+            m_inQueue.back().userLevel = ev.userLevel;
+            m_inQueue.back().aiLevel = ev.aiLevel;
+            shouldPost = false;
+        } else {
+            m_inQueue.push_back(std::move(ev));
+        }
     }
-    if (m_hwnd && IsWindow(m_hwnd)) {
+    if (shouldPost && m_hwnd && IsWindow(m_hwnd)) {
         PostMessageW(m_hwnd, WM_AIDEN_WS_EVENT, 0, 0);
     }
 }

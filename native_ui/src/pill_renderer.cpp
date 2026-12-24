@@ -207,6 +207,7 @@ void PillRenderer::shutdown() {
     m_commentBrush.Reset();
     m_caretCoolGlowBrush.Reset();
     m_caretWarmGlowBrush.Reset();
+    m_unitStarGeom.Reset();
     m_d2dTargetBitmap.Reset();
     m_d2dContext.Reset();
     m_d2dDevice.Reset();
@@ -650,6 +651,7 @@ bool PillRenderer::createSwapChainAndTargets(UINT physW, UINT physH) {
     if (FAILED(m_d2dContext->CreateBitmapFromDxgiSurface(respSurface.Get(), &bmpProps, &m_responseLayerBitmap))) return false;
 
     m_backdropDirty = true;
+    m_responseLayerDirty = true;
     return true;
 }
 
@@ -1387,6 +1389,7 @@ void PillRenderer::updateResponseMetrics() {
         combined = (combined > 0.5f) ? (combined + 12.0f + a2uiH) : a2uiH;
     }
     m_responseContentH = std::max(kResponseMinViewportH, combined + 4.0f);
+    m_responseLayerDirty = true;
 }
 
 void PillRenderer::addUiCard(const std::string& cardType, const std::string& utf8CardJson) {
@@ -1878,6 +1881,7 @@ bool PillRenderer::onMouseMove(int clientX, int clientY, CardAction& outCardActi
             if (!m_a2ui.empty()) {
                 m_a2ui.onMouseMove(docX, docY - a2uiSectionOffsetY(), makeA2uiResources());
             }
+            m_responseLayerDirty = true;
         } else {
             m_responseDoc.onHover(-1000.0f, -1000.0f);
             if (!m_cards.empty()) {
@@ -2261,159 +2265,121 @@ void PillRenderer::renderResponseAndFloatingGlass(float pillW, float pillH, floa
     float viewportTop = pillTop + kResponseTopPad;
     float viewportBottom = std::max(viewportTop + 20.0f, pillTop + pillH - kResponseBottomPad);
 
-    // 1. Pre-clear response layer RTV and render volumetric blurry HLSL Gemini glow for expanded follow-up pill
+    // 1. Rebuild & blur offscreen response layer (Markdown + Cards + A2UI) ONLY when dirty!
+    //    The animated follow-up command bar & blurry Gemini glow are drawn separately on the backbuffer
+    //    so idle Live Mode in Responding phase runs ZERO D2D card redraws and ZERO Gaussian blurs per frame!
     float clipTop = pillTop + 4.0f;
     float clipBot = pillTop + pillH - 4.0f;
-    float liveAmtPre = std::clamp(m_liveBlend.value, 0.0f, 1.0f);
-    float listenAlphaPre = std::clamp((liveAmtPre - 0.12f) / 0.88f, 0.0f, 1.0f);
 
-    if (m_responseLayerRTV) {
-        float clearZero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-        m_d3dContext->ClearRenderTargetView(m_responseLayerRTV.Get(), clearZero);
-        if (listenAlphaPre > 0.01f) {
-            float baseBarW = std::min(kFollowupPillW, std::max(120.0f, pillW - kResponseSidePad * 2.0f));
-            float liveW = std::min(kFollowupLivePillW, baseBarW);
-            float barW = baseBarW + (liveW - baseBarW) * liveAmtPre;
-            float barH = targetFollowupPillH();
-            float barR = std::min(barH * 0.5f, 25.0f);
-            float barLeft = pillLeft + (pillW - barW) * 0.5f;
-            float barTop = viewportTop - m_responseScrollY + followupSectionOffsetY();
-            if (barTop < clipBot + 16.0f && (barTop + barH) > clipTop - 16.0f) {
-                renderLiveGlowPass(m_responseLayerRTV.Get(), barLeft, barTop, barW, barH, barR, listenAlphaPre, clipTop, clipBot);
-            }
-        }
-    }
+    bool geomChanged = (std::fabs(pillW - m_cachedRespPillW) > 0.25f) ||
+                       (std::fabs(pillH - m_cachedRespPillH) > 0.25f) ||
+                       (std::fabs(m_responseScrollY - m_cachedRespScrollY) > 0.15f);
+    bool animCardTick = !m_cards.empty() &&
+                        ((m_lastAnimCardRedrawTime < 0.0f) || ((m_elapsedTime - m_lastAnimCardRedrawTime) >= 0.066f));
+    bool needRedrawLayer = m_responseLayerDirty || geomChanged || m_isStreaming || animCardTick;
 
-    // 2. Render structured Markdown + dedicated native cards + inline A2UI widgets + inline follow-up bar
-    m_d2dContext->SetTarget(m_responseLayerBitmap.Get());
-    m_d2dContext->BeginDraw();
-    if (!m_responseLayerRTV) {
-        m_d2dContext->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-    }
-    {
-        m_d2dContext->PushAxisAlignedClip(
-            D2D1::RectF(pillLeft + 6.0f, clipTop, pillLeft + pillW - 6.0f, clipBot),
-            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE
-        );
-        if (m_boldBrush) m_boldBrush->SetOpacity(1.0f);
-        if (m_codeBrush) m_codeBrush->SetOpacity(1.0f);
-        if (m_linkBrush) m_linkBrush->SetOpacity(1.0f);
-        if (!m_responseDoc.empty()) {
-            MarkdownResources mdRes = makeMarkdownResources();
-            m_responseDoc.draw(
-                m_d2dContext.Get(),
-                mdRes,
-                pillLeft + kResponseSidePad,
-                viewportTop - m_responseScrollY,
-                clipTop,
-                clipBot,
-                m_elapsedTime
-            );
-        }
+    if (needRedrawLayer) {
+        m_responseLayerDirty = false;
+        m_cachedRespPillW = pillW;
+        m_cachedRespPillH = pillH;
+        m_cachedRespScrollY = m_responseScrollY;
         if (!m_cards.empty()) {
-            CardRenderResources cardRes = makeCardResources();
-            m_cards.draw(
-                m_d2dContext.Get(),
-                cardRes,
-                pillLeft + kResponseSidePad,
-                viewportTop - m_responseScrollY + cardsSectionOffsetY(),
-                clipTop,
-                clipBot,
-                m_elapsedTime
-            );
-        }
-        if (!m_a2ui.empty()) {
-            A2UIResources a2Res = makeA2uiResources();
-            m_a2ui.draw(
-                m_d2dContext.Get(),
-                a2Res,
-                pillLeft + kResponseSidePad,
-                viewportTop - m_responseScrollY + a2uiSectionOffsetY(),
-                clipTop,
-                clipBot,
-                m_elapsedTime
-            );
+            m_lastAnimCardRedrawTime = m_elapsedTime;
         }
 
-        // Inline follow-up command bar: smoothly shrinks/expands in place (matching minimized pill)
-        float liveAmt = std::clamp(m_liveBlend.value, 0.0f, 1.0f);
-        float baseBarW = std::min(kFollowupPillW, std::max(120.0f, pillW - kResponseSidePad * 2.0f));
-        float liveW = std::min(kFollowupLivePillW, baseBarW);
-        float barW = baseBarW + (liveW - baseBarW) * liveAmt;
-        float barH = targetFollowupPillH();
-        float barR = std::min(barH * 0.5f, 25.0f);
-        float barLeft = pillLeft + (pillW - barW) * 0.5f;
-        float barTop = viewportTop - m_responseScrollY + followupSectionOffsetY();
-
-        if (barTop < clipBot + 16.0f && (barTop + barH) > clipTop - 16.0f) {
-            D2D1_ROUNDED_RECT barRR = D2D1::RoundedRect(
-                D2D1::RectF(barLeft, barTop, barLeft + barW, barTop + barH),
-                barR, barR
+        m_d2dContext->SetTarget(m_responseLayerBitmap.Get());
+        m_d2dContext->BeginDraw();
+        m_d2dContext->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        {
+            m_d2dContext->PushAxisAlignedClip(
+                D2D1::RectF(pillLeft + 6.0f, clipTop, pillLeft + pillW - 6.0f, clipBot),
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE
             );
-            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.065f + 0.02f * liveAmt));
-            m_d2dContext->FillRoundedRectangle(barRR, m_brush.Get());
-
-            // Volumetric blurry Gemini bottom glow is rendered by PS_GeminiLiveGlow directly beneath D2D text
-            float listenAlpha = std::clamp((liveAmt - 0.12f) / 0.88f, 0.0f, 1.0f);
-
-            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f + 0.05f * liveAmt));
-            m_d2dContext->DrawRoundedRectangle(barRR, m_brush.Get(), 1.0f);
-
-            float typingAlpha = std::clamp(1.0f - liveAmt * 1.3f, 0.0f, 1.0f);
-            if (typingAlpha > 0.01f) {
-                drawInputBar(barLeft, barTop, barW, barH, L"Ask a follow-up...", typingAlpha);
+            if (m_boldBrush) m_boldBrush->SetOpacity(1.0f);
+            if (m_codeBrush) m_codeBrush->SetOpacity(1.0f);
+            if (m_linkBrush) m_linkBrush->SetOpacity(1.0f);
+            if (!m_responseDoc.empty()) {
+                MarkdownResources mdRes = makeMarkdownResources();
+                m_responseDoc.draw(
+                    m_d2dContext.Get(),
+                    mdRes,
+                    pillLeft + kResponseSidePad,
+                    viewportTop - m_responseScrollY,
+                    clipTop,
+                    clipBot,
+                    m_elapsedTime
+                );
             }
-            if (listenAlpha > 0.01f) {
-                drawListeningLabel(barLeft + 26.0f, barTop + barH * 0.5f, listenAlpha);
+            if (!m_cards.empty()) {
+                CardRenderResources cardRes = makeCardResources();
+                m_cards.draw(
+                    m_d2dContext.Get(),
+                    cardRes,
+                    pillLeft + kResponseSidePad,
+                    viewportTop - m_responseScrollY + cardsSectionOffsetY(),
+                    clipTop,
+                    clipBot,
+                    m_elapsedTime
+                );
             }
-            drawCmdActionButton(barLeft, barTop, barW, barH, 1.0f, m_hoverLiveBtn);
+            if (!m_a2ui.empty()) {
+                A2UIResources a2Res = makeA2uiResources();
+                m_a2ui.draw(
+                    m_d2dContext.Get(),
+                    a2Res,
+                    pillLeft + kResponseSidePad,
+                    viewportTop - m_responseScrollY + a2uiSectionOffsetY(),
+                    clipTop,
+                    clipBot,
+                    m_elapsedTime
+                );
+            }
+            m_d2dContext->PopAxisAlignedClip();
         }
+        m_d2dContext->EndDraw();
+        m_d2dContext->SetTarget(m_d2dTargetBitmap.Get());
 
-        m_d2dContext->PopAxisAlignedClip();
+        // 2. Dual-Kawase blur on the response text layer (only when content/scroll changed!)
+        auto blurPass = [&](ID3D11ShaderResourceView* srcSRV, BlurTarget& dst, ID3D11PixelShader* ps, float offset) {
+            D3D11_VIEWPORT vp{};
+            vp.Width = (float)dst.width;
+            vp.Height = (float)dst.height;
+            vp.MaxDepth = 1.0f;
+
+            ID3D11RenderTargetView* rtv = dst.rtv.Get();
+            m_d3dContext->OMSetRenderTargets(1, &rtv, nullptr);
+            m_d3dContext->RSSetViewports(1, &vp);
+            m_d3dContext->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            if (SUCCEEDED(m_d3dContext->Map(m_cbBlur.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+                auto* cb = static_cast<BlurCB*>(mapped.pData);
+                cb->texelSize[0] = 1.0f / (float)dst.width;
+                cb->texelSize[1] = 1.0f / (float)dst.height;
+                cb->offset = offset;
+                cb->pad = 0.0f;
+                m_d3dContext->Unmap(m_cbBlur.Get(), 0);
+            }
+
+            ID3D11Buffer* cbs[] = { m_cbBlur.Get() };
+            ID3D11SamplerState* samps[] = { m_linearClampSampler.Get() };
+            ID3D11ShaderResourceView* srvs[] = { srcSRV };
+            m_d3dContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            m_d3dContext->IASetInputLayout(nullptr);
+            m_d3dContext->VSSetShader(m_vsFullscreen.Get(), nullptr, 0);
+            m_d3dContext->PSSetShader(ps, nullptr, 0);
+            m_d3dContext->PSSetConstantBuffers(0, 1, cbs);
+            m_d3dContext->PSSetSamplers(0, 1, samps);
+            m_d3dContext->PSSetShaderResources(0, 1, srvs);
+            m_d3dContext->Draw(3, 0);
+
+            ID3D11ShaderResourceView* nullSRV[] = { nullptr };
+            m_d3dContext->PSSetShaderResources(0, 1, nullSRV);
+        };
+
+        blurPass(m_responseLayerSRV.Get(), m_blurHalf, m_psKawaseDown.Get(), 1.00f);
+        blurPass(m_blurHalf.srv.Get(), m_responseBlurOut, m_psKawaseUp.Get(), 1.00f);
     }
-    m_d2dContext->EndDraw();
-    m_d2dContext->SetTarget(m_d2dTargetBitmap.Get());
-
-    // 2. Dual-Kawase blur on the response text layer (used for top/bottom blurred edges & behind floating pill)
-    auto blurPass = [&](ID3D11ShaderResourceView* srcSRV, BlurTarget& dst, ID3D11PixelShader* ps, float offset) {
-        D3D11_VIEWPORT vp{};
-        vp.Width = (float)dst.width;
-        vp.Height = (float)dst.height;
-        vp.MaxDepth = 1.0f;
-
-        ID3D11RenderTargetView* rtv = dst.rtv.Get();
-        m_d3dContext->OMSetRenderTargets(1, &rtv, nullptr);
-        m_d3dContext->RSSetViewports(1, &vp);
-        m_d3dContext->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
-
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (SUCCEEDED(m_d3dContext->Map(m_cbBlur.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-            auto* cb = static_cast<BlurCB*>(mapped.pData);
-            cb->texelSize[0] = 1.0f / (float)dst.width;
-            cb->texelSize[1] = 1.0f / (float)dst.height;
-            cb->offset = offset;
-            cb->pad = 0.0f;
-            m_d3dContext->Unmap(m_cbBlur.Get(), 0);
-        }
-
-        ID3D11Buffer* cbs[] = { m_cbBlur.Get() };
-        ID3D11SamplerState* samps[] = { m_linearClampSampler.Get() };
-        ID3D11ShaderResourceView* srvs[] = { srcSRV };
-        m_d3dContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        m_d3dContext->IASetInputLayout(nullptr);
-        m_d3dContext->VSSetShader(m_vsFullscreen.Get(), nullptr, 0);
-        m_d3dContext->PSSetShader(ps, nullptr, 0);
-        m_d3dContext->PSSetConstantBuffers(0, 1, cbs);
-        m_d3dContext->PSSetSamplers(0, 1, samps);
-        m_d3dContext->PSSetShaderResources(0, 1, srvs);
-        m_d3dContext->Draw(3, 0);
-
-        ID3D11ShaderResourceView* nullSRV[] = { nullptr };
-        m_d3dContext->PSSetShaderResources(0, 1, nullSRV);
-    };
-
-    blurPass(m_responseLayerSRV.Get(), m_blurHalf, m_psKawaseDown.Get(), 1.00f);
-    blurPass(m_blurHalf.srv.Get(), m_responseBlurOut, m_psKawaseUp.Get(), 1.00f);
     // Keep desktop blur clean inside m_blurOut (it wasn't overwritten; only m_blurHalf was used as scratch)
 
     // 3. Composite feathered response text + floating frosted internal command pill onto backbuffer
@@ -2626,24 +2592,35 @@ void PillRenderer::drawLiveWaveformIcon(float cx, float cy, float scale, float a
     drawBar(-1.2f, 6.2f);
     drawBar(2.8f, 2.8f);
 
-    // Small 4-point sparkle in top-right
-    float sx = cx + 5.8f * scale;
-    float sy = cy - 4.8f * scale;
-    float sr = 3.8f * scale;
-    float inner = sr * 0.28f;
-    ComPtr<ID2D1PathGeometry> starGeom;
-    if (SUCCEEDED(m_d2dFactory->CreatePathGeometry(&starGeom))) {
-        ComPtr<ID2D1GeometrySink> sink;
-        if (SUCCEEDED(starGeom->Open(&sink))) {
-            sink->BeginFigure(D2D1::Point2F(sx, sy - sr), D2D1_FIGURE_BEGIN_FILLED);
-            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(sx + inner, sy - inner), D2D1::Point2F(sx + sr, sy)));
-            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(sx + inner, sy + inner), D2D1::Point2F(sx, sy + sr)));
-            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(sx - inner, sy + inner), D2D1::Point2F(sx - sr, sy)));
-            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(sx - inner, sy - inner), D2D1::Point2F(sx, sy - sr)));
-            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink->Close();
-            m_d2dContext->FillGeometry(starGeom.Get(), m_brush.Get());
+    // Small 4-point sparkle in top-right (reuses cached unit star geometry — zero per-frame allocation)
+    if (!m_unitStarGeom && m_d2dFactory) {
+        ComPtr<ID2D1PathGeometry> starGeom;
+        if (SUCCEEDED(m_d2dFactory->CreatePathGeometry(&starGeom))) {
+            ComPtr<ID2D1GeometrySink> sink;
+            if (SUCCEEDED(starGeom->Open(&sink))) {
+                constexpr float inner = 0.28f;
+                sink->BeginFigure(D2D1::Point2F(0.0f, -1.0f), D2D1_FIGURE_BEGIN_FILLED);
+                sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(inner, -inner), D2D1::Point2F(1.0f, 0.0f)));
+                sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(inner, inner), D2D1::Point2F(0.0f, 1.0f)));
+                sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(-inner, inner), D2D1::Point2F(-1.0f, 0.0f)));
+                sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(-inner, -inner), D2D1::Point2F(0.0f, -1.0f)));
+                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink->Close();
+                m_unitStarGeom = starGeom;
+            }
         }
+    }
+    if (m_unitStarGeom) {
+        float sx = cx + 5.8f * scale;
+        float sy = cy - 4.8f * scale;
+        float sr = 3.8f * scale;
+        D2D1_MATRIX_3X2_F prevTransform;
+        m_d2dContext->GetTransform(&prevTransform);
+        m_d2dContext->SetTransform(
+            D2D1::Matrix3x2F::Scale(sr, sr) * D2D1::Matrix3x2F::Translation(sx, sy) * prevTransform
+        );
+        m_d2dContext->FillGeometry(m_unitStarGeom.Get(), m_brush.Get());
+        m_d2dContext->SetTransform(prevTransform);
     }
 }
 
@@ -2979,8 +2956,50 @@ void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, floa
     }
 
     // -------------------------------------------------------------------------
-    // 3. RESPONDING PHASE (Response + inline bottom follow-up bar rendered in renderResponseAndFloatingGlass)
+    // 3. RESPONDING PHASE (Lightweight follow-up command bar rendered directly over cached response)
     // -------------------------------------------------------------------------
+    if (m_phase == PillPhase::Responding) {
+        float respAlpha = opacity * std::clamp(m_responseFade.value, 0.0f, 1.0f);
+        if (respAlpha > 0.02f) {
+            float viewportTop = pillTop + kResponseTopPad;
+            float clipTop = pillTop + 4.0f;
+            float clipBot = pillTop + pillH - 4.0f;
+            float liveAmt = std::clamp(m_liveBlend.value, 0.0f, 1.0f);
+            float baseBarW = std::min(kFollowupPillW, std::max(120.0f, pillW - kResponseSidePad * 2.0f));
+            float liveW = std::min(kFollowupLivePillW, baseBarW);
+            float barW = baseBarW + (liveW - baseBarW) * liveAmt;
+            float barH = targetFollowupPillH();
+            float barR = std::min(barH * 0.5f, 25.0f);
+            float barLeft = pillLeft + (pillW - barW) * 0.5f;
+            float barTop = viewportTop - m_responseScrollY + followupSectionOffsetY();
+
+            if (barTop < clipBot + 16.0f && (barTop + barH) > clipTop - 16.0f) {
+                m_d2dContext->PushAxisAlignedClip(
+                    D2D1::RectF(pillLeft + 6.0f, clipTop, pillLeft + pillW - 6.0f, clipBot),
+                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE
+                );
+                D2D1_ROUNDED_RECT barRR = D2D1::RoundedRect(
+                    D2D1::RectF(barLeft, barTop, barLeft + barW, barTop + barH),
+                    barR, barR
+                );
+                m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (0.065f + 0.02f * liveAmt) * respAlpha));
+                m_d2dContext->FillRoundedRectangle(barRR, m_brush.Get());
+                m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (0.14f + 0.05f * liveAmt) * respAlpha));
+                m_d2dContext->DrawRoundedRectangle(barRR, m_brush.Get(), 1.0f);
+
+                float typingAlpha = std::clamp(1.0f - liveAmt * 1.3f, 0.0f, 1.0f) * respAlpha;
+                float listenAlpha = std::clamp((liveAmt - 0.12f) / 0.88f, 0.0f, 1.0f) * respAlpha;
+                if (typingAlpha > 0.01f) {
+                    drawInputBar(barLeft, barTop, barW, barH, L"Ask a follow-up...", typingAlpha);
+                }
+                if (listenAlpha > 0.01f) {
+                    drawListeningLabel(barLeft + 26.0f, barTop + barH * 0.5f, listenAlpha);
+                }
+                drawCmdActionButton(barLeft, barTop, barW, barH, respAlpha, m_hoverLiveBtn);
+                m_d2dContext->PopAxisAlignedClip();
+            }
+        }
+    }
     if (pillClipGeom) {
         m_d2dContext->PopLayer();
     }
@@ -3026,7 +3045,8 @@ bool PillRenderer::tickAndRender() {
         }
     }
 
-    // Capture live desktop pixels once per frame (shared by both WarpOverlay & PillRenderer!)
+    // Capture live desktop pixels (throttled to ~15 Hz when stationary to save iGPU/thermals;
+    // immediate 60-120 Hz refresh whenever dragging or waking!)
     RECT captureRect = {
         m_canvasScreenLeft,
         m_canvasScreenTop,
@@ -3035,22 +3055,28 @@ bool PillRenderer::tickAndRender() {
     };
     bool backdropUpdated = false;
     bool needRecrop = m_positionDirty || m_backdropDirty;
-    m_capture.captureRegion(
-        m_d3dDevice.Get(),
-        m_d3dContext.Get(),
-        m_monitor,
-        captureRect,
-        m_backdropSharpTex.Get(),
-        0,
-        needRecrop,
-        backdropUpdated
-    );
-    m_positionDirty = false;
-    if (backdropUpdated || m_backdropDirty) {
-        if (m_capture.hasValidFrame()) {
-            runDualKawaseBlur();
+    bool backdropDue = needRecrop || !m_capture.hasValidFrame() ||
+                       (m_lastBackdropCaptureTime < 0.0f) ||
+                       ((m_elapsedTime - m_lastBackdropCaptureTime) >= 0.066f);
+    if (backdropDue) {
+        m_lastBackdropCaptureTime = m_elapsedTime;
+        m_capture.captureRegion(
+            m_d3dDevice.Get(),
+            m_d3dContext.Get(),
+            m_monitor,
+            captureRect,
+            m_backdropSharpTex.Get(),
+            0,
+            needRecrop,
+            backdropUpdated
+        );
+        m_positionDirty = false;
+        if (backdropUpdated || m_backdropDirty) {
+            if (m_capture.hasValidFrame()) {
+                runDualKawaseBlur();
+            }
+            m_backdropDirty = false;
         }
-        m_backdropDirty = false;
     }
 
     // Volume-preserving liquid squash-and-stretch while the Input pill overshoots wide,
@@ -3184,6 +3210,42 @@ bool PillRenderer::tickAndRender() {
         clampedOpacity,
         followup
     );
+
+    // 2b. Volumetric blurry audio-reactive Gemini Live glow for expanded Responding follow-up pill
+    //     (drawn directly on backbuffer so cached response layer doesn't need redrawing or re-blurring!)
+    if (m_phase == PillPhase::Responding && clampedOpacity > 0.02f) {
+        float liveAmt = std::clamp(m_liveBlend.value, 0.0f, 1.0f);
+        float listenAlpha = std::clamp((liveAmt - 0.12f) / 0.88f, 0.0f, 1.0f);
+        float respAlpha = clampedOpacity * std::clamp(m_responseFade.value, 0.0f, 1.0f);
+        float glowA = listenAlpha * respAlpha;
+        if (glowA > 0.01f) {
+            float pillLeft = (kCanvasLogicalW - m_pillW.value) * 0.5f;
+            float pillTop = kShadowPadLogical + std::max(0.0f, (kInputPillH - m_pillH.value) * 0.5f);
+            float viewportTop = pillTop + kResponseTopPad;
+            float clipTop = pillTop + 4.0f;
+            float clipBot = pillTop + m_pillH.value - 4.0f;
+            float baseBarW = std::min(kFollowupPillW, std::max(120.0f, m_pillW.value - kResponseSidePad * 2.0f));
+            float liveW = std::min(kFollowupLivePillW, baseBarW);
+            float barW = baseBarW + (liveW - baseBarW) * liveAmt;
+            float barH = targetFollowupPillH();
+            float barR = std::min(barH * 0.5f, 25.0f);
+            float barLeft = pillLeft + (m_pillW.value - barW) * 0.5f;
+            float barTop = viewportTop - m_responseScrollY + followupSectionOffsetY();
+            if (barTop < clipBot + 16.0f && (barTop + barH) > clipTop - 16.0f) {
+                renderLiveGlowPass(
+                    m_backbufferRTV.Get(),
+                    barLeft,
+                    barTop,
+                    barW,
+                    barH,
+                    barR,
+                    glowA,
+                    clipTop,
+                    clipBot
+                );
+            }
+        }
+    }
 
     // 3. Direct2D / DirectWrite crisp foreground UI pass
     renderUiOverlay(

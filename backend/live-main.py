@@ -49,8 +49,8 @@ import memory_manager
 SEND_SAMPLE_RATE = 16000
 RECEIVE_SAMPLE_RATE = 24000
 CHANNELS = 1
-INPUT_BLOCK_SIZE = 1024  # ~64 ms chunks for low latency
-OUTPUT_BLOCK_SIZE = 1024  # ~42 ms playback callback
+INPUT_BLOCK_SIZE = 1600   # 100 ms chunks (Google Live recommended — ~38% lower CPU/GIL overhead)
+OUTPUT_BLOCK_SIZE = 2048  # ~85 ms playback chunks for stutter-free PortAudio headroom
 DEFAULT_MODEL = os.environ.get("GEMINI_LIVE_MODEL", "gemini-4-live")
 MAIN_WS_URL = os.environ.get("AIDEN_WS_URL", "ws://127.0.0.1:8765")
 
@@ -129,39 +129,49 @@ SUPPORTING_AGENT_CAPABILITIES = (
 
 
 class AudioOutputBuffer:
-    """Thread-safe PCM16 byte buffer for smooth, barge-in-safe speaker playback."""
+    """Thread-safe PCM16 byte buffer with pre-computed RMS levels (zero math on PortAudio thread)."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._chunks: collections.deque[bytes] = collections.deque()
+        self._chunks: collections.deque[tuple[bytes, float]] = collections.deque()
         self._pending = bytearray()
+        self._current_level: float = 0.0
 
-    def write(self, data: bytes) -> None:
+    def write(self, data: bytes, level: float = 0.0) -> None:
         if not data:
             return
         with self._lock:
-            self._chunks.append(data)
+            self._chunks.append((data, level))
 
     def clear(self) -> None:
         with self._lock:
             self._chunks.clear()
             self._pending.clear()
+            self._current_level = 0.0
 
-    def read(self, num_bytes: int) -> bytes:
+    def read_with_level(self, num_bytes: int) -> tuple[bytes, float]:
         out = bytearray()
+        lvl = 0.0
         with self._lock:
             while len(out) < num_bytes:
                 if self._pending:
                     take = min(num_bytes - len(out), len(self._pending))
                     out.extend(self._pending[:take])
                     del self._pending[:take]
+                    if self._current_level > lvl:
+                        lvl = self._current_level
                 elif self._chunks:
-                    self._pending.extend(self._chunks.popleft())
+                    chunk_bytes, chunk_lvl = self._chunks.popleft()
+                    self._pending.extend(chunk_bytes)
+                    self._current_level = chunk_lvl
+                    if chunk_lvl > lvl:
+                        lvl = chunk_lvl
                 else:
+                    self._current_level = 0.0
                     break
         if len(out) < num_bytes:
             out.extend(b"\x00" * (num_bytes - len(out)))
-        return bytes(out)
+        return bytes(out), lvl
 
 
 def build_voice_system_instruction() -> str:
@@ -318,7 +328,12 @@ def execute_stop_task() -> dict:
     return _server_mod.stop_active_live_task()
 
 
-async def _run_single_tool_call(session, fc, pending_tools: dict[str, asyncio.Task]) -> None:
+async def _run_single_tool_call(
+    session,
+    fc,
+    pending_tools: dict[str, asyncio.Task],
+    ws_send_lock: Optional[asyncio.Lock] = None,
+) -> None:
     """Runs a single Gemini Live tool call asynchronously and schedules its response WHEN_IDLE."""
     try:
         if fc.name == "get_consciousness_state":
@@ -340,16 +355,19 @@ async def _run_single_tool_call(session, fc, pending_tools: dict[str, asyncio.Ta
             print(f"\n[TOOL] unknown tool requested: {fc.name}", flush=True)
             payload = {"ok": False, "error": f"Unknown tool: {fc.name}"}
 
-        await session.send_tool_response(
-            function_responses=[
-                types.FunctionResponse(
-                    id=fc.id,
-                    name=fc.name,
-                    response=payload,
-                    scheduling=types.FunctionResponseScheduling.WHEN_IDLE,
-                )
-            ]
-        )
+        resp = [
+            types.FunctionResponse(
+                id=fc.id,
+                name=fc.name,
+                response=payload,
+                scheduling=types.FunctionResponseScheduling.WHEN_IDLE,
+            )
+        ]
+        if ws_send_lock is not None:
+            async with ws_send_lock:
+                await session.send_tool_response(function_responses=resp)
+        else:
+            await session.send_tool_response(function_responses=resp)
     except asyncio.CancelledError:
         print(f"\n[TOOL] cancelled: {fc.name} ({fc.id})", flush=True)
         raise
@@ -360,31 +378,54 @@ async def _run_single_tool_call(session, fc, pending_tools: dict[str, asyncio.Ta
             pending_tools.pop(fc.id, None)
 
 
-def dispatch_tool_calls(session, tool_call, pending_tools: dict[str, asyncio.Task]) -> None:
+def dispatch_tool_calls(
+    session,
+    tool_call,
+    pending_tools: dict[str, asyncio.Task],
+    ws_send_lock: Optional[asyncio.Lock] = None,
+) -> None:
     """Schedules each function call as a non-blocking background task."""
     for fc in tool_call.function_calls or []:
-        task = asyncio.create_task(_run_single_tool_call(session, fc, pending_tools))
+        task = asyncio.create_task(_run_single_tool_call(session, fc, pending_tools, ws_send_lock))
         if fc.id:
             pending_tools[fc.id] = task
 
 
-async def send_mic_audio(session, mic_queue: asyncio.Queue[bytes], stop_event: asyncio.Event) -> None:
-    """Streams microphone PCM chunks to Gemini Live in real time."""
+async def send_mic_audio(
+    session,
+    mic_queue: asyncio.Queue[bytes],
+    stop_event: asyncio.Event,
+    ws_send_lock: asyncio.Lock,
+    levels_box: Optional[list[float]] = None,
+) -> None:
+    """Streams microphone PCM chunks to Gemini Live in real time (RMS computed off the PortAudio thread)."""
     while not stop_event.is_set():
         try:
             pcm_bytes = await asyncio.wait_for(mic_queue.get(), timeout=0.25)
         except asyncio.TimeoutError:
             continue
 
-        await session.send_realtime_input(
-            audio=types.Blob(
-                data=pcm_bytes,
-                mime_type=f"audio/pcm;rate={SEND_SAMPLE_RATE}",
+        if levels_box is not None:
+            lvl = _pcm16_rms_level(pcm_bytes)
+            if lvl > levels_box[0]:
+                levels_box[0] = lvl
+
+        async with ws_send_lock:
+            await session.send_realtime_input(
+                audio=types.Blob(
+                    data=pcm_bytes,
+                    mime_type=f"audio/pcm;rate={SEND_SAMPLE_RATE}",
+                )
             )
-        )
 
 
-async def receive_live_audio(session, out_buffer: AudioOutputBuffer, stop_event: asyncio.Event) -> None:
+async def receive_live_audio(
+    session,
+    out_buffer: AudioOutputBuffer,
+    stop_event: asyncio.Event,
+    ws_send_lock: asyncio.Lock,
+    compute_levels: bool = False,
+) -> None:
     """Receives Gemini Live audio, handles barge-in interruptions, dispatches non-blocking tools, and prints transcripts."""
     pending_tools: dict[str, asyncio.Task] = {}
     try:
@@ -397,7 +438,7 @@ async def receive_live_audio(session, out_buffer: AudioOutputBuffer, stop_event:
                     return
 
                 if message.tool_call:
-                    dispatch_tool_calls(session, message.tool_call, pending_tools)
+                    dispatch_tool_calls(session, message.tool_call, pending_tools, ws_send_lock)
                     continue
 
                 if message.tool_call_cancellation and message.tool_call_cancellation.ids:
@@ -438,11 +479,13 @@ async def receive_live_audio(session, out_buffer: AudioOutputBuffer, stop_event:
                         aiden_turn_open = True
                     print(server_content.output_transcription.text, end="", flush=True)
 
-                # Stream raw 24 kHz PCM16 audio chunks into the output ring buffer
+                # Stream raw 24 kHz PCM16 audio chunks into the output ring buffer (pre-compute RMS off audio thread)
                 if server_content.model_turn:
                     for part in server_content.model_turn.parts:
                         if part.inline_data and part.inline_data.data:
-                            out_buffer.write(part.inline_data.data)
+                            data = part.inline_data.data
+                            lvl = _pcm16_rms_level(data) if compute_levels else 0.0
+                            out_buffer.write(data, lvl)
 
                 if server_content.turn_complete:
                     if user_turn_open or aiden_turn_open:
@@ -520,8 +563,12 @@ async def send_pushed_context(
     session,
     push_queue: asyncio.Queue[tuple[str, bool]],
     stop_event: asyncio.Event,
+    ws_send_lock: asyncio.Lock,
 ) -> None:
-    """Delivers pushed task progress and completion signals into the active Gemini Live session."""
+    """
+    Delivers pushed task progress and completion signals into the active Gemini Live session
+    using send_realtime_input(text=...) (no send_client_content interleaving with audio!).
+    """
     while not stop_event.is_set():
         try:
             text, turn_complete = await asyncio.wait_for(push_queue.get(), timeout=0.25)
@@ -529,15 +576,17 @@ async def send_pushed_context(
             continue
         if not text:
             continue
+        # Only send realtime text for spoken check-ins / completions; silent step updates stay in
+        # server._active_task (readable on demand via check_task_progress) to avoid interleaving
+        # send_client_content with live send_realtime_input audio streams.
+        if not turn_complete:
+            continue
         try:
-            await session.send_client_content(
-                turns=types.Content(role="user", parts=[types.Part(text=text)]),
-                turn_complete=bool(turn_complete),
-            )
-            mode_lbl = "spoken" if turn_complete else "silent"
-            print(f"\n[LIVE PUSH ({mode_lbl})] {text[:90]}", flush=True)
+            async with ws_send_lock:
+                await session.send_realtime_input(text=text)
+            print(f"\n[LIVE PUSH (spoken)] {text[:90]}", flush=True)
         except Exception as e:
-            print(f"\n[LIVE PUSH] Failed to send client content: {e}", flush=True)
+            print(f"\n[LIVE PUSH] Failed to send realtime text: {e}", flush=True)
 
 
 async def emit_audio_levels(
@@ -545,17 +594,17 @@ async def emit_audio_levels(
     stop_event: asyncio.Event,
     audio_level_cb: Callable[[float, float], None],
 ) -> None:
-    """Pushes smoothed user & AI voice levels to the HUD at ~25 Hz for the audio-reactive glow."""
+    """Pushes smoothed user & AI voice levels to the HUD at ~15 Hz (C++ smooths at 60/120 Hz)."""
     last_u = -1.0
     last_a = -1.0
     while not stop_event.is_set():
-        await asyncio.sleep(0.04)
+        await asyncio.sleep(0.066)
         u = levels_box[0]
         a = levels_box[1]
         # Decay slightly if callbacks haven't refreshed yet
-        levels_box[0] = u * 0.72
-        levels_box[1] = a * 0.72
-        if abs(u - last_u) > 0.012 or abs(a - last_a) > 0.012 or (u == 0.0 and last_u > 0.0) or (a == 0.0 and last_a > 0.0):
+        levels_box[0] = u * 0.65
+        levels_box[1] = a * 0.65
+        if abs(u - last_u) > 0.015 or abs(a - last_a) > 0.015 or (u == 0.0 and last_u > 0.0) or (a == 0.0 and last_a > 0.0):
             last_u = u if u >= 0.008 else 0.0
             last_a = a if a >= 0.008 else 0.0
             try:
@@ -598,20 +647,16 @@ async def run_live_session(
     live_config = build_live_config(voice=voice)
 
     loop = asyncio.get_running_loop()
-    mic_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=100)
+    mic_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=64)
     out_buffer = AudioOutputBuffer()
     levels_box = [0.0, 0.0]  # [user_level, ai_level]
+    ws_send_lock = asyncio.Lock()
     if stop_event is None:
         stop_event = asyncio.Event()
 
     def mic_callback(indata, frames, time_info, status) -> None:
-        if status:
-            pass
+        # Keep real-time PortAudio capture callback minimal (zero RMS loop / math!)
         raw = bytes(indata)
-        if audio_level_cb is not None:
-            lvl = _pcm16_rms_level(raw)
-            if lvl > levels_box[0]:
-                levels_box[0] = lvl
 
         def _enqueue() -> None:
             if not mic_queue.full():
@@ -623,13 +668,12 @@ async def run_live_session(
             pass
 
     def speaker_callback(outdata, frames, time_info, status) -> None:
+        # Keep real-time PortAudio playback callback minimal (uses pre-computed RMS level!)
         needed_bytes = frames * CHANNELS * 2  # int16 = 2 bytes/sample
-        chunk = out_buffer.read(needed_bytes)
+        chunk, lvl = out_buffer.read_with_level(needed_bytes)
         outdata[:] = chunk
-        if audio_level_cb is not None:
-            lvl = _pcm16_rms_level(chunk)
-            if lvl > levels_box[1]:
-                levels_box[1] = lvl
+        if audio_level_cb is not None and lvl > levels_box[1]:
+            levels_box[1] = lvl
 
     if stop_event.is_set():
         return
@@ -643,6 +687,7 @@ async def run_live_session(
                 blocksize=INPUT_BLOCK_SIZE,
                 channels=CHANNELS,
                 dtype="int16",
+                latency="high",
                 callback=mic_callback,
             ),
             sd.RawOutputStream(
@@ -650,6 +695,7 @@ async def run_live_session(
                 blocksize=OUTPUT_BLOCK_SIZE,
                 channels=CHANNELS,
                 dtype="int16",
+                latency="high",
                 callback=speaker_callback,
             ),
         ):
@@ -657,12 +703,28 @@ async def run_live_session(
             print("[AIDEN Live] Connected! Speak into your mic. Press Ctrl+C to quit.", flush=True)
             print("[TIP] Use headphones for the cleanest echo-free barge-in test.\n", flush=True)
 
-            send_task = asyncio.create_task(send_mic_audio(session, mic_queue, stop_event))
-            recv_task = asyncio.create_task(receive_live_audio(session, out_buffer, stop_event))
+            send_task = asyncio.create_task(
+                send_mic_audio(
+                    session,
+                    mic_queue,
+                    stop_event,
+                    ws_send_lock,
+                    levels_box if audio_level_cb is not None else None,
+                )
+            )
+            recv_task = asyncio.create_task(
+                receive_live_audio(
+                    session,
+                    out_buffer,
+                    stop_event,
+                    ws_send_lock,
+                    compute_levels=(audio_level_cb is not None),
+                )
+            )
             stop_waiter = asyncio.create_task(stop_event.wait())
             tasks = [send_task, recv_task, stop_waiter]
             if push_queue is not None:
-                tasks.append(asyncio.create_task(send_pushed_context(session, push_queue, stop_event)))
+                tasks.append(asyncio.create_task(send_pushed_context(session, push_queue, stop_event, ws_send_lock)))
             if audio_level_cb is not None:
                 tasks.append(asyncio.create_task(emit_audio_levels(levels_box, stop_event, audio_level_cb)))
 
