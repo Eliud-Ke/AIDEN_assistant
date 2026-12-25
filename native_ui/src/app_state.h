@@ -19,6 +19,7 @@ constexpr UINT WM_AIDEN_CAPTURE_FX = WM_APP + 104;  // Standalone screenshot arc
 constexpr UINT WM_AIDEN_WS_EVENT = WM_APP + 110;    // WebSocket message arrived on worker thread
 constexpr UINT WM_AIDEN_SHUTDOWN = WM_APP + 111;    // Clean shutdown from Launcher
 constexpr UINT WM_AIDEN_TOAST_CB = WM_APP + 112;    // Native Windows toast click/dismiss callback
+constexpr UINT WM_AIDEN_IMAGE_READY = WM_APP + 113; // Background async image decoded & ready for upload
 
 // Window class and title for cross-process lookup from Tauri Launcher
 constexpr const wchar_t* AIDEN_HUD_WINDOW_CLASS = L"AidenGlassHudWindowClass";
@@ -40,6 +41,10 @@ struct SpringFloat {
         value = v;
         target = v;
         velocity = 0.0f;
+    }
+
+    bool isSettled() const {
+        return std::fabs(target - value) < 0.05f && std::fabs(velocity) < 0.1f;
     }
 
     // Critically/slightly underdamped spring integrator

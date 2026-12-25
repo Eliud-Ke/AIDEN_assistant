@@ -417,6 +417,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             processWsEvents(app);
             return 0;
 
+        case WM_AIDEN_IMAGE_READY:
+            if (app) {
+                app->renderer.onAsyncImageReady();
+            }
+            return 0;
+
         case WM_AIDEN_SHUTDOWN:
             if (app && app->renderer.isLiveMode()) {
                 app->ws.sendLiveStop();
@@ -651,21 +657,31 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
 
     bool exitAfterCaptureFxOnly = (playCaptureFx && !showImmediately && !managedByLauncher);
 
-    // Zero-idle-CPU message loop:
-    // Blocks on GetMessageW when hidden; runs VSync-paced Direct3D render loop only while visible/animating.
+    // Adaptive 3-tier zero-waste message & render loop:
+    //   1. Hidden: blocks on GetMessageW (0% CPU, 0% GPU, DXGI capture released).
+    //   2. Active motion / Thinking / Live / Streaming: VSync-paced 60/120 Hz loop.
+    //   3. Visible & visually idle: sleeps in MsgWaitForMultipleObjects (0 ms input wakeup),
+    //      skipping GPU render & Present completely when desktop backdrop and UI are static.
     MSG msg{};
     bool running = true;
+    bool lastPresented = true;
     while (running) {
         if (!app.renderer.isAnimating()) {
             if (exitAfterCaptureFxOnly) {
                 break;
             }
+            lastPresented = true;
             BOOL res = GetMessageW(&msg, nullptr, 0, 0);
             if (res <= 0) break;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
-        } else {
+            continue;
+        }
+
+        if (!(app.renderer.needsContinuousRender() && lastPresented)) {
+            bool hadMessages = false;
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                hadMessages = true;
                 if (msg.message == WM_QUIT) {
                     running = false;
                     break;
@@ -674,7 +690,25 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
                 DispatchMessageW(&msg);
             }
             if (!running) break;
-            app.renderer.tickAndRender();
+            if (!app.renderer.isAnimating()) continue;
+
+            if (!hadMessages && !(app.renderer.needsContinuousRender() && lastPresented)) {
+                DWORD timeoutMs = app.renderer.idleWaitTimeoutMs();
+                MsgWaitForMultipleObjects(0, nullptr, FALSE, timeoutMs, QS_ALLINPUT);
+            }
+        }
+
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) {
+                running = false;
+                break;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (!running) break;
+        if (app.renderer.isAnimating()) {
+            app.renderer.tickAndRender(&lastPresented);
         }
     }
 

@@ -8,6 +8,9 @@
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 
+#include <cstdint>
+#include <vector>
+
 class DesktopCapture {
 public:
     DesktopCapture() = default;
@@ -16,43 +19,59 @@ public:
     // Initializes DXGI Output Duplication for the output matching `monitor`
     bool initForMonitor(ID3D11Device* device, HMONITOR monitor);
 
-    // Releases DXGI Output Duplication, cached GPU texture, and GDI fallback resources
+    // Releases DXGI Output Duplication and GDI fallback resources
     void release();
 
-    // Captures latest desktop frame (DXGI Desktop Duplication with automatic GDI BitBlt fallback)
-    // and GPU-copies `screenRect` into `destTex`.
+    // Captures latest desktop frame via DXGI Desktop Duplication (with region-only GDI fallback)
+    // and directly GPU-copies ONLY the active sub-region (or full canvas when forced) into `destTex`.
+    // Uses DXGI dirty/move rect metadata to skip copies completely when changes are outside the HUD.
     bool captureRegion(
         ID3D11Device* device,
         ID3D11DeviceContext* ctx,
         HMONITOR monitor,
-        const RECT& screenRect,
+        const RECT& canvasScreenRect,
+        const RECT& activeScreenRect,
         ID3D11Texture2D* destTex,
         UINT timeoutMs,
-        bool forceRecrop,
-        bool& outUpdated
+        bool forceFullCanvas,
+        bool& outUpdated,
+        bool& outOutsideDirty
     );
 
     bool hasValidFrame() const { return m_hasValidFrame; }
     HMONITOR currentMonitor() const { return m_monitor; }
-    ID3D11ShaderResourceView* cachedDesktopSRV() const { return m_cachedDesktopSRV.Get(); }
-    RECT outputDesktopRect() const { return m_outputDesktopRect; }
 
 private:
-    bool ensureCachedTexture(ID3D11Device* device, UINT width, UINT height, DXGI_FORMAT fmt);
-    bool captureViaGDI(ID3D11Device* device, ID3D11DeviceContext* ctx, HMONITOR monitor);
+    bool captureRegionViaGDI(
+        ID3D11DeviceContext* ctx,
+        HMONITOR monitor,
+        const RECT& canvasScreenRect,
+        ID3D11Texture2D* destTex
+    );
     void releaseGdiResources();
-    void copyFromCachedDesktop(ID3D11DeviceContext* ctx, const RECT& screenRect, ID3D11Texture2D* destTex);
+    void copySubRectFromDesktop(
+        ID3D11DeviceContext* ctx,
+        ID3D11Texture2D* srcDesktopTex,
+        const RECT& canvasScreenRect,
+        const RECT& copyScreenRect,
+        ID3D11Texture2D* destTex
+    );
+    void analyzeFrameMetadata(
+        const DXGI_OUTDUPL_FRAME_INFO& frameInfo,
+        const RECT& canvasRelRect,
+        const RECT& activeRelRect,
+        bool& outHitsActive,
+        bool& outHitsOutside
+    );
 
     Microsoft::WRL::ComPtr<IDXGIOutputDuplication> m_duplication;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_cachedDesktopTex;
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_cachedDesktopSRV;
-    D3D11_TEXTURE2D_DESC m_cachedDesc{};
     RECT m_outputDesktopRect{};
     HMONITOR m_monitor = nullptr;
     bool m_hasValidFrame = false;
     ULONGLONG m_lastRetryTick = 0;
+    std::vector<uint8_t> m_metaBuffer;
 
-    // Reusable GDI DIB fallback resources (matching DesktopWarp)
+    // Reusable region-sized GDI DIB fallback resources (sized to HUD canvas only, never full monitor)
     HDC m_gdiMemDC = nullptr;
     HBITMAP m_gdiBitmap = nullptr;
     HGDIOBJ m_gdiOldObj = nullptr;

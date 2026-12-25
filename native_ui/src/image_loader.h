@@ -25,7 +25,7 @@ public:
     AsyncImageCache() = default;
     ~AsyncImageCache() { shutdown(); }
 
-    void start();
+    void start(HWND notifyHwnd = nullptr);
     void shutdown();
 
     // Clears GPU D2D bitmaps (e.g. on device reset) while keeping thread pool intact.
@@ -52,6 +52,7 @@ private:
 
     std::atomic<bool> m_running{ false };
     std::atomic<uint64_t> m_readyVersion{ 0 };
+    HWND m_notifyHwnd = nullptr;
     std::vector<std::thread> m_workers;
 
     std::mutex m_mutex;

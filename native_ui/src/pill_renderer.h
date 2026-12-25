@@ -62,7 +62,16 @@ public:
 
     // Frame tick: advances springs, captures desktop backdrop, renders D3D11 glass + D2D UI
     // Returns true if the HUD is still visible / animating, false when completely parked hidden.
-    bool tickAndRender();
+    // Sets *outPresented (if non-null) to true when a frame was rendered & presented, false on zero-GPU idle skip.
+    bool tickAndRender(bool* outPresented = nullptr);
+
+    // Adaptive frame-pacing queries for main message loop:
+    // - isAnimating(): true while HUD is visible or fading out (false => block in GetMessageW).
+    // - needsContinuousRender(): true during active motion, Thinking, Live, Streaming, or dirty frame (60/120 Hz VSync).
+    // - idleWaitTimeoutMs(): sleep interval in MsgWaitForMultipleObjects when visible & visually idle.
+    bool needsContinuousRender() const;
+    DWORD idleWaitTimeoutMs() const;
+    void onAsyncImageReady();
 
     PillPhase phase() const { return m_phase; }
     bool isSoftHidden() const { return m_softHidden; }
@@ -93,8 +102,11 @@ private:
     void applyResponseScrollDelta(float step);
     void resetResponseScroll();
     void drawGlowingCaret(float cxPos, float centerY, float caretAlpha);
-    void drawInputBar(float barLeft, float barTop, float barW, float barH, const wchar_t* placeholder, float alphaScale);
+    void drawInputBar(float barLeft, float barTop, float barW, float barH, const wchar_t* placeholder, float alphaScale, bool animateCaret);
     void toggleLiveMode();
+    bool hasActiveMotionOrPhase() const;
+    bool isCaretAnimating() const;
+    void markFrameDirty() { m_frameDirty = true; }
     bool hitTestCmdActionBtn(float cx, float cy, float barLeft, float barTop, float barW, float barH) const;
     void drawLiveWaveformIcon(float cx, float cy, float scale, float alpha);
     void drawKeyboardIcon(float cx, float cy, float scale, float alpha);
@@ -116,7 +128,8 @@ private:
         float bottomWarp = 0.0f;
     };
 
-    void runDualKawaseBlur();
+    void runDualKawaseBlur(const RECT& activeCanvasRect);
+    RECT computeActiveBackdropCanvasRect() const;
     float computeInputBoxWidth() const;
     float targetInputPillH() const;
     float targetFollowupPillH() const;
@@ -134,6 +147,7 @@ private:
     RECT m_monitorFullRect{};
     RECT m_monitorWorkArea{};
     float m_dpiScale = 1.0f;
+    UINT m_monitorRefreshHz = 60;
 
     UINT m_canvasPhysW = 0;
     UINT m_canvasPhysH = 0;
@@ -160,6 +174,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psFloatingPill;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psLiveGlow;
     Microsoft::WRL::ComPtr<ID3D11BlendState> m_premulBlendState;
+    Microsoft::WRL::ComPtr<ID3D11RasterizerState> m_scissorRS;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> m_linearClampSampler;
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbBlur;
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbGlass;
@@ -184,7 +199,6 @@ private:
         UINT height = 0;
     };
     BlurTarget m_blurHalf;
-    BlurTarget m_blurQuarter;
     BlurTarget m_blurOut;
     BlurTarget m_responseBlurOut;
 
@@ -244,11 +258,18 @@ private:
     bool m_backendConnected = false;
     bool m_backdropDirty = true;
     float m_lastBackdropCaptureTime = -1.0f;
+    float m_backdropBurstUntil = -1.0f;
+    RECT m_validCanvasRect{};
+    RECT m_blurredCanvasRect{};
+    bool m_outsideActiveStale = false;
     bool m_responseLayerDirty = true;
+    bool m_frameDirty = true;
     float m_cachedRespPillW = 0.0f;
     float m_cachedRespPillH = 0.0f;
     float m_cachedRespScrollY = -99999.0f;
     float m_lastAnimCardRedrawTime = -1.0f;
+    float m_lastCaretRenderTime = -1.0f;
+    float m_codeCopiedUntilTime = -1.0f;
     uint64_t m_lastImageReadyVer = 0;
 
     // Text input state
@@ -283,7 +304,7 @@ private:
     float m_streamEndTime = 0.0f;
     int m_lastPolishIdx = -1;
 
-    // Hover & drag state
+    // Hover state
     bool m_hoverFollowupZone = false;
     bool m_hoverLiveBtn = false;
     bool m_liveMode = false;
@@ -295,12 +316,7 @@ private:
     float m_liveUserLevel = 0.0f;
     float m_liveAiLevel = 0.0f;
     bool m_followupTypingOpen = false;
-    bool m_pointerDown = false;
-    bool m_isDragging = false;
     bool m_positionDirty = false;
-    POINT m_dragStartScreenPt{};
-    int m_dragStartCanvasLeft = 0;
-    int m_dragStartCanvasTop = 0;
 
     // Spring animations
     SpringFloat m_pillW;

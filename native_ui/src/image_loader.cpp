@@ -109,7 +109,8 @@ bool downloadHttpBytes(const std::wstring& urlW, std::vector<uint8_t>& outBytes)
 
 } // namespace
 
-void AsyncImageCache::start() {
+void AsyncImageCache::start(HWND notifyHwnd) {
+    m_notifyHwnd = notifyHwnd;
     if (m_running.exchange(true)) return;
     // 3 lightweight workers so Spotify art + 3x3 OSM tiles load concurrently without blocking UI
     for (int i = 0; i < 3; ++i) {
@@ -221,6 +222,7 @@ void AsyncImageCache::workerLoop() {
 
         DecodedImage decoded = fetchAndDecode(nextUrl);
 
+        bool notifyReady = false;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             m_inFlight.erase(nextUrl);
@@ -230,10 +232,14 @@ void AsyncImageCache::workerLoop() {
                 }
                 m_readyDecoded[nextUrl] = std::move(decoded);
                 m_readyVersion.fetch_add(1, std::memory_order_relaxed);
+                notifyReady = true;
             } else {
                 if (m_failed.size() > 128) m_failed.clear();
                 m_failed.insert(nextUrl);
             }
+        }
+        if (notifyReady && m_notifyHwnd) {
+            PostMessageW(m_notifyHwnd, WM_AIDEN_IMAGE_READY, 0, 0);
         }
     }
 
