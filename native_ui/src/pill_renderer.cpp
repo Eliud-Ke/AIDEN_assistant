@@ -219,6 +219,8 @@ void PillRenderer::shutdown() {
     m_dcompDevice.Reset();
 
     m_blurHalf = {};
+    m_blurQuarter = {};
+    m_blurEighth = {};
     m_blurOut = {};
     m_responseBlurOut = {};
     m_responseLayerBitmap.Reset();
@@ -244,6 +246,8 @@ void PillRenderer::shutdown() {
     m_psFloatingPill.Reset();
     m_psResponseComp.Reset();
     m_psLiquidGlass.Reset();
+    m_psBackdropKawaseUp.Reset();
+    m_psBackdropKawaseDown.Reset();
     m_psKawaseUp.Reset();
     m_psKawaseDown.Reset();
     m_vsFullscreen.Reset();
@@ -302,10 +306,12 @@ bool PillRenderer::createDeviceAndShaders() {
         return SUCCEEDED(res) && blob != nullptr;
     };
 
-    ComPtr<ID3DBlob> vsBlob, psDownBlob, psUpBlob, psGlassBlob, psRespCompBlob, psFloatingPillBlob, psLiveGlowBlob;
+    ComPtr<ID3DBlob> vsBlob, psDownBlob, psUpBlob, psBkDownBlob, psBkUpBlob, psGlassBlob, psRespCompBlob, psFloatingPillBlob, psLiveGlowBlob;
     if (!compileShader("VS_Fullscreen", "vs_5_0", vsBlob)) return false;
     if (!compileShader("PS_GaussianH", "ps_5_0", psDownBlob)) return false;
     if (!compileShader("PS_GaussianV", "ps_5_0", psUpBlob)) return false;
+    if (!compileShader("PS_KawaseDown", "ps_5_0", psBkDownBlob)) return false;
+    if (!compileShader("PS_KawaseUp", "ps_5_0", psBkUpBlob)) return false;
     if (!compileShader("PS_LiquidGlass", "ps_5_0", psGlassBlob)) return false;
     if (!compileShader("PS_ResponseComposite", "ps_5_0", psRespCompBlob)) return false;
     if (!compileShader("PS_FloatingCommandPill", "ps_5_0", psFloatingPillBlob)) return false;
@@ -314,6 +320,8 @@ bool PillRenderer::createDeviceAndShaders() {
     if (FAILED(m_d3dDevice->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_vsFullscreen))) return false;
     if (FAILED(m_d3dDevice->CreatePixelShader(psDownBlob->GetBufferPointer(), psDownBlob->GetBufferSize(), nullptr, &m_psKawaseDown))) return false;
     if (FAILED(m_d3dDevice->CreatePixelShader(psUpBlob->GetBufferPointer(), psUpBlob->GetBufferSize(), nullptr, &m_psKawaseUp))) return false;
+    if (FAILED(m_d3dDevice->CreatePixelShader(psBkDownBlob->GetBufferPointer(), psBkDownBlob->GetBufferSize(), nullptr, &m_psBackdropKawaseDown))) return false;
+    if (FAILED(m_d3dDevice->CreatePixelShader(psBkUpBlob->GetBufferPointer(), psBkUpBlob->GetBufferSize(), nullptr, &m_psBackdropKawaseUp))) return false;
     if (FAILED(m_d3dDevice->CreatePixelShader(psGlassBlob->GetBufferPointer(), psGlassBlob->GetBufferSize(), nullptr, &m_psLiquidGlass))) return false;
     if (FAILED(m_d3dDevice->CreatePixelShader(psRespCompBlob->GetBufferPointer(), psRespCompBlob->GetBufferSize(), nullptr, &m_psResponseComp))) return false;
     if (FAILED(m_d3dDevice->CreatePixelShader(psFloatingPillBlob->GetBufferPointer(), psFloatingPillBlob->GetBufferSize(), nullptr, &m_psFloatingPill))) return false;
@@ -620,16 +628,24 @@ bool PillRenderer::createSwapChainAndTargets(UINT physW, UINT physH) {
     if (FAILED(m_d3dDevice->CreateShaderResourceView(m_canvasSnapTex.Get(), nullptr, &m_canvasSnapSRV))) return false;
 
     m_blurHalf = {};
+    m_blurQuarter = {};
+    m_blurEighth = {};
     m_blurOut = {};
     m_responseBlurOut = {};
     m_blurHalf.width = std::max(1u, physW / 2);
     m_blurHalf.height = std::max(1u, physH / 2);
+    m_blurQuarter.width = std::max(1u, physW / 4);
+    m_blurQuarter.height = std::max(1u, physH / 4);
+    m_blurEighth.width = std::max(1u, physW / 8);
+    m_blurEighth.height = std::max(1u, physH / 8);
     m_blurOut.width = std::max(1u, physW / 2);
     m_blurOut.height = std::max(1u, physH / 2);
     m_responseBlurOut.width = std::max(1u, physW / 2);
     m_responseBlurOut.height = std::max(1u, physH / 2);
 
     if (!createBlurTarget(m_d3dDevice.Get(), m_blurHalf.width, m_blurHalf.height, m_blurHalf.tex, m_blurHalf.rtv, m_blurHalf.srv)) return false;
+    if (!createBlurTarget(m_d3dDevice.Get(), m_blurQuarter.width, m_blurQuarter.height, m_blurQuarter.tex, m_blurQuarter.rtv, m_blurQuarter.srv)) return false;
+    if (!createBlurTarget(m_d3dDevice.Get(), m_blurEighth.width, m_blurEighth.height, m_blurEighth.tex, m_blurEighth.rtv, m_blurEighth.srv)) return false;
     if (!createBlurTarget(m_d3dDevice.Get(), m_blurOut.width, m_blurOut.height, m_blurOut.tex, m_blurOut.rtv, m_blurOut.srv)) return false;
     if (!createBlurTarget(m_d3dDevice.Get(), m_responseBlurOut.width, m_responseBlurOut.height, m_responseBlurOut.tex, m_responseBlurOut.rtv, m_responseBlurOut.srv)) return false;
 
@@ -2206,8 +2222,8 @@ RECT PillRenderer::computeActiveBackdropCanvasRect() const {
 
     float pillLeft = (kCanvasLogicalW - spanW) * 0.5f;
     float pillTop = kShadowPadLogical + std::max(0.0f, (kInputPillH - spanH) * 0.5f);
-    // Pad generously for optical rim refraction (19 * dpi) + 13-tap half-res Gaussian blur (~17 * dpi)
-    constexpr float kBackdropPadLogical = 40.0f;
+    // Pad generously for optical rim refraction (19 * dpi) + 3-level Dual-Kawase pyramid reach
+    constexpr float kBackdropPadLogical = 48.0f;
 
     int l = std::clamp((int)std::floor((pillLeft - kBackdropPadLogical) * m_dpiScale), 0, (int)m_canvasPhysW);
     int t = std::clamp((int)std::floor((pillTop - kBackdropPadLogical) * m_dpiScale), 0, (int)m_canvasPhysH);
@@ -2217,9 +2233,9 @@ RECT PillRenderer::computeActiveBackdropCanvasRect() const {
 }
 
 void PillRenderer::runDualKawaseBlur(const RECT& activeCanvasRect) {
-    if (!m_d3dContext || !m_backdropSharpSRV) return;
+    if (!m_d3dContext || !m_backdropSharpSRV || !m_psBackdropKawaseDown || !m_psBackdropKawaseUp) return;
 
-    auto drawBlurPass = [&](ID3D11ShaderResourceView* srcSRV, BlurTarget& dst, ID3D11PixelShader* ps, float offset, const D3D11_RECT& scissor) {
+    auto drawBlurPass = [&](ID3D11ShaderResourceView* srcSRV, UINT srcW, UINT srcH, BlurTarget& dst, ID3D11PixelShader* ps, float offset, const D3D11_RECT& scissor) {
         D3D11_VIEWPORT vp{};
         vp.Width = (float)dst.width;
         vp.Height = (float)dst.height;
@@ -2236,8 +2252,8 @@ void PillRenderer::runDualKawaseBlur(const RECT& activeCanvasRect) {
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (SUCCEEDED(m_d3dContext->Map(m_cbBlur.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
             auto* cb = static_cast<BlurCB*>(mapped.pData);
-            cb->texelSize[0] = 1.0f / (float)dst.width;
-            cb->texelSize[1] = 1.0f / (float)dst.height;
+            cb->texelSize[0] = 1.0f / (float)std::max(1u, srcW);
+            cb->texelSize[1] = 1.0f / (float)std::max(1u, srcH);
             cb->offset = offset;
             cb->pad = 0.0f;
             m_d3dContext->Unmap(m_cbBlur.Get(), 0);
@@ -2260,25 +2276,29 @@ void PillRenderer::runDualKawaseBlur(const RECT& activeCanvasRect) {
         m_d3dContext->PSSetShaderResources(0, 1, nullSRV);
     };
 
-    // Scissor blur strictly to the active pill sub-rect (half-res) to skip ~80-90% of pixels on compact pills.
-    // Pass 1 (H) includes +/-12 half-res vertical margin for Pass 2's 13-tap vertical Gaussian reach.
-    int halfW = (int)m_blurHalf.width;
-    int halfH = (int)m_blurHalf.height;
-    D3D11_RECT scissorH{};
-    scissorH.left   = std::clamp((int)(activeCanvasRect.left / 2) - 4, 0, halfW);
-    scissorH.top    = std::clamp((int)(activeCanvasRect.top  / 2) - 12, 0, halfH);
-    scissorH.right  = std::clamp((int)((activeCanvasRect.right  + 1) / 2) + 4, 0, halfW);
-    scissorH.bottom = std::clamp((int)((activeCanvasRect.bottom + 1) / 2) + 12, 0, halfH);
+    auto makeScissor = [](const RECT& fullRc, int div, int padPx, UINT dstW, UINT dstH) -> D3D11_RECT {
+        D3D11_RECT sc{};
+        sc.left   = std::clamp((int)(fullRc.left / div) - padPx, 0, (int)dstW);
+        sc.top    = std::clamp((int)(fullRc.top  / div) - padPx, 0, (int)dstH);
+        sc.right  = std::clamp((int)((fullRc.right  + div - 1) / div) + padPx, 0, (int)dstW);
+        sc.bottom = std::clamp((int)((fullRc.bottom + div - 1) / div) + padPx, 0, (int)dstH);
+        return sc;
+    };
 
-    D3D11_RECT scissorV{};
-    scissorV.left   = std::clamp((int)(activeCanvasRect.left / 2) - 4, 0, halfW);
-    scissorV.top    = std::clamp((int)(activeCanvasRect.top  / 2) - 4, 0, halfH);
-    scissorV.right  = std::clamp((int)((activeCanvasRect.right  + 1) / 2) + 4, 0, halfW);
-    scissorV.bottom = std::clamp((int)((activeCanvasRect.bottom + 1) / 2) + 4, 0, halfH);
+    // 3-Level Dual-Kawase Pyramid (1/2 -> 1/4 -> 1/8 -> 1/4 -> 1/2), scissored with cascading margins
+    // so upsample passes never sample outside freshly shaded regions.
+    constexpr float kKawaseOffset = 1.55f;
+    D3D11_RECT scHalfDown    = makeScissor(activeCanvasRect, 2, 24, m_blurHalf.width,    m_blurHalf.height);
+    D3D11_RECT scQuarterDown = makeScissor(activeCanvasRect, 4, 12, m_blurQuarter.width, m_blurQuarter.height);
+    D3D11_RECT scEighthDown  = makeScissor(activeCanvasRect, 8,  6, m_blurEighth.width,  m_blurEighth.height);
+    D3D11_RECT scQuarterUp   = makeScissor(activeCanvasRect, 4,  8, m_blurQuarter.width, m_blurQuarter.height);
+    D3D11_RECT scHalfUp      = makeScissor(activeCanvasRect, 2,  8, m_blurOut.width,     m_blurOut.height);
 
-    // Smooth 2-pass separable Gaussian blur (H -> V at half-res) for clean Acrylic/Mica frosting
-    drawBlurPass(m_backdropSharpSRV.Get(), m_blurHalf, m_psKawaseDown.Get(), 1.35f, scissorH);
-    drawBlurPass(m_blurHalf.srv.Get(), m_blurOut, m_psKawaseUp.Get(), 1.35f, scissorV);
+    drawBlurPass(m_backdropSharpSRV.Get(), m_canvasPhysW,        m_canvasPhysH,         m_blurHalf,    m_psBackdropKawaseDown.Get(), kKawaseOffset, scHalfDown);
+    drawBlurPass(m_blurHalf.srv.Get(),     m_blurHalf.width,     m_blurHalf.height,     m_blurQuarter, m_psBackdropKawaseDown.Get(), kKawaseOffset, scQuarterDown);
+    drawBlurPass(m_blurQuarter.srv.Get(),  m_blurQuarter.width,  m_blurQuarter.height,  m_blurEighth,  m_psBackdropKawaseDown.Get(), kKawaseOffset, scEighthDown);
+    drawBlurPass(m_blurEighth.srv.Get(),   m_blurEighth.width,   m_blurEighth.height,   m_blurQuarter, m_psBackdropKawaseUp.Get(),   kKawaseOffset, scQuarterUp);
+    drawBlurPass(m_blurQuarter.srv.Get(),  m_blurQuarter.width,  m_blurQuarter.height,  m_blurOut,     m_psBackdropKawaseUp.Get(),   kKawaseOffset, scHalfUp);
 
     m_d3dContext->RSSetState(nullptr);
     ID3D11RenderTargetView* nullRTV[] = { nullptr };

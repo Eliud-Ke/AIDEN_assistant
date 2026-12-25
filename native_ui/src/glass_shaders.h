@@ -63,6 +63,37 @@ float4 PS_GaussianV(VSOut input) : SV_Target {
 }
 
 // -----------------------------------------------------------------------------
+// True Dual-Kawase Pyramid Blur (1/2 -> 1/4 -> 1/8 -> 1/4 -> 1/2)
+// Creamy, artifact-free frosted glass smudge with zero text halo or striping.
+// gTexelSize = 1 / sourceTextureSize.
+// -----------------------------------------------------------------------------
+float4 PS_KawaseDown(VSOut input) : SV_Target {
+    float2 uv = input.uv;
+    float2 hp = gTexelSize * (0.5 * gBlurOffset);
+    float4 sum = gBlurInput.Sample(gSampler, uv) * 4.0;
+    sum += gBlurInput.Sample(gSampler, saturate(uv - hp));
+    sum += gBlurInput.Sample(gSampler, saturate(uv + hp));
+    sum += gBlurInput.Sample(gSampler, saturate(uv + float2( hp.x, -hp.y)));
+    sum += gBlurInput.Sample(gSampler, saturate(uv + float2(-hp.x,  hp.y)));
+    return sum * 0.125;
+}
+
+float4 PS_KawaseUp(VSOut input) : SV_Target {
+    float2 uv = input.uv;
+    float2 hp = gTexelSize * (0.5 * gBlurOffset);
+    float4 sum = 0.0;
+    sum += gBlurInput.Sample(gSampler, saturate(uv + float2(-hp.x * 2.0, 0.0)));
+    sum += gBlurInput.Sample(gSampler, saturate(uv + float2( hp.x * 2.0, 0.0)));
+    sum += gBlurInput.Sample(gSampler, saturate(uv + float2(0.0, -hp.y * 2.0)));
+    sum += gBlurInput.Sample(gSampler, saturate(uv + float2(0.0,  hp.y * 2.0)));
+    sum += gBlurInput.Sample(gSampler, saturate(uv + float2(-hp.x, -hp.y))) * 2.0;
+    sum += gBlurInput.Sample(gSampler, saturate(uv + float2( hp.x, -hp.y))) * 2.0;
+    sum += gBlurInput.Sample(gSampler, saturate(uv + float2(-hp.x,  hp.y))) * 2.0;
+    sum += gBlurInput.Sample(gSampler, saturate(uv + float2( hp.x,  hp.y))) * 2.0;
+    return sum / 12.0;
+}
+
+// -----------------------------------------------------------------------------
 // Apple Obsidian Smoked Refracting Glass Shader
 // Deep smoked velvet-black top -> softly translucent refracting lower glass,
 // crisp curved optical edge refraction, delicate lower hairline rim, zero shadow.
@@ -166,7 +197,7 @@ float4 PS_LiquidGlass(VSOut input) : SV_Target {
     float2 edgeNormal = calcGlassNormal(px);
     float depthInside = max(-d, 0.0);
 
-    float bevelWidth = 24.0 * gDpiScale;
+    float bevelWidth = 16.0 * gDpiScale;
     float edgeT = saturate(1.0 - depthInside / bevelWidth);
     float rimCurve = pow(edgeT, 2.0);
 
@@ -177,20 +208,27 @@ float4 PS_LiquidGlass(VSOut input) : SV_Target {
     // Subtle natural prism dispersion right along the curved glass rim
     float chromatic = 0.11 * rimCurve;
 
-    // Strong smooth blur in the interior (0.90) for effortless text readability,
-    // tapering down to crisp clear refraction (0.14) at the curved glass rim
-    float frostBlend = lerp(0.90, 0.14, pow(edgeT, 1.6));
+    // 100% creamy Dual-Kawase frost in the interior (zero sharp text bloom/halo),
+    // tapering down to crisp clear refraction (0.22) strictly along the curved glass rim
+    float frostBlend = lerp(1.00, 0.22, pow(edgeT, 1.6));
     float3 refracted = sampleRefractedBackdrop(input.uv, refractUV, chromatic, frostBlend);
 
+    // Subtle Apple/Acrylic saturation lift so frosted backdrop colors stay rich under dark glass
+    if (gHasBackdrop >= 0.5) {
+        float lumaSat = dot(refracted, float3(0.299, 0.587, 0.114));
+        refracted = saturate(lerp(float3(lumaSat, lumaSat, lumaSat), refracted, 1.22));
+    }
+
     // 2. Apple Top-to-Bottom Smoked Obsidian Vignette
-    //    yFrac = 0.0 at top edge (smoked dark obsidian), 1.0 at bottom edge (translucent glass)
-    float topSmoke = lerp(0.86, 0.38, smoothstep(0.06, 0.94, yFrac));
-    float edgeLift = pow(edgeT, 1.7) * lerp(0.06, 0.18, yFrac);
+    //    Full smoked obsidian from top (0%) to half (50%), then smoothly fades to clear liquid glass across bottom half (50% -> 100%)
+    float smokeZone = 1.0 - smoothstep(0.50, 1.00, yFrac);
+    float topSmoke = 0.86 * smokeZone;
+    float edgeLift = pow(edgeT, 1.7) * lerp(0.05, 0.15, yFrac) * smokeZone;
     float smokeAmt = saturate(topSmoke - edgeLift);
 
-    // Gently deepen over bright white backgrounds so white text stays effortless to read
+    // Gently deepen over bright white backgrounds only inside the smoked zone (never in the clear bottom rim)
     float luma = dot(refracted, float3(0.299, 0.587, 0.114));
-    smokeAmt = lerp(smokeAmt, min(0.90, smokeAmt + 0.14), smoothstep(0.50, 0.92, luma));
+    smokeAmt = lerp(smokeAmt, min(0.94, smokeAmt + 0.08 * smokeZone), smoothstep(0.55, 0.92, luma));
 
     float3 obsidian = float3(0.012, 0.014, 0.020);
     float3 bodyCol = lerp(refracted, obsidian, smokeAmt);
@@ -203,7 +241,7 @@ float4 PS_LiquidGlass(VSOut input) : SV_Target {
     float3 rimTint = lerp(float3(0.76, 0.80, 0.88), refracted * 0.65 + float3(0.55, 0.60, 0.68), 0.55);
     bodyCol += rimTint * hairline * rimStrength;
 
-    // Static subtle micro-dither to prevent 8-bit banding in the vignette
+    // Invisible static micro-dither (smooth glossy liquid glass, zero 8-bit banding)
     float grain = (hash12(px) - 0.5) * 0.006;
     bodyCol = saturate(bodyCol + grain);
 

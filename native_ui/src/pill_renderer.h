@@ -169,6 +169,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D11VertexShader> m_vsFullscreen;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psKawaseDown;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psKawaseUp;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psBackdropKawaseDown;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psBackdropKawaseUp;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psLiquidGlass;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psResponseComp;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psFloatingPill;
@@ -199,6 +201,8 @@ private:
         UINT height = 0;
     };
     BlurTarget m_blurHalf;
+    BlurTarget m_blurQuarter;
+    BlurTarget m_blurEighth;
     BlurTarget m_blurOut;
     BlurTarget m_responseBlurOut;
 
