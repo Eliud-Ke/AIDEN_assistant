@@ -765,6 +765,31 @@ void NativeCardHost::clear() {
     m_draggingSliderIdx = -1;
 }
 
+bool NativeCardHost::hasAnimatedCard(float elapsedTime) const {
+    for (const auto& c : m_cards) {
+        switch (c.kind) {
+            case CardKind::Weather:
+            case CardKind::Location:
+                return true;
+            case CardKind::SpotifyTracks:
+            case CardKind::SpotifyArtist:
+            case CardKind::SpotifyAlbums:
+            case CardKind::SpotifyPlaylists:
+            case CardKind::SpotifyLibraryPlaylists:
+                if (!c.spotify.playingId.empty()) return true;
+                break;
+            case CardKind::YouTube:
+                if (c.youtube.copiedUntilTime > 0.0f && elapsedTime <= c.youtube.copiedUntilTime + 0.25f) {
+                    return true;
+                }
+                break;
+            default:
+                break;
+        }
+    }
+    return false;
+}
+
 bool NativeCardHost::addCardJson(
     const std::string& cardType,
     const std::string& utf8Json,

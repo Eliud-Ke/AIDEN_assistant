@@ -58,6 +58,7 @@ public:
     bool empty() const { return m_cards.empty(); }
     float totalHeight() const { return m_totalHeight; }
     bool isDraggingSlider() const { return m_draggingSliderIdx >= 0; }
+    bool hasAnimatedCard(float elapsedTime) const;
 
     // Parses and appends a dedicated UI card (max 3 per response)
     bool addCardJson(

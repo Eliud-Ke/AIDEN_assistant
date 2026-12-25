@@ -6,6 +6,7 @@ import os
 import queue
 import random
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -189,10 +190,9 @@ def record_live_task_step(
     step_label: str = "",
 ) -> None:
     """
-    Records a completed tool turn on the active delegated task and sends an organic
-    progress signal to Gemini Live (randomly silent turn_complete=False vs brief check-in turn_complete=True).
+    Records a completed tool turn on the active delegated task (readable on demand via
+    check_task_progress) without pinging/interrupting Gemini Live mid-task.
     """
-    now = time.time()
     tools_str = ", ".join(tool_names) if tool_names else "step"
     label = (step_label or "").strip() or f"Completed {tools_str}"
 
@@ -201,26 +201,6 @@ def record_live_task_step(
             return
         _active_task["current_step"] = label
         _active_task["steps_log"].append(label)
-        req_preview = _active_task["request"]
-        since_spoken = now - _active_task["last_spoken_progress_at"]
-        # Organic random feel: ~38% chance to give a quick casual check-in (with >=3.5s cooldown),
-        # otherwise update Live context silently so Aiden stays aware without chattering every micro-step.
-        should_speak = (since_spoken >= 3.5) and (random.random() < 0.38)
-        if should_speak:
-            _active_task["last_spoken_progress_at"] = now
-
-    if should_speak:
-        msg = (
-            f"[TASK PROGRESS - TURN {turn_num}] Still working on '{req_preview}'. "
-            f"Just finished step: {label} (tools: {tools_str}). "
-            "Give the user a brief, natural 1-sentence casual status check-in (do NOT claim the task is finished yet)."
-        )
-    else:
-        msg = (
-            f"[TASK PROGRESS - SILENT UPDATE] Task '{req_preview}' completed step {turn_num}: "
-            f"{label} (tools: {tools_str}). Still running."
-        )
-    push_live_context_message(msg, turn_complete=should_speak)
 
 
 def complete_live_task(
@@ -364,41 +344,247 @@ def _find_live_main_script() -> Optional[Path]:
     return None
 
 
+def _read_filtered_ans_state() -> Dict[str, Any]:
+    """Reads the filtered 7-field ANS snapshot directly from RAM for Live Mode tool RPC."""
+    try:
+        try:
+            from ans import system_ans
+        except ImportError:
+            from backend.ans import system_ans  # type: ignore
+
+        with system_ans.lock:
+            snapshot: Dict[str, Any] = {
+                "ok": True,
+                "ans_active": bool(system_ans.should_run()),
+                "user": system_ans.state.get("user_name", ""),
+                "time": system_ans.state.get("time_str", ""),
+                "vitals": system_ans.state.get("vitals_str", ""),
+                "focus": system_ans.state.get("focus_str", ""),
+                "vibe": system_ans.state.get("vibe_str", ""),
+            }
+            if system_ans.state.get("open_windows_str"):
+                snapshot["open_windows"] = system_ans.state["open_windows_str"]
+            if system_ans.state.get("media_str"):
+                snapshot["media"] = system_ans.state["media_str"]
+        if not snapshot["ans_active"]:
+            snapshot["note"] = "Main backend is in sleep mode, so live vitals/window telemetry may be stale."
+        return snapshot
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+class _LiveSidecarProxy:
+    """
+    Manages a warm persistent live-main.py --daemon child process (isolated OS process & GIL!)
+    with NDJSON IPC over stdin/stdout. Provides instant connects (~1.5s) with ZERO GIL contention
+    against main.py's multi-step tools, OpenAI streaming, File Agent, or Antigravity jobs.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
+        self._proc: Optional[subprocess.Popen] = None
+        self._ready_event = threading.Event()
+        self._status_cb: Optional[Any] = None
+        self._audio_level_cb: Optional[Any] = None
+
+    def _build_sidecar_cmd(self) -> Optional[list]:
+        if getattr(sys, "frozen", False):
+            return [sys.executable, "--live-daemon"]
+        script_path = _find_live_main_script()
+        if script_path is None:
+            return None
+        return [sys.executable, "-u", str(script_path), "--daemon"]
+
+    def ensure_running(self) -> bool:
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None:
+                return True
+            cmd = self._build_sidecar_cmd()
+            if not cmd:
+                print("⚠️ [LIVE SIDECAR] live-main.py not found.")
+                return False
+            self._ready_event.clear()
+            creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+            try:
+                cwd = str(Path(__file__).resolve().parent)
+                env = os.environ.copy()
+                env["PYTHONUTF8"] = "1"
+                env["PYTHONIOENCODING"] = "utf-8"
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=cwd,
+                    env=env,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                    creationflags=creation_flags,
+                )
+            except Exception as e:
+                print(f"⚠️ [LIVE SIDECAR] Failed to spawn daemon: {e}")
+                return False
+            self._proc = proc
+
+        threading.Thread(target=self._read_stdout, args=(proc,), daemon=True, name="AidenLiveSidecarOut").start()
+        threading.Thread(target=self._read_stderr, args=(proc,), daemon=True, name="AidenLiveSidecarErr").start()
+        return True
+
+    def _send_cmd(self, obj: Dict[str, Any]) -> bool:
+        with self._lock:
+            proc = self._proc
+        if proc is None or proc.poll() is not None or proc.stdin is None:
+            return False
+        line = json.dumps(obj, ensure_ascii=False) + "\n"
+        with self._write_lock:
+            try:
+                proc.stdin.write(line)
+                proc.stdin.flush()
+                return True
+            except Exception:
+                return False
+
+    def _handle_tool_rpc(self, call_id: str, name: str, args: Dict[str, Any]) -> None:
+        try:
+            if name == "get_consciousness_state":
+                payload = _read_filtered_ans_state()
+            elif name == "delegate_task":
+                payload = delegate_live_task(str(args.get("request") or ""))
+            elif name == "check_task_progress":
+                payload = get_live_task_progress()
+            elif name == "stop_task":
+                payload = stop_active_live_task()
+            else:
+                payload = {"ok": False, "error": f"Unknown tool: {name}"}
+        except Exception as e:
+            payload = {"ok": False, "error": str(e)}
+        self._send_cmd({"cmd": "tool_reply", "call_id": call_id, "payload": payload})
+
+    def _read_stdout(self, proc: subprocess.Popen) -> None:
+        try:
+            if proc.stdout is None:
+                return
+            for raw_line in proc.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except Exception:
+                    continue
+                ev = msg.get("event")
+                if ev == "ready":
+                    self._ready_event.set()
+                    print("⚡ [LIVE SIDECAR] Warm worker ready in isolated OS process (zero GIL contention).")
+                elif ev == "status":
+                    cb = self._status_cb
+                    if cb:
+                        cb(str(msg.get("status") or ""), str(msg.get("message") or ""))
+                elif ev == "audio_level":
+                    cb = self._audio_level_cb
+                    if cb:
+                        cb(float(msg.get("user", 0.0)), float(msg.get("ai", 0.0)))
+                elif ev == "tool_request":
+                    call_id = str(msg.get("call_id") or "")
+                    name = str(msg.get("name") or "")
+                    args = msg.get("args") if isinstance(msg.get("args"), dict) else {}
+                    if call_id and name:
+                        threading.Thread(
+                            target=self._handle_tool_rpc,
+                            args=(call_id, name, args),
+                            daemon=True,
+                        ).start()
+        except Exception as e:
+            print(f"⚠️ [LIVE SIDECAR] Stdout reader error: {e}")
+        finally:
+            with self._lock:
+                is_cur = (self._proc is proc)
+                if is_cur:
+                    self._proc = None
+            if is_cur and self._status_cb:
+                self._status_cb("stopped", "")
+
+    def _read_stderr(self, proc: subprocess.Popen) -> None:
+        try:
+            if proc.stderr is None:
+                return
+            for raw_line in proc.stderr:
+                line = raw_line.rstrip()
+                if line:
+                    print(f"[LIVE] {line}")
+        except Exception:
+            pass
+
+    def start(self, status_cb: Any = None, audio_level_cb: Any = None) -> None:
+        self._status_cb = status_cb
+        self._audio_level_cb = audio_level_cb
+        if not self.ensure_running():
+            if status_cb:
+                status_cb("error", "Failed to start isolated Gemini Live worker.")
+            return
+        self._ready_event.wait(timeout=12.0)
+        if not self._send_cmd({"cmd": "start"}):
+            if status_cb:
+                status_cb("error", "Gemini Live worker was not ready.")
+
+    def stop(self, notify: bool = True, status_cb: Any = None) -> None:
+        self._status_cb = None
+        self._audio_level_cb = None
+        self._send_cmd({"cmd": "stop", "notify": False})
+        if notify and status_cb:
+            status_cb("stopped", "")
+
+    def push_context_message(self, text: str, turn_complete: bool = True) -> bool:
+        return self._send_cmd({
+            "cmd": "push_context",
+            "text": text,
+            "turn_complete": bool(turn_complete),
+        })
+
+    def shutdown(self) -> None:
+        with self._lock:
+            proc = self._proc
+            self._proc = None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                if proc.stdin is not None:
+                    try:
+                        proc.stdin.write('{"cmd":"shutdown"}\n')
+                        proc.stdin.flush()
+                    except Exception:
+                        pass
+                try:
+                    proc.wait(timeout=1.2)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+        except Exception:
+            pass
+
+
 def _ensure_live_controller() -> Optional[Any]:
-    """Lazily loads backend/live-main.py once in-process and caches its LiveSessionController."""
+    """Returns the warm persistent _LiveSidecarProxy singleton (spawns isolated process once)."""
     global _live_controller
     with _live_lock:
-        if _live_controller is not None:
-            return _live_controller
-
-    script_path = _find_live_main_script()
-    if script_path is None:
-        print("⚠️ [LIVE] live-main.py not found in backend or frozen bundle.")
-        return None
-
-    try:
-        spec = importlib.util.spec_from_file_location("aiden_live_main", str(script_path))
-        if spec is None or spec.loader is None:
-            return None
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        ctrl = mod.LiveSessionController()
-        ctrl.warm_up()
-        with _live_lock:
-            if _live_controller is None:
-                _live_controller = ctrl
-            return _live_controller
-    except Exception as e:
-        print(f"⚠️ [LIVE] Failed to load live-main.py in-process: {e}")
-        return None
+        if _live_controller is None:
+            _live_controller = _LiveSidecarProxy()
+        ctrl = _live_controller
+    ctrl.ensure_running()
+    return ctrl
 
 
 def preload_live_mode_async() -> None:
-    """Preloads google-genai, sounddevice, and genai.Client in the background at backend boot."""
+    """Pre-spawns the warm isolated Gemini Live sidecar process at backend boot."""
     def _warm():
-        ctrl = _ensure_live_controller()
-        if ctrl is not None:
-            print("⚡ [LIVE] Gemini Live SDK & audio pre-warmed in RAM (instant connect ready).")
+        _ensure_live_controller()
 
     threading.Thread(target=_warm, daemon=True, name="AidenLivePreload").start()
 
@@ -419,7 +605,7 @@ def _on_live_audio_level(user_level: float, ai_level: float) -> None:
 
 
 def stop_live_mode(broadcast: bool = True) -> None:
-    """Immediately stops the active in-process Gemini Live session."""
+    """Immediately stops the active Gemini Live voice session (keeps warm sidecar alive for next instant start)."""
     reset_live_task_state("Live mode stopped.")
     with _live_lock:
         ctrl = _live_controller
@@ -428,21 +614,30 @@ def stop_live_mode(broadcast: bool = True) -> None:
         print("🛑 [LIVE] Gemini Live session stopped.")
 
 
+def shutdown_live_sidecar() -> None:
+    """Cleanly terminates the persistent sidecar worker process when main.py exits."""
+    reset_live_task_state("Backend shutting down.")
+    with _live_lock:
+        ctrl = _live_controller
+    if ctrl is not None and hasattr(ctrl, "shutdown"):
+        ctrl.shutdown()
+
+
 def start_live_mode() -> None:
-    """Starts an in-process Gemini Live session using the pre-warmed SDK & client."""
+    """Starts a Gemini Live voice session in the pre-warmed isolated sidecar process."""
     broadcast_event({"type": "live_status", "status": "connecting"})
 
     def _launch():
         ctrl = _ensure_live_controller()
         if ctrl is None:
-            _on_live_status("error", "Failed to initialize Gemini Live module.")
+            _on_live_status("error", "Failed to initialize Gemini Live worker.")
             return
         ctrl.start(status_cb=_on_live_status, audio_level_cb=_on_live_audio_level)
 
     threading.Thread(target=_launch, daemon=True, name="AidenLiveStart").start()
 
 
-atexit.register(stop_live_mode, False)
+atexit.register(shutdown_live_sidecar)
 
 # UI surface visibility state (tracks whether chat_pill is minimized to 68x68 Living Cube)
 _ui_surface_lock = threading.Lock()

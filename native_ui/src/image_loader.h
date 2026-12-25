@@ -35,6 +35,9 @@ public:
     // or queues an async fetch and returns nullptr while loading.
     ID2D1Bitmap* getOrRequest(const std::string& url, ID2D1DeviceContext* d2dContext);
 
+    // Monotonic counter incremented on background threads whenever a decoded image becomes ready.
+    uint64_t readyVersion() const { return m_readyVersion.load(std::memory_order_relaxed); }
+
 private:
     struct DecodedImage {
         std::string url;
@@ -48,6 +51,7 @@ private:
     static DecodedImage fetchAndDecode(const std::string& url);
 
     std::atomic<bool> m_running{ false };
+    std::atomic<uint64_t> m_readyVersion{ 0 };
     std::vector<std::thread> m_workers;
 
     std::mutex m_mutex;

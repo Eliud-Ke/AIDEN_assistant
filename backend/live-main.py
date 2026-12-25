@@ -24,9 +24,10 @@ import math
 import os
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 # Ensure sibling backend modules (auth_manager, configuration) are importable
 # whether launched from repo root or from inside backend/.
@@ -333,15 +334,25 @@ async def _run_single_tool_call(
     fc,
     pending_tools: dict[str, asyncio.Task],
     ws_send_lock: Optional[asyncio.Lock] = None,
+    tool_rpc: Optional[Callable[[str, dict], Any]] = None,
 ) -> None:
     """Runs a single Gemini Live tool call asynchronously and schedules its response WHEN_IDLE."""
     try:
-        if fc.name == "get_consciousness_state":
+        args = dict(fc.args or {})
+        if tool_rpc is not None and fc.name in (
+            "get_consciousness_state",
+            "delegate_task",
+            "check_task_progress",
+            "stop_task",
+        ):
+            payload = await tool_rpc(fc.name, args)
+            print(f"\n[TOOL RPC] {fc.name} -> ok={payload.get('ok')}", flush=True)
+        elif fc.name == "get_consciousness_state":
             payload = await fetch_ans_state_from_main()
             status = "ok" if payload.get("ok") else "unavailable"
             print(f"\n[TOOL] get_consciousness_state() -> {status}", flush=True)
         elif fc.name == "delegate_task":
-            req_text = str((fc.args or {}).get("request") or "").strip()
+            req_text = str(args.get("request") or "").strip()
             payload = execute_delegated_task(req_text)
             tag = "busy" if payload.get("busy") else ("started" if payload.get("ok") else "failed")
             print(f"\n[TOOL] delegate_task({req_text[:80]!r}) -> {tag}", flush=True)
@@ -383,10 +394,11 @@ def dispatch_tool_calls(
     tool_call,
     pending_tools: dict[str, asyncio.Task],
     ws_send_lock: Optional[asyncio.Lock] = None,
+    tool_rpc: Optional[Callable[[str, dict], Any]] = None,
 ) -> None:
     """Schedules each function call as a non-blocking background task."""
     for fc in tool_call.function_calls or []:
-        task = asyncio.create_task(_run_single_tool_call(session, fc, pending_tools, ws_send_lock))
+        task = asyncio.create_task(_run_single_tool_call(session, fc, pending_tools, ws_send_lock, tool_rpc))
         if fc.id:
             pending_tools[fc.id] = task
 
@@ -425,6 +437,7 @@ async def receive_live_audio(
     stop_event: asyncio.Event,
     ws_send_lock: asyncio.Lock,
     compute_levels: bool = False,
+    tool_rpc: Optional[Callable[[str, dict], Any]] = None,
 ) -> None:
     """Receives Gemini Live audio, handles barge-in interruptions, dispatches non-blocking tools, and prints transcripts."""
     pending_tools: dict[str, asyncio.Task] = {}
@@ -438,7 +451,7 @@ async def receive_live_audio(
                     return
 
                 if message.tool_call:
-                    dispatch_tool_calls(session, message.tool_call, pending_tools, ws_send_lock)
+                    dispatch_tool_calls(session, message.tool_call, pending_tools, ws_send_lock, tool_rpc)
                     continue
 
                 if message.tool_call_cancellation and message.tool_call_cancellation.ids:
@@ -622,6 +635,7 @@ async def run_live_session(
     push_queue: Optional[asyncio.Queue[tuple[str, bool]]] = None,
     status_cb: Optional[Callable[[str, str], None]] = None,
     audio_level_cb: Optional[Callable[[float, float], None]] = None,
+    tool_rpc: Optional[Callable[[str, dict], Any]] = None,
 ) -> None:
     if client is None:
         api_key = get_gemini_api_key()
@@ -719,6 +733,7 @@ async def run_live_session(
                     stop_event,
                     ws_send_lock,
                     compute_levels=(audio_level_cb is not None),
+                    tool_rpc=tool_rpc,
                 )
             )
             stop_waiter = asyncio.create_task(stop_event.wait())
@@ -815,6 +830,7 @@ class LiveSessionController:
         self,
         status_cb: Optional[Callable[[str, str], None]] = None,
         audio_level_cb: Optional[Callable[[float, float], None]] = None,
+        tool_rpc: Optional[Callable[[str, dict], Any]] = None,
     ) -> None:
         self.stop(notify=False)
         with self._lock:
@@ -852,6 +868,7 @@ class LiveSessionController:
                         push_queue=push_q,
                         status_cb=status_cb,
                         audio_level_cb=audio_level_cb,
+                        tool_rpc=tool_rpc,
                     )
                 )
             except asyncio.CancelledError:
@@ -904,15 +921,134 @@ class LiveSessionController:
             _emit_status("stopped", "", status_cb)
 
 
-def main() -> None:
+def run_daemon_mode(model: str, voice: Optional[str]) -> None:
+    """
+    Warm persistent sidecar worker running in its own isolated OS process & Python GIL.
+    Communicates with backend/server.py using newline-delimited JSON (NDJSON) over stdin/stdout
+    so main.py's heavy multi-step tools can NEVER starve PortAudio or Gemini Live audio.
+    """
+    # Ensure UTF-8 stdio pipes on Windows before capturing protocol stdout
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    # Redirect normal print() calls to stderr so stdout stays 100% pure NDJSON protocol frames
+    proto_out = sys.stdout
+    sys.stdout = sys.stderr
+    proto_lock = threading.Lock()
+
+    def send_frame(obj: dict) -> None:
+        line = json.dumps(obj, ensure_ascii=False) + "\n"
+        with proto_lock:
+            try:
+                proto_out.write(line)
+                proto_out.flush()
+            except Exception:
+                pass
+
+    rpc_lock = threading.Lock()
+    pending_rpcs: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Future]] = {}
+
+    async def tool_rpc(name: str, args: dict) -> dict:
+        call_id = str(uuid.uuid4())
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+        with rpc_lock:
+            pending_rpcs[call_id] = (loop, fut)
+        send_frame({"event": "tool_request", "call_id": call_id, "name": name, "args": args})
+        try:
+            return await asyncio.wait_for(fut, timeout=8.0)
+        except asyncio.TimeoutError:
+            with rpc_lock:
+                pending_rpcs.pop(call_id, None)
+            return {"ok": False, "error": f"Timed out waiting for main backend reply to {name}."}
+        except asyncio.CancelledError:
+            with rpc_lock:
+                pending_rpcs.pop(call_id, None)
+            raise
+
+    def resolve_rpc(call_id: str, payload: dict) -> None:
+        with rpc_lock:
+            entry = pending_rpcs.pop(call_id, None)
+        if entry is None:
+            return
+        loop, fut = entry
+
+        def _done() -> None:
+            if not fut.done():
+                fut.set_result(payload)
+
+        try:
+            loop.call_soon_threadsafe(_done)
+        except RuntimeError:
+            pass
+
+    def on_status(status: str, message: str = "") -> None:
+        ev = {"event": "status", "status": status}
+        if message:
+            ev["message"] = message
+        send_frame(ev)
+
+    def on_audio_level(user_lvl: float, ai_lvl: float) -> None:
+        send_frame({"event": "audio_level", "user": round(float(user_lvl), 3), "ai": round(float(ai_lvl), 3)})
+
+    ctrl = LiveSessionController(model=model, voice=voice)
+    ctrl.warm_up()
+    send_frame({"event": "ready"})
+
+    try:
+        for raw_line in sys.stdin:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except Exception:
+                continue
+            cmd = msg.get("cmd")
+            if cmd == "start":
+                ctrl.start(status_cb=on_status, audio_level_cb=on_audio_level, tool_rpc=tool_rpc)
+            elif cmd == "stop":
+                notify = bool(msg.get("notify", False))
+                ctrl.stop(notify=notify, status_cb=on_status if notify else None)
+            elif cmd == "push_context":
+                text = str(msg.get("text") or "")
+                tc = bool(msg.get("turn_complete", True))
+                if text:
+                    ctrl.push_context_message(text, turn_complete=tc)
+            elif cmd == "tool_reply":
+                call_id = str(msg.get("call_id") or "")
+                payload = msg.get("payload")
+                if call_id and isinstance(payload, dict):
+                    resolve_rpc(call_id, payload)
+            elif cmd == "shutdown":
+                break
+    except KeyboardInterrupt:
+        pass
+    finally:
+        ctrl.stop(notify=False)
+
+
+def main() -> None:
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
     parser = argparse.ArgumentParser(description="AIDEN Gemini Live audio-to-audio prototype")
     parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Gemini Live model ID (default: {DEFAULT_MODEL})")
     parser.add_argument("--voice", default=None, help="Optional prebuilt Gemini voice name (e.g. Puck, Kore, Aoede)")
     parser.add_argument("--list-devices", action="store_true", help="List available audio devices and exit")
+    parser.add_argument("--daemon", action="store_true", help="Run as a warm isolated NDJSON sidecar worker for server.py")
     args = parser.parse_args()
+
+    if args.daemon:
+        run_daemon_mode(model=args.model, voice=args.voice)
+        return
 
     if args.list_devices:
         print(sd.query_devices())

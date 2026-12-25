@@ -9,6 +9,26 @@ if hasattr(sys.stderr, 'reconfigure'):
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()
+    # Fast-path isolated Gemini Live warm sidecar worker (--live-daemon) for frozen PyInstaller builds
+    if len(sys.argv) >= 2 and sys.argv[1] == "--live-daemon":
+        import importlib.util as _ilu
+        from pathlib import Path as _P
+        _candidates = []
+        if getattr(sys, "frozen", False):
+            _mp = getattr(sys, "_MEIPASS", None)
+            if _mp:
+                _candidates.append(_P(_mp) / "live-main.py")
+            _candidates.append(_P(sys.executable).resolve().parent / "live-main.py")
+            _candidates.append(_P(sys.executable).resolve().parent / "_internal" / "live-main.py")
+        _candidates.append(_P(__file__).resolve().parent / "live-main.py")
+        _script = next((p for p in _candidates if p.is_file()), None)
+        if _script is not None:
+            _spec = _ilu.spec_from_file_location("aiden_live_main", str(_script))
+            if _spec and _spec.loader:
+                _mod = _ilu.module_from_spec(_spec)
+                _spec.loader.exec_module(_mod)
+                _mod.run_daemon_mode(model=_mod.DEFAULT_MODEL, voice=None)
+        sys.exit(0)
     # Fast-path CLI dispatcher for standalone PyInstaller binary (--cli-module <name> [flags...])
     if len(sys.argv) >= 3 and sys.argv[1] == "--cli-module":
         target_module = sys.argv[2]
@@ -869,6 +889,7 @@ async def main_loop():
                         raise Exception(f"Brain API Failure: {e_api}")
 
                     first_token = True
+                    last_chunk_emit_t = 0.0
                     tool_calls_buffer = {}
                     is_tool_call = False
                     live_tool_names = []
@@ -970,14 +991,17 @@ async def main_loop():
 
                                 full_ai_msg += token
                                 print(token, end="", flush=True)
-                                ui_stream_text = re.sub(
-                                    r"::[a-z0-9_-]+\[[\s\S]*?(?:\]::|$)",
-                                    "",
-                                    full_ai_msg,
-                                    flags=re.IGNORECASE,
-                                ).strip()
-                                await server.broadcast_stream_chunk(token, ui_stream_text)
-                                await asyncio.sleep(0)
+                                now_chunk_t = time.perf_counter()
+                                if (now_chunk_t - last_chunk_emit_t) >= 0.08:
+                                    last_chunk_emit_t = now_chunk_t
+                                    ui_stream_text = re.sub(
+                                        r"::[a-z0-9_-]+\[[\s\S]*?(?:\]::|$)",
+                                        "",
+                                        full_ai_msg,
+                                        flags=re.IGNORECASE,
+                                    ).strip()
+                                    await server.broadcast_stream_chunk(token, ui_stream_text)
+                                    await asyncio.sleep(0)
 
                         elif event_type == "response.completed":
                             resp_obj = getattr(event, "response", None)

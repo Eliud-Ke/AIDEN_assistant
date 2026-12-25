@@ -249,6 +249,7 @@ private:
     float m_cachedRespPillH = 0.0f;
     float m_cachedRespScrollY = -99999.0f;
     float m_lastAnimCardRedrawTime = -1.0f;
+    uint64_t m_lastImageReadyVer = 0;
 
     // Text input state
     std::wstring m_inputText;
@@ -276,6 +277,7 @@ private:
     bool m_isStreaming = false;
     bool m_polishingResponse = false;
     bool m_responseReadyToReveal = false;
+    bool m_responseDocDirty = false;
     float m_polishStartTime = 0.0f;
     float m_polishRotateTimer = 0.0f;
     float m_streamEndTime = 0.0f;

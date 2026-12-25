@@ -229,6 +229,7 @@ void AsyncImageCache::workerLoop() {
                     m_readyDecoded.erase(m_readyDecoded.begin());
                 }
                 m_readyDecoded[nextUrl] = std::move(decoded);
+                m_readyVersion.fetch_add(1, std::memory_order_relaxed);
             } else {
                 if (m_failed.size() > 128) m_failed.clear();
                 m_failed.insert(nextUrl);
