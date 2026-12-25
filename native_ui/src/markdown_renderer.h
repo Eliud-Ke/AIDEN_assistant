@@ -50,7 +50,7 @@ public:
     ) const;
 
     // Document-relative hover & click interaction for code copy buttons and clickable links.
-    // Returns true if cursor is over an interactive element (link or copy button).
+    // onHover returns true only when hover visual state actually changed (avoids redundant redraws).
     bool onHover(float docX, float docY);
     bool onClick(float docX, float docY, float elapsedTime, std::wstring& outCopyText, std::wstring& outOpenUrl);
 

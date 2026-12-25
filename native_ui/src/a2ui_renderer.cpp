@@ -1372,14 +1372,16 @@ bool A2UISurfaceHost::onMouseMove(float relX, float relY, const A2UIResources& r
         updateSliderFromX(relX, res);
         return true;
     }
-    m_hoverHitIdx = -1;
+    int nextHover = -1;
     for (int i = (int)m_hits.size() - 1; i >= 0; --i) {
         if (!m_hits[i].disabled && ptInRect(relX, relY, m_hits[i].rect)) {
-            m_hoverHitIdx = i;
-            return true;
+            nextHover = i;
+            break;
         }
     }
-    return false;
+    bool changed = (nextHover != m_hoverHitIdx);
+    m_hoverHitIdx = nextHover;
+    return changed;
 }
 
 bool A2UISurfaceHost::onMouseDown(

@@ -1939,7 +1939,6 @@ bool PillRenderer::onMouseMove(int clientX, int clientY, CardAction& outCardActi
             m_frameDirty = true;
             return false;
         }
-        bool prevHoverFollowup = m_hoverFollowupZone;
         m_hoverFollowupZone = (cx >= pillLeft && cx <= pillLeft + pillW &&
                                cy >= pillTop && cy <= pillTop + pillH);
         FollowupGeom fg = computeFollowupGeom(pillW, pillH);
@@ -1949,25 +1948,27 @@ bool PillRenderer::onMouseMove(int clientX, int clientY, CardAction& outCardActi
         if (m_hoverFollowupZone && !overFloatingPill) {
             float docX = cx - (pillLeft + kResponseSidePad);
             float docY = cy - (pillTop + kResponseTopPad) + m_responseScrollY;
-            m_responseDoc.onHover(docX, docY);
+            bool hoverChanged = m_responseDoc.onHover(docX, docY);
             if (!m_cards.empty()) {
-                m_cards.onMouseMove(docX, docY - cardsSectionOffsetY(), makeCardResources(), outCardAction);
+                hoverChanged |= m_cards.onMouseMove(docX, docY - cardsSectionOffsetY(), makeCardResources(), outCardAction);
             }
             if (!m_a2ui.empty()) {
-                m_a2ui.onMouseMove(docX, docY - a2uiSectionOffsetY(), makeA2uiResources());
+                hoverChanged |= m_a2ui.onMouseMove(docX, docY - a2uiSectionOffsetY(), makeA2uiResources());
             }
-            m_responseLayerDirty = true;
-            m_frameDirty = true;
+            if (hoverChanged) {
+                m_responseLayerDirty = true;
+                m_frameDirty = true;
+            }
         } else {
-            m_responseDoc.onHover(-1000.0f, -1000.0f);
+            bool hoverChanged = m_responseDoc.onHover(-1000.0f, -1000.0f);
             if (!m_cards.empty()) {
                 CardAction dummy{};
-                m_cards.onMouseMove(-1000.0f, -1000.0f, makeCardResources(), dummy);
+                hoverChanged |= m_cards.onMouseMove(-1000.0f, -1000.0f, makeCardResources(), dummy);
             }
             if (!m_a2ui.empty()) {
-                m_a2ui.onMouseMove(-1000.0f, -1000.0f, makeA2uiResources());
+                hoverChanged |= m_a2ui.onMouseMove(-1000.0f, -1000.0f, makeA2uiResources());
             }
-            if (prevHoverFollowup) {
+            if (hoverChanged) {
                 m_responseLayerDirty = true;
                 m_frameDirty = true;
             }
@@ -2195,21 +2196,21 @@ void PillRenderer::onMouseWheel(int delta) {
 }
 
 void PillRenderer::onMouseLeave() {
-    bool hadHover = m_hoverFollowupZone || m_hoverLiveBtn;
+    bool hadLiveBtnHover = m_hoverLiveBtn;
     m_hoverFollowupZone = false;
     m_hoverLiveBtn = false;
-    m_responseDoc.onHover(-1000.0f, -1000.0f);
+    bool hoverChanged = m_responseDoc.onHover(-1000.0f, -1000.0f);
     if (!m_cards.empty()) {
         CardAction dummy{};
-        m_cards.onMouseMove(-1000.0f, -1000.0f, makeCardResources(), dummy);
+        hoverChanged |= m_cards.onMouseMove(-1000.0f, -1000.0f, makeCardResources(), dummy);
     }
     if (!m_a2ui.empty()) {
-        m_a2ui.onMouseMove(-1000.0f, -1000.0f, makeA2uiResources());
+        hoverChanged |= m_a2ui.onMouseMove(-1000.0f, -1000.0f, makeA2uiResources());
     }
-    if (m_phase == PillPhase::Responding) {
+    if (hoverChanged && m_phase == PillPhase::Responding) {
         m_responseLayerDirty = true;
         m_frameDirty = true;
-    } else if (hadHover) {
+    } else if (hadLiveBtnHover) {
         m_frameDirty = true;
     }
 }

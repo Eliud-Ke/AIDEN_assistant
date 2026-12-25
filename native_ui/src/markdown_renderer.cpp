@@ -1108,6 +1108,10 @@ void MarkdownDocument::draw(
 }
 
 bool MarkdownDocument::onHover(float docX, float docY) {
+    int prevCodeBlock = m_hoverCodeBlock;
+    int prevCopyBlock = m_hoverCopyBlock;
+    std::wstring prevLinkUrl = m_hoverLinkUrl;
+
     m_hoverCodeBlock = -1;
     m_hoverCopyBlock = -1;
     m_hoverLinkUrl.clear();
@@ -1120,17 +1124,23 @@ bool MarkdownDocument::onHover(float docX, float docY) {
             m_hoverCodeBlock = (int)i;
             if (pointInRect(docX, docY, blk.copyBtnRect)) {
                 m_hoverCopyBlock = (int)i;
-                return true;
+                break;
             }
         }
+        bool hitLink = false;
         for (const auto& lr : blk.linkRects) {
             if (pointInRect(docX, docY, lr.rect)) {
                 m_hoverLinkUrl = lr.url;
-                return true;
+                hitLink = true;
+                break;
             }
         }
+        if (hitLink) break;
     }
-    return false;
+
+    return (m_hoverCodeBlock != prevCodeBlock) ||
+           (m_hoverCopyBlock != prevCopyBlock) ||
+           (m_hoverLinkUrl != prevLinkUrl);
 }
 
 bool MarkdownDocument::onClick(float docX, float docY, float elapsedTime, std::wstring& outCopyText, std::wstring& outOpenUrl) {
