@@ -209,6 +209,8 @@ void PillRenderer::shutdown() {
     m_caretCoolGlowBrush.Reset();
     m_caretWarmGlowBrush.Reset();
     m_unitStarGeom.Reset();
+    m_pillClipGeom.Reset();
+    m_cachedClipLeft = m_cachedClipTop = m_cachedClipW = m_cachedClipH = m_cachedClipR = -1.0f;
     m_d2dTargetBitmap.Reset();
     m_d2dContext.Reset();
     m_d2dDevice.Reset();
@@ -226,8 +228,6 @@ void PillRenderer::shutdown() {
     m_responseLayerBitmap.Reset();
     m_responseLayerSRV.Reset();
     m_responseLayerTex.Reset();
-    m_canvasSnapSRV.Reset();
-    m_canvasSnapTex.Reset();
     m_backdropSharpSRV.Reset();
     m_backdropSharpTex.Reset();
 
@@ -243,7 +243,6 @@ void PillRenderer::shutdown() {
     m_scissorRS.Reset();
     m_premulBlendState.Reset();
     m_psLiveGlow.Reset();
-    m_psFloatingPill.Reset();
     m_psResponseComp.Reset();
     m_psLiquidGlass.Reset();
     m_psBackdropKawaseUp.Reset();
@@ -306,7 +305,7 @@ bool PillRenderer::createDeviceAndShaders() {
         return SUCCEEDED(res) && blob != nullptr;
     };
 
-    ComPtr<ID3DBlob> vsBlob, psDownBlob, psUpBlob, psBkDownBlob, psBkUpBlob, psGlassBlob, psRespCompBlob, psFloatingPillBlob, psLiveGlowBlob;
+    ComPtr<ID3DBlob> vsBlob, psDownBlob, psUpBlob, psBkDownBlob, psBkUpBlob, psGlassBlob, psRespCompBlob, psLiveGlowBlob;
     if (!compileShader("VS_Fullscreen", "vs_5_0", vsBlob)) return false;
     if (!compileShader("PS_GaussianH", "ps_5_0", psDownBlob)) return false;
     if (!compileShader("PS_GaussianV", "ps_5_0", psUpBlob)) return false;
@@ -314,7 +313,6 @@ bool PillRenderer::createDeviceAndShaders() {
     if (!compileShader("PS_KawaseUp", "ps_5_0", psBkUpBlob)) return false;
     if (!compileShader("PS_LiquidGlass", "ps_5_0", psGlassBlob)) return false;
     if (!compileShader("PS_ResponseComposite", "ps_5_0", psRespCompBlob)) return false;
-    if (!compileShader("PS_FloatingCommandPill", "ps_5_0", psFloatingPillBlob)) return false;
     if (!compileShader("PS_GeminiLiveGlow", "ps_5_0", psLiveGlowBlob)) return false;
 
     if (FAILED(m_d3dDevice->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_vsFullscreen))) return false;
@@ -324,7 +322,6 @@ bool PillRenderer::createDeviceAndShaders() {
     if (FAILED(m_d3dDevice->CreatePixelShader(psBkUpBlob->GetBufferPointer(), psBkUpBlob->GetBufferSize(), nullptr, &m_psBackdropKawaseUp))) return false;
     if (FAILED(m_d3dDevice->CreatePixelShader(psGlassBlob->GetBufferPointer(), psGlassBlob->GetBufferSize(), nullptr, &m_psLiquidGlass))) return false;
     if (FAILED(m_d3dDevice->CreatePixelShader(psRespCompBlob->GetBufferPointer(), psRespCompBlob->GetBufferSize(), nullptr, &m_psResponseComp))) return false;
-    if (FAILED(m_d3dDevice->CreatePixelShader(psFloatingPillBlob->GetBufferPointer(), psFloatingPillBlob->GetBufferSize(), nullptr, &m_psFloatingPill))) return false;
     if (FAILED(m_d3dDevice->CreatePixelShader(psLiveGlowBlob->GetBufferPointer(), psLiveGlowBlob->GetBufferSize(), nullptr, &m_psLiveGlow))) return false;
 
     D3D11_BLEND_DESC blendDesc{};
@@ -620,12 +617,6 @@ bool PillRenderer::createSwapChainAndTargets(UINT physW, UINT physH) {
     bgDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     if (FAILED(m_d3dDevice->CreateTexture2D(&bgDesc, nullptr, &m_backdropSharpTex))) return false;
     if (FAILED(m_d3dDevice->CreateShaderResourceView(m_backdropSharpTex.Get(), nullptr, &m_backdropSharpSRV))) return false;
-
-    // Canvas snapshot texture for true "hovering on canvas" refraction in PS_FloatingCommandPill
-    m_canvasSnapTex.Reset();
-    m_canvasSnapSRV.Reset();
-    if (FAILED(m_d3dDevice->CreateTexture2D(&bgDesc, nullptr, &m_canvasSnapTex))) return false;
-    if (FAILED(m_d3dDevice->CreateShaderResourceView(m_canvasSnapTex.Get(), nullptr, &m_canvasSnapSRV))) return false;
 
     m_blurHalf = {};
     m_blurQuarter = {};
@@ -2481,8 +2472,10 @@ void PillRenderer::renderResponseAndFloatingGlass(float pillW, float pillH, floa
         m_d2dContext->EndDraw();
         m_d2dContext->SetTarget(m_d2dTargetBitmap.Get());
 
-        // 2. Dual-Kawase blur on the response text layer (only when content/scroll changed!)
-        auto blurPass = [&](ID3D11ShaderResourceView* srcSRV, BlurTarget& dst, ID3D11PixelShader* ps, float offset) {
+        // 2. Scissored 2-pass Gaussian edge-fade blur strictly over the top/bottom fade strips
+        //    (PS_ResponseComposite only reads m_responseBlurOut in [vpTop-13..vpTop+2] and [vpBot-2..vpBot+11])
+        auto blurPassStrips = [&](ID3D11ShaderResourceView* srcSRV, BlurTarget& dst, ID3D11PixelShader* ps, float offset,
+                                  const D3D11_RECT& sc0, const D3D11_RECT& sc1, bool merged) {
             D3D11_VIEWPORT vp{};
             vp.Width = (float)dst.width;
             vp.Height = (float)dst.height;
@@ -2492,6 +2485,9 @@ void PillRenderer::renderResponseAndFloatingGlass(float pillW, float pillH, floa
             m_d3dContext->OMSetRenderTargets(1, &rtv, nullptr);
             m_d3dContext->RSSetViewports(1, &vp);
             m_d3dContext->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+            if (m_scissorRS) {
+                m_d3dContext->RSSetState(m_scissorRS.Get());
+            }
 
             D3D11_MAPPED_SUBRESOURCE mapped{};
             if (SUCCEEDED(m_d3dContext->Map(m_cbBlur.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -2513,14 +2509,49 @@ void PillRenderer::renderResponseAndFloatingGlass(float pillW, float pillH, floa
             m_d3dContext->PSSetConstantBuffers(0, 1, cbs);
             m_d3dContext->PSSetSamplers(0, 1, samps);
             m_d3dContext->PSSetShaderResources(0, 1, srvs);
-            m_d3dContext->Draw(3, 0);
+            if (m_scissorRS) {
+                if (merged) {
+                    D3D11_RECT both = { std::min(sc0.left, sc1.left), std::min(sc0.top, sc1.top),
+                                        std::max(sc0.right, sc1.right), std::max(sc0.bottom, sc1.bottom) };
+                    m_d3dContext->RSSetScissorRects(1, &both);
+                    m_d3dContext->Draw(3, 0);
+                } else {
+                    if (sc0.right > sc0.left && sc0.bottom > sc0.top) {
+                        m_d3dContext->RSSetScissorRects(1, &sc0);
+                        m_d3dContext->Draw(3, 0);
+                    }
+                    if (sc1.right > sc1.left && sc1.bottom > sc1.top) {
+                        m_d3dContext->RSSetScissorRects(1, &sc1);
+                        m_d3dContext->Draw(3, 0);
+                    }
+                }
+                m_d3dContext->RSSetState(nullptr);
+            } else {
+                m_d3dContext->Draw(3, 0);
+            }
 
             ID3D11ShaderResourceView* nullSRV[] = { nullptr };
             m_d3dContext->PSSetShaderResources(0, 1, nullSRV);
         };
 
-        blurPass(m_responseLayerSRV.Get(), m_blurHalf, m_psKawaseDown.Get(), 1.00f);
-        blurPass(m_blurHalf.srv.Get(), m_responseBlurOut, m_psKawaseUp.Get(), 1.00f);
+        int hw = (int)m_blurHalf.width;
+        int hh = (int)m_blurHalf.height;
+        int scL = std::clamp((int)std::floor(pillLeft * m_dpiScale / 2.0f) - 4, 0, hw);
+        int scR = std::clamp((int)std::ceil((pillLeft + pillW) * m_dpiScale / 2.0f) + 4, 0, hw);
+
+        int topBandT = (int)std::floor((viewportTop - 13.0f) * m_dpiScale / 2.0f) - 2;
+        int topBandB = (int)std::ceil((viewportTop + 2.0f) * m_dpiScale / 2.0f) + 2;
+        int botBandT = (int)std::floor((viewportBottom - 2.0f) * m_dpiScale / 2.0f) - 2;
+        int botBandB = (int)std::ceil((viewportBottom + 11.0f) * m_dpiScale / 2.0f) + 2;
+
+        // Pass 1 (H) includes +/-10 half-res vertical margin for Pass 2's 13-tap vertical Gaussian reach
+        D3D11_RECT topH = { scL, std::clamp(topBandT - 10, 0, hh), scR, std::clamp(topBandB + 10, 0, hh) };
+        D3D11_RECT botH = { scL, std::clamp(botBandT - 10, 0, hh), scR, std::clamp(botBandB + 10, 0, hh) };
+        D3D11_RECT topV = { scL, std::clamp(topBandT, 0, hh), scR, std::clamp(topBandB, 0, hh) };
+        D3D11_RECT botV = { scL, std::clamp(botBandT, 0, hh), scR, std::clamp(botBandB, 0, hh) };
+
+        blurPassStrips(m_responseLayerSRV.Get(), m_blurHalf, m_psKawaseDown.Get(), 1.00f, topH, botH, topH.bottom >= botH.top);
+        blurPassStrips(m_blurHalf.srv.Get(), m_responseBlurOut, m_psKawaseUp.Get(), 1.00f, topV, botV, topV.bottom >= botV.top);
     }
     // Keep desktop blur clean inside m_blurOut (it wasn't overwritten; only m_blurHalf was used as scratch)
 
@@ -3045,16 +3076,34 @@ void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, floa
     float pillLeft = (kCanvasLogicalW - pillW) * 0.5f;
     float pillTop = kShadowPadLogical + std::max(0.0f, (kInputPillH - pillH) * 0.5f);
 
-    // Clip all UI elements strictly inside the primary glass pill rounded rect
-    ComPtr<ID2D1RoundedRectangleGeometry> pillClipGeom;
-    D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
-        D2D1::RectF(pillLeft + 1.0f, pillTop + 1.0f, pillLeft + pillW - 1.0f, pillTop + pillH - 1.0f),
-        std::max(0.0f, cornerR - 1.0f),
-        std::max(0.0f, cornerR - 1.0f)
-    );
-    m_d2dFactory->CreateRoundedRectangleGeometry(rr, &pillClipGeom);
-    if (pillClipGeom) {
-        m_d2dContext->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), pillClipGeom.Get()), nullptr);
+    // Clip all UI elements strictly inside the primary glass pill rounded rect (cached geometry)
+    float clipL = pillLeft + 1.0f;
+    float clipT = pillTop + 1.0f;
+    float clipW = std::max(0.0f, pillW - 2.0f);
+    float clipH = std::max(0.0f, pillH - 2.0f);
+    float clipR = std::max(0.0f, cornerR - 1.0f);
+    if (!m_pillClipGeom ||
+        std::fabs(clipL - m_cachedClipLeft) > 0.1f ||
+        std::fabs(clipT - m_cachedClipTop)  > 0.1f ||
+        std::fabs(clipW - m_cachedClipW)    > 0.1f ||
+        std::fabs(clipH - m_cachedClipH)    > 0.1f ||
+        std::fabs(clipR - m_cachedClipR)    > 0.1f) {
+        m_pillClipGeom.Reset();
+        D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
+            D2D1::RectF(clipL, clipT, clipL + clipW, clipT + clipH),
+            clipR,
+            clipR
+        );
+        if (SUCCEEDED(m_d2dFactory->CreateRoundedRectangleGeometry(rr, &m_pillClipGeom))) {
+            m_cachedClipLeft = clipL;
+            m_cachedClipTop = clipT;
+            m_cachedClipW = clipW;
+            m_cachedClipH = clipH;
+            m_cachedClipR = clipR;
+        }
+    }
+    if (m_pillClipGeom) {
+        m_d2dContext->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), m_pillClipGeom.Get()), nullptr);
     }
 
     // -------------------------------------------------------------------------
@@ -3181,7 +3230,7 @@ void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, floa
             }
         }
     }
-    if (pillClipGeom) {
+    if (m_pillClipGeom) {
         m_d2dContext->PopLayer();
     }
 

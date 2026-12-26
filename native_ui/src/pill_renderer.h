@@ -20,8 +20,8 @@
 
 class PillRenderer {
 public:
-    static constexpr float kCanvasLogicalW = 760.0f;
-    static constexpr float kCanvasLogicalH = 700.0f;
+    static constexpr float kCanvasLogicalW = 660.0f;
+    static constexpr float kCanvasLogicalH = 560.0f;
     static constexpr float kShadowPadLogical = 4.0f;
 
     PillRenderer() = default;
@@ -173,7 +173,6 @@ private:
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psBackdropKawaseUp;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psLiquidGlass;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psResponseComp;
-    Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psFloatingPill;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_psLiveGlow;
     Microsoft::WRL::ComPtr<ID3D11BlendState> m_premulBlendState;
     Microsoft::WRL::ComPtr<ID3D11RasterizerState> m_scissorRS;
@@ -186,8 +185,6 @@ private:
     // Backdrop & Dual-Kawase blur chain textures
     Microsoft::WRL::ComPtr<ID3D11Texture2D> m_backdropSharpTex;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_backdropSharpSRV;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_canvasSnapTex;
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_canvasSnapSRV;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> m_responseLayerTex;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> m_responseLayerRTV;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_responseLayerSRV;
@@ -227,6 +224,12 @@ private:
     Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> m_caretCoolGlowBrush;
     Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> m_caretWarmGlowBrush;
     Microsoft::WRL::ComPtr<ID2D1PathGeometry> m_unitStarGeom;
+    Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> m_pillClipGeom;
+    float m_cachedClipLeft = -1.0f;
+    float m_cachedClipTop = -1.0f;
+    float m_cachedClipW = -1.0f;
+    float m_cachedClipH = -1.0f;
+    float m_cachedClipR = -1.0f;
     std::wstring m_uiFontFamily = L"Segoe UI";
     std::wstring m_monoFontFamily = L"Cascadia Code";
 
