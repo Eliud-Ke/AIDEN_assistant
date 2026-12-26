@@ -195,6 +195,8 @@ private:
     struct SpotifyMediaItem {
         std::string id;
         std::string name;
+        std::string artist;
+        std::string year;
         std::string subtitle;
         std::string meta;
         std::string image;
@@ -280,7 +282,10 @@ private:
     void drawLocationCard(ID2D1DeviceContext* ctx, int cardIdx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res, float t) const;
     void drawCalendarCard(ID2D1DeviceContext* ctx, int cardIdx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res) const;
     void drawGmailCard(ID2D1DeviceContext* ctx, int cardIdx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res) const;
-    void drawSpotifyListCard(ID2D1DeviceContext* ctx, int cardIdx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res, float t) const;
+    void drawSpotifyTracksCard(ID2D1DeviceContext* ctx, int cardIdx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res, float t) const;
+    void drawSpotifyAlbumsCard(ID2D1DeviceContext* ctx, int cardIdx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res, float t) const;
+    void drawSpotifyPlaylistsCard(ID2D1DeviceContext* ctx, int cardIdx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res, float t) const;
+    void drawSpotifyLibraryCard(ID2D1DeviceContext* ctx, int cardIdx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res, float t) const;
     void drawSpotifyArtistCard(ID2D1DeviceContext* ctx, int cardIdx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res, float t) const;
     void drawYouTubeCard(ID2D1DeviceContext* ctx, int cardIdx, const CardEntry& c, float x, float y, float w, float h, const CardRenderResources& res, float t) const;
 

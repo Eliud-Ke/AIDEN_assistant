@@ -1024,7 +1024,7 @@ bool NativeCardHost::addCardJson(
         if (entry.gmail.count <= 0) entry.gmail.count = (int)entry.gmail.emails.size();
     } else if (ct == "spotify_tracks") {
         entry.kind = CardKind::SpotifyTracks;
-        entry.spotify.headerTitle = "Spotify Songs";
+        entry.spotify.headerTitle = "Songs";
         entry.spotify.itemType = "track";
         if (const mini_json::Value* arr = root.get("tracks"); arr && arr->isArray()) {
             for (size_t i = 0; i < arr->arrVal.size() && i < 5; ++i) {
@@ -1035,7 +1035,8 @@ bool NativeCardHost::addCardJson(
                 it.name = t.getString("name", "Track");
                 std::string artists = t.getString("artists");
                 std::string dur = t.getString("duration");
-                it.subtitle = "Song • " + artists;
+                it.artist = artists;
+                it.subtitle = !artists.empty() ? artists : "Spotify Track";
                 it.meta = dur;
                 it.image = t.getString("image");
                 it.spotifyUrl = t.getString("spotifyUrl");
@@ -1063,7 +1064,7 @@ bool NativeCardHost::addCardJson(
         entry.spotify.items.push_back(std::move(it));
     } else if (ct == "spotify_albums") {
         entry.kind = CardKind::SpotifyAlbums;
-        entry.spotify.headerTitle = "Spotify Albums";
+        entry.spotify.headerTitle = "Albums";
         entry.spotify.itemType = "album";
         if (const mini_json::Value* arr = root.get("albums"); arr && arr->isArray()) {
             for (size_t i = 0; i < arr->arrVal.size() && i < 5; ++i) {
@@ -1075,9 +1076,19 @@ bool NativeCardHost::addCardJson(
                 std::string artists = a.getString("artists");
                 std::string year = a.getString("year");
                 int trks = (int)a.getNumber("totalTracks", 0.0);
-                it.subtitle = "Album • " + artists;
-                if (!year.empty()) it.subtitle += " • " + year;
-                if (trks > 0) it.meta = std::to_string(trks) + " tracks";
+                std::string trkStr = (trks > 0) ? (std::to_string(trks) + (trks == 1 ? " track" : " tracks")) : "";
+                it.artist = artists;
+                it.year = year;
+                it.meta = trkStr;
+                if (!year.empty() && !trkStr.empty()) {
+                    it.subtitle = year + " \xC2\xB7 " + trkStr;
+                } else if (!year.empty()) {
+                    it.subtitle = year;
+                } else if (!trkStr.empty()) {
+                    it.subtitle = trkStr;
+                } else {
+                    it.subtitle = artists;
+                }
                 it.image = a.getString("image");
                 it.spotifyUrl = a.getString("spotifyUrl");
                 if (!it.id.empty()) entry.spotify.items.push_back(std::move(it));
@@ -1086,16 +1097,15 @@ bool NativeCardHost::addCardJson(
         if (entry.spotify.items.empty()) return false;
     } else if (ct == "spotify_playlists" || ct == "spotify_library_playlists") {
         bool isLib = (ct == "spotify_library_playlists");
-        std::string libMode = toLowerStr(root.getString("mode", "list"));
         entry.kind = isLib ? CardKind::SpotifyLibraryPlaylists : CardKind::SpotifyPlaylists;
-        entry.spotify.headerTitle = isLib ? (libMode == "search" ? "Your Library" : "Your Playlists") : "Spotify Playlists";
+        entry.spotify.headerTitle = isLib ? "Your Library" : "Playlists";
         entry.spotify.itemType = "playlist";
-        entry.spotify.showShuffle = true;
-        entry.spotify.listOnly = (isLib && libMode != "search");
+        entry.spotify.showShuffle = false;
+        entry.spotify.listOnly = isLib;
         entry.spotify.totalCount = (int)root.getNumber("total", 0.0);
 
         if (const mini_json::Value* arr = root.get("playlists"); arr && arr->isArray()) {
-            size_t cap = entry.spotify.listOnly ? 6 : 5;
+            size_t cap = isLib ? 6 : 5;
             for (size_t i = 0; i < arr->arrVal.size() && i < cap; ++i) {
                 if (!arr->arrVal[i].isObject()) continue;
                 const auto& p = arr->arrVal[i];
@@ -1103,13 +1113,18 @@ bool NativeCardHost::addCardJson(
                 it.id = p.getString("id");
                 it.name = p.getString("name", "Playlist");
                 std::string owner = p.getString("owner");
-                if (p.has("isOwner")) {
-                    it.subtitle = p.getBool("isOwner") ? "Made by you" : (owner.empty() ? "Saved playlist" : "Saved • By " + owner);
+                it.artist = owner;
+                if (isLib && p.has("isOwner")) {
+                    it.subtitle = p.getBool("isOwner")
+                        ? "Made by you"
+                        : (owner.empty() ? "Saved playlist" : ("Saved \xC2\xB7 " + owner));
+                } else if (isLib) {
+                    it.subtitle = owner.empty() ? "Saved playlist" : ("Saved \xC2\xB7 " + owner);
                 } else {
-                    it.subtitle = owner.empty() ? "Spotify Playlist" : "By " + owner;
+                    it.subtitle = owner.empty() ? "Spotify Playlist" : ("By " + owner);
                 }
                 int trks = (int)p.getNumber("totalTracks", 0.0);
-                if (trks > 0) it.meta = std::to_string(trks) + " tracks";
+                if (trks > 0) it.meta = std::to_string(trks) + (trks == 1 ? " track" : " tracks");
                 it.image = p.getString("image");
                 it.spotifyUrl = p.getString("spotifyUrl");
                 if (!it.id.empty()) entry.spotify.items.push_back(std::move(it));
@@ -1239,24 +1254,23 @@ float NativeCardHost::measureCard(const CardEntry& c, float w, const CardRenderR
         }
         case CardKind::SpotifyArtist:
             return 186.0f;
-        case CardKind::SpotifyTracks:
-        case CardKind::SpotifyAlbums:
-        case CardKind::SpotifyPlaylists:
-        case CardKind::SpotifyLibraryPlaylists: {
+        case CardKind::SpotifyTracks: {
             const auto& sp = c.spotify;
-            float h = 44.0f;
-            if (sp.listOnly) {
-                size_t rows = std::min<size_t>(sp.items.size(), 6);
-                h += (float)rows * 52.0f + 8.0f;
-            } else {
-                h += 76.0f;
-                size_t rem = sp.items.size() > 1 ? std::min<size_t>(sp.items.size() - 1, 4) : 0;
-                if (rem > 0) {
-                    h += 24.0f + (float)rem * 50.0f;
-                }
-                h += 10.0f;
-            }
-            return h;
+            size_t rem = sp.items.size() > 1 ? std::min<size_t>(sp.items.size() - 1, 4) : 0;
+            return 110.0f + (float)rem * 58.0f;
+        }
+        case CardKind::SpotifyAlbums: {
+            float tileW = (w - 32.0f - 24.0f) / 3.0f;
+            float artSz = std::max(64.0f, tileW - 16.0f);
+            float tileH = artSz + 62.0f;
+            return 44.0f + tileH + 16.0f;
+        }
+        case CardKind::SpotifyPlaylists: {
+            return (c.spotify.items.size() > 1) ? (138.0f + 12.0f + 64.0f + 14.0f) : 138.0f;
+        }
+        case CardKind::SpotifyLibraryPlaylists: {
+            size_t rows = std::min<size_t>(c.spotify.items.size(), 6);
+            return 54.0f + (float)rows * 64.0f + 14.0f;
         }
         case CardKind::YouTube: {
             float thumbH = std::round(std::clamp(w * 9.0f / 16.0f, 168.0f, 226.0f));
@@ -1441,47 +1455,99 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
             break;
         }
 
-        case CardKind::SpotifyTracks:
-        case CardKind::SpotifyAlbums:
-        case CardKind::SpotifyPlaylists:
-        case CardKind::SpotifyLibraryPlaylists: {
+        case CardKind::SpotifyTracks: {
             const auto& sp = c.spotify;
-            if (sp.listOnly) {
-                float curY = y + 44.0f;
-                size_t rows = std::min<size_t>(sp.items.size(), 6);
-                for (size_t i = 0; i < rows; ++i) {
+            if (sp.items.empty()) break;
+            HitRegion hero;
+            hero.type = HitRegion::ActionType::SpotifyPlay;
+            hero.cardIdx = cardIdx;
+            hero.intParam = 0;
+            hero.strParam1 = sp.items[0].id;
+            hero.strParam2 = "track";
+            hero.rect = D2D1::RectF(x, y, x + w, y + 110.0f);
+            m_hits.push_back(std::move(hero));
+
+            float curY = y + 110.0f;
+            for (size_t i = 1; i < sp.items.size() && i < 5; ++i) {
+                HitRegion row;
+                row.type = HitRegion::ActionType::SpotifyPlay;
+                row.cardIdx = cardIdx;
+                row.intParam = (int)i;
+                row.strParam1 = sp.items[i].id;
+                row.strParam2 = "track";
+                row.rect = D2D1::RectF(x, curY, x + w, curY + 58.0f);
+                m_hits.push_back(std::move(row));
+                curY += 58.0f;
+            }
+            break;
+        }
+
+        case CardKind::SpotifyAlbums: {
+            const auto& sp = c.spotify;
+            size_t shown = std::min<size_t>(sp.items.size(), 3);
+            float tileW = (w - 32.0f - 24.0f) / 3.0f;
+            float artSz = std::max(64.0f, tileW - 16.0f);
+            float tileH = artSz + 62.0f;
+            float ty = y + 44.0f;
+            for (size_t i = 0; i < shown; ++i) {
+                float tx = x + 16.0f + (float)i * (tileW + 12.0f);
+                HitRegion hr;
+                hr.type = HitRegion::ActionType::SpotifyPlay;
+                hr.cardIdx = cardIdx;
+                hr.intParam = (int)i;
+                hr.strParam1 = sp.items[i].id;
+                hr.strParam2 = "album";
+                hr.rect = D2D1::RectF(tx, ty, tx + tileW, ty + tileH);
+                m_hits.push_back(std::move(hr));
+            }
+            break;
+        }
+
+        case CardKind::SpotifyPlaylists: {
+            const auto& sp = c.spotify;
+            if (sp.items.empty()) break;
+            HitRegion hero;
+            hero.type = HitRegion::ActionType::SpotifyPlay;
+            hero.cardIdx = cardIdx;
+            hero.intParam = 0;
+            hero.strParam1 = sp.items[0].id;
+            hero.strParam2 = "playlist";
+            hero.rect = D2D1::RectF(x, y, x + w, y + 138.0f);
+            m_hits.push_back(std::move(hero));
+
+            if (sp.items.size() > 1) {
+                size_t compCount = std::min<size_t>(sp.items.size() - 1, 2);
+                float tileW = (compCount == 1) ? (w - 28.0f) : ((w - 28.0f - 10.0f) * 0.5f);
+                float ty = y + 138.0f + 12.0f;
+                for (size_t ci = 0; ci < compCount; ++ci) {
+                    float tx = x + 14.0f + (float)ci * (tileW + 10.0f);
                     HitRegion hr;
                     hr.type = HitRegion::ActionType::SpotifyPlay;
                     hr.cardIdx = cardIdx;
-                    hr.intParam = (int)i;
-                    hr.strParam1 = sp.items[i].id;
-                    hr.strParam2 = sp.itemType;
-                    hr.rect = D2D1::RectF(x + 12.0f, curY, x + w - 12.0f, curY + 46.0f);
+                    hr.intParam = (int)(ci + 1);
+                    hr.strParam1 = sp.items[ci + 1].id;
+                    hr.strParam2 = "playlist";
+                    hr.rect = D2D1::RectF(tx, ty, tx + tileW, ty + 64.0f);
                     m_hits.push_back(std::move(hr));
-                    curY += 52.0f;
                 }
-            } else if (!sp.items.empty()) {
-                HitRegion hero;
-                hero.type = HitRegion::ActionType::SpotifyPlay;
-                hero.cardIdx = cardIdx;
-                hero.intParam = 0;
-                hero.strParam1 = sp.items[0].id;
-                hero.strParam2 = sp.itemType;
-                hero.rect = D2D1::RectF(x + 12.0f, y + 44.0f, x + w - 12.0f, y + 114.0f);
-                m_hits.push_back(std::move(hero));
+            }
+            break;
+        }
 
-                float curY = y + 144.0f;
-                for (size_t i = 1; i < sp.items.size() && i < 5; ++i) {
-                    HitRegion row;
-                    row.type = HitRegion::ActionType::SpotifyPlay;
-                    row.cardIdx = cardIdx;
-                    row.intParam = (int)i;
-                    row.strParam1 = sp.items[i].id;
-                    row.strParam2 = sp.itemType;
-                    row.rect = D2D1::RectF(x + 12.0f, curY, x + w - 12.0f, curY + 44.0f);
-                    m_hits.push_back(std::move(row));
-                    curY += 50.0f;
-                }
+        case CardKind::SpotifyLibraryPlaylists: {
+            const auto& sp = c.spotify;
+            float curY = y + 54.0f;
+            size_t rows = std::min<size_t>(sp.items.size(), 6);
+            for (size_t i = 0; i < rows; ++i) {
+                HitRegion hr;
+                hr.type = HitRegion::ActionType::SpotifyPlay;
+                hr.cardIdx = cardIdx;
+                hr.intParam = (int)i;
+                hr.strParam1 = sp.items[i].id;
+                hr.strParam2 = "playlist";
+                hr.rect = D2D1::RectF(x + 14.0f, curY, x + w - 14.0f, curY + 64.0f);
+                m_hits.push_back(std::move(hr));
+                curY += 64.0f;
             }
             break;
         }
@@ -2414,9 +2480,130 @@ void NativeCardHost::drawGmailCard(
 }
 
 // =============================================================================
-// 6. SPOTIFY LIST CARD (Vector Shuffle, Rounded [E], Live Equalizer, Shimmer)
+// 6. SPOTIFY CARDS (Tracks Opt A, Albums Opt A, Playlists Opt A, Library Opt B)
 // =============================================================================
-void NativeCardHost::drawSpotifyListCard(
+namespace {
+
+void drawSpotifyGlyph(ID2D1DeviceContext* ctx, const CardRenderResources& res, float x, float y, float sz) {
+    if (res.iconCache) {
+        if (ID2D1Bitmap* ico = res.iconCache->resolveConnectorIcon("", "spotify")) {
+            ctx->DrawBitmap(ico, D2D1::RectF(x, y, x + sz, y + sz));
+            return;
+        }
+    }
+    res.brush->SetColor(D2D1::ColorF(0.118f, 0.843f, 0.376f, 0.98f));
+    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + sz * 0.5f, y + sz * 0.5f), sz * 0.48f, sz * 0.48f), res.brush);
+}
+
+void drawSpotifyPauseBars(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, float cx, float cy, float barW, float barH, float gap) {
+    float halfH = barH * 0.5f;
+    float leftX = cx - gap * 0.5f - barW;
+    float rightX = cx + gap * 0.5f;
+    ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(leftX, cy - halfH, leftX + barW, cy + halfH), barW * 0.5f, barW * 0.5f), brush);
+    ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(rightX, cy - halfH, rightX + barW, cy + halfH), barW * 0.5f, barW * 0.5f), brush);
+}
+
+void drawSpotifyEqualizerBars(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, float cx, float cy, float t) {
+    brush->SetColor(D2D1::ColorF(0.118f, 0.843f, 0.376f, 0.98f));
+    for (int b = 0; b < 3; ++b) {
+        float bh = 4.5f + 9.5f * (0.5f + 0.5f * std::sin(t * 8.5f + (float)b * 2.1f));
+        float bx = cx - 6.0f + (float)b * 5.0f;
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx, cy + 7.0f - bh, bx + 2.6f, cy + 7.0f), 1.3f, 1.3f), brush);
+    }
+}
+
+void drawSpotifyArtwork(
+    ID2D1DeviceContext* ctx,
+    const CardRenderResources& res,
+    const std::string& imgUrl,
+    const D2D1_RECT_F& tr,
+    float rad,
+    float t,
+    bool showShadow,
+    bool showHoverPlay
+) {
+    auto* brush = res.brush;
+    if (showShadow) {
+        D2D1_RECT_F sh = D2D1::RectF(tr.left - 1.0f, tr.top + 4.0f, tr.right + 1.0f, tr.bottom + 6.0f);
+        brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.34f));
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(sh, rad + 1.0f, rad + 1.0f), brush);
+    }
+
+    ID2D1Bitmap* bmp = (res.imageCache && !imgUrl.empty()) ? res.imageCache->getOrRequest(imgUrl, ctx) : nullptr;
+    if (bmp) {
+        drawBitmapCoverRounded(ctx, bmp, tr, rad);
+    } else {
+        drawShimmerRect(ctx, tr, rad, t, D2D1::ColorF(0.09f, 0.24f, 0.17f, 0.62f));
+        brush->SetColor(D2D1::ColorF(0.62f, 0.96f, 0.72f, 0.62f));
+        drawCenteredText(ctx, res.dwriteFactory, res.titleFormat, brush, L"\u266A", tr);
+    }
+
+    if (showHoverPlay) {
+        brush->SetColor(D2D1::ColorF(0.02f, 0.04f, 0.06f, 0.48f));
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(tr, rad, rad), brush);
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
+        drawPlayTriangle(ctx, brush, (tr.left + tr.right) * 0.5f + 1.0f, (tr.top + tr.bottom) * 0.5f, (tr.right - tr.left) * 0.32f);
+    }
+
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.13f));
+    ctx->DrawRoundedRectangle(D2D1::RoundedRect(tr, rad, rad), brush, 0.85f);
+}
+
+void drawSpotifyExplicitSubtitle(
+    ID2D1DeviceContext* ctx,
+    const CardRenderResources& res,
+    bool isExplicit,
+    const std::string& subText,
+    const D2D1_RECT_F& rect,
+    D2D1_COLOR_F textCol
+) {
+    auto* brush = res.brush;
+    float left = rect.left;
+    if (isExplicit) {
+        D2D1_RECT_F eb = D2D1::RectF(left, rect.top + 1.5f, left + 14.0f, rect.top + 15.5f);
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f));
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(eb, 3.0f, 3.0f), brush);
+        brush->SetColor(D2D1::ColorF(0.94f, 0.96f, 1.0f, 0.90f));
+        drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, L"E", eb);
+        left += 19.0f;
+    }
+    brush->SetColor(textCol);
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(subText), D2D1::RectF(left, rect.top, rect.right, rect.bottom));
+}
+
+void drawRightAlignedCaption(
+    ID2D1DeviceContext* ctx,
+    const CardRenderResources& res,
+    const std::string& text,
+    float minLeft,
+    float rightEdge,
+    float topY,
+    float bottomY,
+    D2D1_COLOR_F color
+) {
+    if (text.empty()) return;
+    std::wstring wtxt = utf8_to_wide(text);
+    float maxW = std::max(16.0f, rightEdge - minLeft);
+    float tw = 0.0f;
+    measureTextH(res.dwriteFactory, res.captionFormat, wtxt, maxW, &tw);
+    float left = std::max(minLeft, rightEdge - tw);
+    res.brush->SetColor(color);
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, res.brush, wtxt, D2D1::RectF(left, topY, rightEdge, bottomY));
+}
+
+void drawGlassCardRimOnly(ID2D1DeviceContext* ctx, ID2D1SolidColorBrush* brush, const D2D1_RECT_F& r, float radius) {
+    brush->SetColor(D2D1::ColorF(0.88f, 0.93f, 1.0f, 0.15f));
+    ctx->DrawRoundedRectangle(D2D1::RoundedRect(r, radius, radius), brush, 0.9f);
+    brush->SetColor(D2D1::ColorF(0.96f, 0.98f, 1.0f, 0.24f));
+    ctx->DrawLine(D2D1::Point2F(r.left + radius, r.top + 0.5f), D2D1::Point2F(r.right - radius, r.top + 0.5f), brush, 0.95f);
+    brush->SetColor(D2D1::ColorF(0.86f, 0.92f, 1.0f, 0.12f));
+    ctx->DrawLine(D2D1::Point2F(r.left + radius, r.bottom - 0.5f), D2D1::Point2F(r.right - radius, r.bottom - 0.5f), brush, 0.85f);
+}
+
+} // namespace
+
+// 6A. SPOTIFY TRACKS (Option A: Atmospheric Top-Match Hero + Hairline Tracklist)
+void NativeCardHost::drawSpotifyTracksCard(
     ID2D1DeviceContext* ctx,
     int cardIdx,
     const CardEntry& c,
@@ -2428,170 +2615,484 @@ void NativeCardHost::drawSpotifyListCard(
     float t
 ) const {
     const auto& sp = c.spotify;
-    auto* brush = res.brush;
-    auto roundStroke = makeRoundStroke(ctx);
-    D2D1_RECT_F r = D2D1::RectF(x, y, x + w, y + h);
-    drawGlassCardShell(ctx, brush, r, 18.0f);
-
-    // Top bar: Spotify green pill + vector Shuffle badge
-    float pillLeft = x + 14.0f;
-    D2D1_RECT_F tagR = D2D1::RectF(pillLeft, y + 11.0f, pillLeft + 158.0f, y + 34.0f);
-    brush->SetColor(D2D1::ColorF(0.114f, 0.725f, 0.329f, 0.20f));
-    ctx->FillRoundedRectangle(D2D1::RoundedRect(tagR, 11.5f, 11.5f), brush);
-    float txtX = tagR.left + 12.0f;
-    if (res.iconCache) {
-        if (ID2D1Bitmap* ico = res.iconCache->resolveConnectorIcon("", "spotify")) {
-            ctx->DrawBitmap(ico, D2D1::RectF(tagR.left + 8.0f, tagR.top + 4.0f, tagR.left + 23.0f, tagR.top + 19.0f));
-            txtX = tagR.left + 28.0f;
-        }
-    }
-    brush->SetColor(D2D1::ColorF(0.56f, 0.96f, 0.68f, 0.98f));
-    drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(sp.headerTitle), D2D1::RectF(txtX, tagR.top + 3.5f, tagR.right - 8.0f, tagR.bottom));
-
-    if (sp.showShuffle) {
-        D2D1_RECT_F shR = D2D1::RectF(x + w - 86.0f, y + 11.0f, x + w - 14.0f, y + 34.0f);
-        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.09f));
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(shR, 11.5f, 11.5f), brush);
-        brush->SetColor(D2D1::ColorF(0.86f, 0.92f, 0.98f, 0.88f));
-        drawShuffleIcon(ctx, brush, roundStroke.Get(), shR.left + 14.0f, (shR.top + shR.bottom) * 0.5f, 10.0f);
-        drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, L"Shuffle", shR, 8.0f);
-    }
-
-    auto drawThumb = [&](const std::string& imgUrl, const D2D1_RECT_F& tr, float rad, bool showHoverPlay) {
-        ID2D1Bitmap* bmp = (res.imageCache && !imgUrl.empty()) ? res.imageCache->getOrRequest(imgUrl, ctx) : nullptr;
-        if (bmp) {
-            drawBitmapCoverRounded(ctx, bmp, tr, rad);
-        } else {
-            drawShimmerRect(ctx, tr, rad, t, D2D1::ColorF(0.114f, 0.725f, 0.329f, 0.14f));
-            brush->SetColor(D2D1::ColorF(0.62f, 0.96f, 0.72f, 0.65f));
-            drawCenteredText(ctx, res.dwriteFactory, res.titleFormat, brush, L"♪", tr);
-        }
-        if (showHoverPlay) {
-            brush->SetColor(D2D1::ColorF(0.02f, 0.04f, 0.06f, 0.52f));
-            ctx->FillRoundedRectangle(D2D1::RoundedRect(tr, rad, rad), brush);
-            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
-            drawPlayTriangle(ctx, brush, (tr.left + tr.right) * 0.5f + 1.0f, (tr.top + tr.bottom) * 0.5f, (tr.right - tr.left) * 0.34f);
-        }
-    };
-
-    auto drawEqualizer = [&](float cx, float cy) {
-        brush->SetColor(D2D1::ColorF(0.114f, 0.86f, 0.42f, 0.98f));
-        for (int b = 0; b < 3; ++b) {
-            float bh = 5.0f + 9.0f * (0.5f + 0.5f * std::sin(t * 8.5f + (float)b * 2.1f));
-            float bx = cx - 6.0f + (float)b * 5.0f;
-            ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx, cy + 7.0f - bh, bx + 2.8f, cy + 7.0f), 1.4f, 1.4f), brush);
-        }
-    };
-
-    auto drawExplicitAndSubtitle = [&](bool isExplicit, const std::string& subText, const D2D1_RECT_F& rect) {
-        float left = rect.left;
-        if (isExplicit) {
-            D2D1_RECT_F eb = D2D1::RectF(left, rect.top + 2.0f, left + 14.0f, rect.top + 16.0f);
-            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.20f));
-            ctx->FillRoundedRectangle(D2D1::RoundedRect(eb, 3.5f, 3.5f), brush);
-            brush->SetColor(D2D1::ColorF(0.95f, 0.97f, 1.0f, 0.92f));
-            drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, L"E", eb);
-            left += 19.0f;
-        }
-        brush->SetColor(D2D1::ColorF(0.82f, 0.87f, 0.95f, 0.74f));
-        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(subText), D2D1::RectF(left, rect.top, rect.right, rect.bottom));
-    };
-
-    if (sp.listOnly) {
-        float curY = y + 44.0f;
-        for (size_t i = 0; i < sp.items.size() && i < 6; ++i) {
-            const auto& it = sp.items[i];
-            bool hov = isHitHovered(cardIdx, HitRegion::ActionType::SpotifyPlay, (int)i);
-            bool playing = (sp.playingId == it.id);
-            D2D1_RECT_F rowR = D2D1::RectF(x + 12.0f, curY, x + w - 12.0f, curY + 46.0f);
-            brush->SetColor(playing
-                ? D2D1::ColorF(0.114f, 0.725f, 0.329f, 0.20f)
-                : D2D1::ColorF(1.0f, 1.0f, 1.0f, hov ? 0.11f : 0.05f));
-            ctx->FillRoundedRectangle(D2D1::RoundedRect(rowR, 11.0f, 11.0f), brush);
-
-            drawThumb(it.image, D2D1::RectF(rowR.left + 6.0f, rowR.top + 5.0f, rowR.left + 42.0f, rowR.top + 41.0f), 7.0f, hov && !playing);
-
-            brush->SetColor(playing ? D2D1::ColorF(0.45f, 0.96f, 0.62f, 0.98f) : D2D1::ColorF(0.98f, 0.99f, 1.0f, 0.96f));
-            drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(it.name), D2D1::RectF(rowR.left + 52.0f, rowR.top + 5.0f, rowR.right - 46.0f, rowR.top + 24.0f));
-            drawExplicitAndSubtitle(it.explicitFlag, it.subtitle + (it.meta.empty() ? "" : " • " + it.meta), D2D1::RectF(rowR.left + 52.0f, rowR.top + 25.0f, rowR.right - 46.0f, rowR.bottom - 2.0f));
-
-            if (playing) {
-                drawEqualizer(rowR.right - 22.0f, rowR.top + 23.0f);
-            } else {
-                brush->SetColor(D2D1::ColorF(0.114f, 0.725f, 0.329f, hov ? 0.98f : 0.78f));
-                ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rowR.right - 22.0f, rowR.top + 23.0f), 13.0f, 13.0f), brush);
-                brush->SetColor(D2D1::ColorF(0.03f, 0.06f, 0.04f, 0.98f));
-                drawPlayTriangle(ctx, brush, rowR.right - 21.2f, rowR.top + 23.0f, 9.5f);
-            }
-            curY += 52.0f;
-        }
-        return;
-    }
-
     if (sp.items.empty()) return;
+    auto* brush = res.brush;
+    D2D1_RECT_F r = D2D1::RectF(x, y, x + w, y + h);
+    constexpr float kR = 18.0f;
 
-    // Top-Match Hero Row
+    // Base dark glass fill
+    brush->SetColor(D2D1::ColorF(0.055f, 0.075f, 0.125f, 0.28f));
+    ctx->FillRoundedRectangle(D2D1::RoundedRect(r, kR, kR), brush);
+
+    ComPtr<ID2D1Factory> fac;
+    ctx->GetFactory(&fac);
+    ComPtr<ID2D1RoundedRectangleGeometry> clipGeom;
+    bool clipped = false;
+    if (fac && SUCCEEDED(fac->CreateRoundedRectangleGeometry(D2D1::RoundedRect(r, kR, kR), &clipGeom))) {
+        D2D1_LAYER_PARAMETERS1 lp = D2D1::LayerParameters1(
+            r, clipGeom.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), 1.0f, nullptr, D2D1_LAYER_OPTIONS1_NONE
+        );
+        ctx->PushLayer(lp, nullptr);
+        clipped = true;
+    }
+
+    // ---- Top-Match Atmospheric Hero (110px) ----
     const auto& hero = sp.items[0];
     bool heroHov = isHitHovered(cardIdx, HitRegion::ActionType::SpotifyPlay, 0);
     bool heroPlaying = (sp.playingId == hero.id);
-    D2D1_RECT_F heroR = D2D1::RectF(x + 12.0f, y + 44.0f, x + w - 12.0f, y + 114.0f);
-    brush->SetColor(heroPlaying
-        ? D2D1::ColorF(0.114f, 0.725f, 0.329f, 0.22f)
-        : D2D1::ColorF(1.0f, 1.0f, 1.0f, heroHov ? 0.13f : 0.07f));
-    ctx->FillRoundedRectangle(D2D1::RoundedRect(heroR, 14.0f, 14.0f), brush);
-    brush->SetColor(heroPlaying ? D2D1::ColorF(0.114f, 0.725f, 0.329f, 0.52f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, heroHov ? 0.20f : 0.12f));
-    ctx->DrawRoundedRectangle(D2D1::RoundedRect(heroR, 14.0f, 14.0f), brush, 0.85f);
+    D2D1_RECT_F heroR = D2D1::RectF(x, y, x + w, y + 110.0f);
 
-    drawThumb(hero.image, D2D1::RectF(heroR.left + 8.0f, heroR.top + 7.0f, heroR.left + 64.0f, heroR.top + 63.0f), 10.0f, false);
+    // Subtle atmospheric radial color wash + dark bottom gradient
+    drawRadialGlowEllipse(
+        ctx,
+        x + 76.0f,
+        y + 34.0f,
+        w * 0.56f,
+        130.0f,
+        heroPlaying ? D2D1::ColorF(0.114f, 0.725f, 0.329f, 0.30f) : D2D1::ColorF(0.12f, 0.56f, 0.44f, 0.25f),
+        heroPlaying ? D2D1::ColorF(0.114f, 0.62f, 0.30f, 0.11f) : D2D1::ColorF(0.16f, 0.34f, 0.48f, 0.09f)
+    );
+    D2D1_GRADIENT_STOP heroGrad[2] = {
+        { 0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, heroHov ? 0.06f : 0.035f) },
+        { 1.0f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.24f) }
+    };
+    fillRoundedLinearGradient(ctx, heroR, 0.0f, D2D1::Point2F(x, heroR.top), D2D1::Point2F(x, heroR.bottom), heroGrad, 2);
 
-    brush->SetColor(heroPlaying ? D2D1::ColorF(0.45f, 0.96f, 0.62f, 0.98f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
-    drawEllipsizedLine(ctx, res.dwriteFactory, res.titleFormat, brush, utf8_to_wide(hero.name), D2D1::RectF(heroR.left + 74.0f, heroR.top + 12.0f, heroR.right - 60.0f, heroR.top + 36.0f));
-    drawExplicitAndSubtitle(hero.explicitFlag, hero.subtitle + (hero.meta.empty() ? "" : " • " + hero.meta), D2D1::RectF(heroR.left + 74.0f, heroR.top + 38.0f, heroR.right - 60.0f, heroR.top + 58.0f));
+    // 74x74 cover art with soft elevation shadow
+    D2D1_RECT_F artR = D2D1::RectF(x + 18.0f, y + 18.0f, x + 92.0f, y + 92.0f);
+    drawSpotifyArtwork(ctx, res, hero.image, artR, 12.0f, t, true, false);
 
-    float pCx = heroR.right - 30.0f;
-    float pCy = heroR.top + 35.0f;
+    // Eyebrow: Spotify icon + "Top Match"
+    float txtL = x + 107.0f;
+    float txtR = x + w - 74.0f;
+    drawSpotifyGlyph(ctx, res, txtL, y + 20.5f, 15.0f);
+    brush->SetColor(D2D1::ColorF(0.855f, 0.902f, 0.973f, 0.76f));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, L"Top Match", D2D1::RectF(txtL + 21.0f, y + 20.0f, txtR, y + 37.0f));
+
+    // Hero title + clean "Artist · 3:20"
+    brush->SetColor(heroPlaying ? D2D1::ColorF(0.118f, 0.843f, 0.376f, 0.99f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.titleFormat, brush, utf8_to_wide(hero.name), D2D1::RectF(txtL, y + 40.0f, txtR, y + 64.0f));
+
+    std::string heroSub = hero.subtitle;
+    if (!hero.meta.empty()) heroSub += " \xC2\xB7 " + hero.meta;
+    drawSpotifyExplicitSubtitle(
+        ctx, res, hero.explicitFlag, heroSub,
+        D2D1::RectF(txtL, y + 66.0f, txtR, y + 86.0f),
+        D2D1::ColorF(0.863f, 0.910f, 0.973f, 0.78f)
+    );
+
+    // Single primary 42x42 Spotify green Play/Pause orb
+    float pCx = x + w - 39.0f;
+    float pCy = y + 55.0f;
+    if (heroHov || heroPlaying) {
+        drawRadialGlowEllipse(ctx, pCx, pCy, 30.0f, 30.0f, D2D1::ColorF(0.114f, 0.84f, 0.38f, heroHov ? 0.42f : 0.28f), D2D1::ColorF(0.114f, 0.84f, 0.38f, 0.06f));
+    }
+    float orbR = heroHov ? 22.0f : 21.0f;
+    brush->SetColor(D2D1::ColorF(0.114f, 0.725f, 0.329f, heroHov ? 1.0f : 0.96f));
+    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pCx, pCy), orbR, orbR), brush);
+    brush->SetColor(D2D1::ColorF(0.027f, 0.059f, 0.039f, 0.98f));
     if (heroPlaying) {
-        drawEqualizer(pCx, pCy);
+        drawSpotifyPauseBars(ctx, brush, pCx, pCy, 3.0f, 12.0f, 3.5f);
     } else {
-        if (heroHov) {
-            drawRadialGlowEllipse(ctx, pCx, pCy, 26.0f, 26.0f, D2D1::ColorF(0.114f, 0.82f, 0.38f, 0.38f), D2D1::ColorF(0.114f, 0.82f, 0.38f, 0.08f));
-        }
-        brush->SetColor(D2D1::ColorF(0.114f, 0.725f, 0.329f, heroHov ? 1.0f : 0.94f));
-        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pCx, pCy), heroHov ? 19.5f : 18.0f, heroHov ? 19.5f : 18.0f), brush);
-        brush->SetColor(D2D1::ColorF(0.03f, 0.06f, 0.04f, 0.98f));
-        drawPlayTriangle(ctx, brush, pCx + 1.2f, pCy, 13.5f);
+        drawPlayTriangle(ctx, brush, pCx + 1.4f, pCy, 14.5f);
     }
 
+    // ---- Calm Hairline-Separated Remaining Tracks (58px each) ----
     if (sp.items.size() > 1) {
-        brush->SetColor(D2D1::ColorF(0.78f, 0.84f, 0.92f, 0.56f));
-        ctx->DrawText(L"OTHER MATCHES", 13, res.captionFormat, D2D1::RectF(x + 16.0f, y + 122.0f, x + 200.0f, y + 139.0f), brush);
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.095f));
+        ctx->DrawLine(D2D1::Point2F(x, y + 110.0f), D2D1::Point2F(x + w, y + 110.0f), brush, 1.0f);
 
-        float curY = y + 144.0f;
+        float curY = y + 110.0f;
         for (size_t i = 1; i < sp.items.size() && i < 5; ++i) {
             const auto& it = sp.items[i];
             bool hov = isHitHovered(cardIdx, HitRegion::ActionType::SpotifyPlay, (int)i);
             bool playing = (sp.playingId == it.id);
-            D2D1_RECT_F rowR = D2D1::RectF(x + 12.0f, curY, x + w - 12.0f, curY + 44.0f);
-            brush->SetColor(playing
-                ? D2D1::ColorF(0.114f, 0.725f, 0.329f, 0.18f)
-                : D2D1::ColorF(1.0f, 1.0f, 1.0f, hov ? 0.10f : 0.045f));
-            ctx->FillRoundedRectangle(D2D1::RoundedRect(rowR, 10.0f, 10.0f), brush);
 
-            drawThumb(it.image, D2D1::RectF(rowR.left + 6.0f, rowR.top + 5.0f, rowR.left + 40.0f, rowR.top + 39.0f), 6.5f, hov && !playing);
-
-            brush->SetColor(playing ? D2D1::ColorF(0.45f, 0.96f, 0.62f, 0.98f) : D2D1::ColorF(0.96f, 0.98f, 1.0f, 0.96f));
-            drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(it.name), D2D1::RectF(rowR.left + 49.0f, rowR.top + 4.0f, rowR.right - 68.0f, rowR.top + 23.0f));
-            drawExplicitAndSubtitle(it.explicitFlag, it.subtitle, D2D1::RectF(rowR.left + 49.0f, rowR.top + 23.0f, rowR.right - 68.0f, rowR.bottom - 2.0f));
-
-            if (playing) {
-                drawEqualizer(rowR.right - 22.0f, rowR.top + 22.0f);
-            } else if (!it.meta.empty()) {
-                brush->SetColor(D2D1::ColorF(0.76f, 0.82f, 0.92f, 0.62f));
-                drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(it.meta), D2D1::RectF(rowR.right - 62.0f, rowR.top + 14.0f, rowR.right - 8.0f, rowR.top + 32.0f));
+            if (i > 1) {
+                brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.065f));
+                ctx->DrawLine(D2D1::Point2F(x + 18.0f, curY), D2D1::Point2F(x + w - 18.0f, curY), brush, 1.0f);
             }
-            curY += 50.0f;
+            if (playing || hov) {
+                brush->SetColor(playing
+                    ? D2D1::ColorF(0.114f, 0.725f, 0.329f, 0.10f)
+                    : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.065f));
+                ctx->FillRectangle(D2D1::RectF(x, curY, x + w, curY + 58.0f), brush);
+            }
+
+            D2D1_RECT_F tr = D2D1::RectF(x + 18.0f, curY + 9.0f, x + 58.0f, curY + 49.0f);
+            drawSpotifyArtwork(ctx, res, it.image, tr, 8.0f, t, false, false);
+
+            brush->SetColor(playing ? D2D1::ColorF(0.118f, 0.843f, 0.376f, 0.99f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.97f));
+            drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(it.name), D2D1::RectF(x + 70.0f, curY + 10.5f, x + w - 68.0f, curY + 30.0f));
+
+            drawSpotifyExplicitSubtitle(
+                ctx, res, it.explicitFlag, it.subtitle,
+                D2D1::RectF(x + 70.0f, curY + 32.0f, x + w - 68.0f, curY + 50.0f),
+                D2D1::ColorF(0.804f, 0.855f, 0.933f, 0.68f)
+            );
+
+            float rCx = x + w - 32.0f;
+            float rCy = curY + 29.0f;
+            if (playing) {
+                drawSpotifyEqualizerBars(ctx, brush, rCx + 6.0f, rCy, t);
+            } else if (hov) {
+                brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f));
+                ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rCx, rCy), 14.0f, 14.0f), brush);
+                brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
+                drawPlayTriangle(ctx, brush, rCx + 1.0f, rCy, 10.5f);
+            } else if (!it.meta.empty()) {
+                drawRightAlignedCaption(
+                    ctx, res, it.meta,
+                    x + w - 68.0f, x + w - 18.0f, curY + 20.5f, curY + 38.0f,
+                    D2D1::ColorF(0.769f, 0.824f, 0.910f, 0.58f)
+                );
+            }
+            curY += 58.0f;
         }
     }
+
+    if (clipped) ctx->PopLayer();
+    drawGlassCardRimOnly(ctx, brush, r, kR);
+}
+
+// 6B. SPOTIFY ALBUMS (Option A: 3-Up Cover Art Shelf)
+void NativeCardHost::drawSpotifyAlbumsCard(
+    ID2D1DeviceContext* ctx,
+    int cardIdx,
+    const CardEntry& c,
+    float x,
+    float y,
+    float w,
+    float h,
+    const CardRenderResources& res,
+    float t
+) const {
+    const auto& sp = c.spotify;
+    if (sp.items.empty()) return;
+    auto* brush = res.brush;
+    D2D1_RECT_F r = D2D1::RectF(x, y, x + w, y + h);
+    drawGlassCardShell(ctx, brush, r, 18.0f);
+
+    size_t shown = std::min<size_t>(sp.items.size(), 3);
+
+    // Minimal clean header: Spotify icon + bold white "Albums" + artist / count
+    drawSpotifyGlyph(ctx, res, x + 16.0f, y + 14.5f, 16.0f);
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, L"Albums", D2D1::RectF(x + 40.0f, y + 12.5f, x + 160.0f, y + 34.0f));
+
+    std::string rightCaption;
+    if (!sp.items[0].artist.empty()) {
+        bool sameArtist = true;
+        for (size_t i = 1; i < shown; ++i) {
+            if (sp.items[i].artist != sp.items[0].artist) {
+                sameArtist = false;
+                break;
+            }
+        }
+        rightCaption = sameArtist ? sp.items[0].artist : (std::to_string(shown) + (shown == 1 ? " album" : " albums"));
+    } else {
+        rightCaption = std::to_string(shown) + (shown == 1 ? " album" : " albums");
+    }
+    drawRightAlignedCaption(
+        ctx, res, rightCaption,
+        x + 150.0f, x + w - 16.0f, y + 14.5f, y + 32.0f,
+        D2D1::ColorF(0.80f, 0.855f, 0.941f, 0.60f)
+    );
+
+    // 3-Up Cover Art Shelf
+    float tileW = (w - 32.0f - 24.0f) / 3.0f;
+    float artSz = std::max(64.0f, tileW - 16.0f);
+    float tileH = artSz + 62.0f;
+    float ty = y + 44.0f;
+
+    for (size_t i = 0; i < shown; ++i) {
+        const auto& al = sp.items[i];
+        bool hov = isHitHovered(cardIdx, HitRegion::ActionType::SpotifyPlay, (int)i);
+        bool playing = (sp.playingId == al.id);
+        float tx = x + 16.0f + (float)i * (tileW + 12.0f);
+        D2D1_RECT_F tileR = D2D1::RectF(tx, ty, tx + tileW, ty + tileH);
+
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, hov ? 0.09f : 0.045f));
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(tileR, 14.0f, 14.0f), brush);
+        brush->SetColor(playing
+            ? D2D1::ColorF(0.118f, 0.843f, 0.376f, 0.42f)
+            : D2D1::ColorF(1.0f, 1.0f, 1.0f, hov ? 0.16f : 0.08f));
+        ctx->DrawRoundedRectangle(D2D1::RoundedRect(tileR, 14.0f, 14.0f), brush, 0.9f);
+
+        // Square Cover Art
+        D2D1_RECT_F artR = D2D1::RectF(tx + 8.0f, ty + 8.0f, tx + 8.0f + artSz, ty + 8.0f + artSz);
+        drawSpotifyArtwork(ctx, res, al.image, artR, 10.0f, t, true, false);
+
+        // Floating 34x34 green Play/Pause orb on hover or active
+        if (hov || playing) {
+            float oCx = artR.right - 25.0f;
+            float oCy = artR.bottom - 25.0f;
+            brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.42f));
+            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(oCx, oCy + 3.0f), 17.5f, 17.5f), brush);
+            brush->SetColor(D2D1::ColorF(0.114f, 0.725f, 0.329f, 0.99f));
+            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(oCx, oCy), 17.0f, 17.0f), brush);
+            brush->SetColor(D2D1::ColorF(0.027f, 0.059f, 0.039f, 0.98f));
+            if (playing) {
+                drawSpotifyPauseBars(ctx, brush, oCx, oCy, 2.8f, 10.5f, 2.8f);
+            } else {
+                drawPlayTriangle(ctx, brush, oCx + 1.1f, oCy, 11.5f);
+            }
+        }
+
+        // Album Title + "2020 · 14 tracks"
+        brush->SetColor(playing ? D2D1::ColorF(0.118f, 0.843f, 0.376f, 0.99f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(al.name), D2D1::RectF(tx + 10.0f, artR.bottom + 8.0f, tx + tileW - 10.0f, artR.bottom + 28.0f));
+
+        brush->SetColor(D2D1::ColorF(0.80f, 0.855f, 0.941f, 0.66f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(al.subtitle), D2D1::RectF(tx + 10.0f, artR.bottom + 29.0f, tx + tileW - 10.0f, tileR.bottom - 6.0f));
+    }
+}
+
+// 6C. SPOTIFY PUBLIC PLAYLISTS (Option A: Full-Bleed Editorial Hero + 2 Picks)
+void NativeCardHost::drawSpotifyPlaylistsCard(
+    ID2D1DeviceContext* ctx,
+    int cardIdx,
+    const CardEntry& c,
+    float x,
+    float y,
+    float w,
+    float h,
+    const CardRenderResources& res,
+    float t
+) const {
+    const auto& sp = c.spotify;
+    if (sp.items.empty()) return;
+    auto* brush = res.brush;
+    D2D1_RECT_F r = D2D1::RectF(x, y, x + w, y + h);
+    constexpr float kR = 18.0f;
+
+    brush->SetColor(D2D1::ColorF(0.055f, 0.075f, 0.125f, 0.28f));
+    ctx->FillRoundedRectangle(D2D1::RoundedRect(r, kR, kR), brush);
+
+    ComPtr<ID2D1Factory> fac;
+    ctx->GetFactory(&fac);
+    ComPtr<ID2D1RoundedRectangleGeometry> clipGeom;
+    bool clipped = false;
+    if (fac && SUCCEEDED(fac->CreateRoundedRectangleGeometry(D2D1::RoundedRect(r, kR, kR), &clipGeom))) {
+        D2D1_LAYER_PARAMETERS1 lp = D2D1::LayerParameters1(
+            r, clipGeom.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), 1.0f, nullptr, D2D1_LAYER_OPTIONS1_NONE
+        );
+        ctx->PushLayer(lp, nullptr);
+        clipped = true;
+    }
+
+    // ---- Full-Bleed Editorial Playlist Hero (138px) ----
+    const auto& hero = sp.items[0];
+    bool heroHov = isHitHovered(cardIdx, HitRegion::ActionType::SpotifyPlay, 0);
+    bool heroPlaying = (sp.playingId == hero.id);
+    D2D1_RECT_F heroR = D2D1::RectF(x, y, x + w, y + 138.0f);
+
+    ID2D1Bitmap* heroBmp = (res.imageCache && !hero.image.empty()) ? res.imageCache->getOrRequest(hero.image, ctx) : nullptr;
+    if (heroBmp) {
+        drawBitmapCoverRounded(ctx, heroBmp, heroR, 0.0f, 0.35f);
+    } else {
+        drawShimmerRect(ctx, heroR, 0.0f, t, D2D1::ColorF(0.06f, 0.17f, 0.21f, 0.92f));
+    }
+
+    D2D1_GRADIENT_STOP scrim[3] = {
+        { 0.0f, D2D1::ColorF(0.02f, 0.03f, 0.05f, 0.14f) },
+        { 0.52f, D2D1::ColorF(0.02f, 0.03f, 0.05f, 0.48f) },
+        { 1.0f, D2D1::ColorF(0.02f, 0.03f, 0.05f, 0.90f) }
+    };
+    fillRoundedLinearGradient(ctx, heroR, 0.0f, D2D1::Point2F(x, heroR.top), D2D1::Point2F(x, heroR.bottom), scrim, 3);
+    if (heroHov) {
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.045f));
+        ctx->FillRectangle(heroR, brush);
+    }
+
+    // Top-left Spotify icon + "Playlist"
+    drawSpotifyGlyph(ctx, res, x + 18.0f, y + 14.0f, 16.0f);
+    brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.42f));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, L"Playlist", D2D1::RectF(x + 40.0f, y + 14.5f, x + 160.0f, y + 32.0f));
+    brush->SetColor(D2D1::ColorF(0.92f, 0.96f, 1.0f, 0.90f));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, L"Playlist", D2D1::RectF(x + 40.0f, y + 13.5f, x + 160.0f, y + 31.0f));
+
+    // Bottom-left shadowed title + "By Owner · N tracks"
+    float txtL = x + 18.0f;
+    float txtR = x + w - 76.0f;
+    brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.40f));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.titleFormat, brush, utf8_to_wide(hero.name), D2D1::RectF(txtL, y + 83.5f, txtR, y + 107.0f));
+    brush->SetColor(heroPlaying ? D2D1::ColorF(0.118f, 0.843f, 0.376f, 0.99f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.titleFormat, brush, utf8_to_wide(hero.name), D2D1::RectF(txtL, y + 82.0f, txtR, y + 106.0f));
+
+    std::string heroSub = hero.subtitle;
+    if (!hero.meta.empty()) heroSub += " \xC2\xB7 " + hero.meta;
+    brush->SetColor(D2D1::ColorF(0.863f, 0.910f, 0.973f, 0.84f));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(heroSub), D2D1::RectF(txtL, y + 108.0f, txtR, y + 127.0f));
+
+    // Bottom-right 42x42 Spotify green Play/Pause orb
+    float pCx = x + w - 37.0f;
+    float pCy = y + 138.0f - 37.0f;
+    if (heroHov || heroPlaying) {
+        drawRadialGlowEllipse(ctx, pCx, pCy, 31.0f, 31.0f, D2D1::ColorF(0.114f, 0.84f, 0.38f, heroHov ? 0.44f : 0.28f), D2D1::ColorF(0.114f, 0.84f, 0.38f, 0.06f));
+    }
+    float orbR = heroHov ? 22.5f : 21.0f;
+    brush->SetColor(D2D1::ColorF(0.114f, 0.725f, 0.329f, heroHov ? 1.0f : 0.96f));
+    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pCx, pCy), orbR, orbR), brush);
+    brush->SetColor(D2D1::ColorF(0.027f, 0.059f, 0.039f, 0.98f));
+    if (heroPlaying) {
+        drawSpotifyPauseBars(ctx, brush, pCx, pCy, 3.0f, 12.0f, 3.5f);
+    } else {
+        drawPlayTriangle(ctx, brush, pCx + 1.4f, pCy, 14.5f);
+    }
+
+    // ---- 2 Companion Picks ----
+    if (sp.items.size() > 1) {
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.095f));
+        ctx->DrawLine(D2D1::Point2F(x, y + 138.0f), D2D1::Point2F(x + w, y + 138.0f), brush, 1.0f);
+
+        size_t compCount = std::min<size_t>(sp.items.size() - 1, 2);
+        float tileW = (compCount == 1) ? (w - 28.0f) : ((w - 28.0f - 10.0f) * 0.5f);
+        float ty = y + 138.0f + 12.0f;
+
+        for (size_t ci = 0; ci < compCount; ++ci) {
+            const auto& pl = sp.items[ci + 1];
+            bool hov = isHitHovered(cardIdx, HitRegion::ActionType::SpotifyPlay, (int)(ci + 1));
+            bool playing = (sp.playingId == pl.id);
+            float tx = x + 14.0f + (float)ci * (tileW + 10.0f);
+            D2D1_RECT_F tileR = D2D1::RectF(tx, ty, tx + tileW, ty + 64.0f);
+
+            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, hov ? 0.095f : 0.048f));
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(tileR, 12.0f, 12.0f), brush);
+            brush->SetColor(playing
+                ? D2D1::ColorF(0.118f, 0.843f, 0.376f, 0.42f)
+                : D2D1::ColorF(1.0f, 1.0f, 1.0f, hov ? 0.16f : 0.08f));
+            ctx->DrawRoundedRectangle(D2D1::RoundedRect(tileR, 12.0f, 12.0f), brush, 0.9f);
+
+            D2D1_RECT_F artR = D2D1::RectF(tx + 8.0f, ty + 8.0f, tx + 56.0f, ty + 56.0f);
+            drawSpotifyArtwork(ctx, res, pl.image, artR, 8.0f, t, false, hov && !playing);
+
+            float rightLim = tx + tileW - (playing ? 32.0f : 10.0f);
+            brush->SetColor(playing ? D2D1::ColorF(0.118f, 0.843f, 0.376f, 0.99f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
+            drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(pl.name), D2D1::RectF(tx + 66.0f, ty + 12.5f, rightLim, ty + 32.0f));
+
+            const std::string& sub = !pl.meta.empty() ? pl.meta : pl.subtitle;
+            brush->SetColor(D2D1::ColorF(0.80f, 0.855f, 0.941f, 0.68f));
+            drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(sub), D2D1::RectF(tx + 66.0f, ty + 34.0f, rightLim, ty + 52.0f));
+
+            if (playing) {
+                drawSpotifyEqualizerBars(ctx, brush, tx + tileW - 18.0f, ty + 32.0f, t);
+            }
+        }
+    }
+
+    if (clipped) ctx->PopLayer();
+    drawGlassCardRimOnly(ctx, brush, r, kR);
+}
+
+// 6D. SPOTIFY YOUR LIBRARY (Option B: Borderless Hairline List in Unified Glass Pill)
+void NativeCardHost::drawSpotifyLibraryCard(
+    ID2D1DeviceContext* ctx,
+    int cardIdx,
+    const CardEntry& c,
+    float x,
+    float y,
+    float w,
+    float h,
+    const CardRenderResources& res,
+    float t
+) const {
+    const auto& sp = c.spotify;
+    if (sp.items.empty()) return;
+    auto* brush = res.brush;
+    D2D1_RECT_F r = D2D1::RectF(x, y, x + w, y + h);
+    drawGlassCardShell(ctx, brush, r, 18.0f);
+
+    // Minimal clean header: Spotify icon + "Your Library" + "N playlists"
+    drawSpotifyGlyph(ctx, res, x + 16.0f, y + 14.0f, 16.0f);
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, L"Your Library", D2D1::RectF(x + 40.0f, y + 12.0f, x + 220.0f, y + 34.0f));
+
+    std::string countStr = std::to_string(sp.totalCount) + (sp.totalCount == 1 ? " playlist" : " playlists");
+    drawRightAlignedCaption(
+        ctx, res, countStr,
+        x + 220.0f, x + w - 16.0f, y + 14.0f, y + 32.0f,
+        D2D1::ColorF(0.80f, 0.855f, 0.941f, 0.60f)
+    );
+
+    // Subtle header divider
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.09f));
+    ctx->DrawLine(D2D1::Point2F(x + 14.0f, y + 44.0f), D2D1::Point2F(x + w - 14.0f, y + 44.0f), brush, 1.0f);
+
+    // Unified inset glass pill containing airy 64px hairline rows
+    size_t rows = std::min<size_t>(sp.items.size(), 6);
+    D2D1_RECT_F pillR = D2D1::RectF(x + 14.0f, y + 54.0f, x + w - 14.0f, y + 54.0f + (float)rows * 64.0f);
+    constexpr float kPillR = 14.0f;
+
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.05f));
+    ctx->FillRoundedRectangle(D2D1::RoundedRect(pillR, kPillR, kPillR), brush);
+
+    ComPtr<ID2D1Factory> fac;
+    ctx->GetFactory(&fac);
+    ComPtr<ID2D1RoundedRectangleGeometry> pillClip;
+    bool clipped = false;
+    if (fac && SUCCEEDED(fac->CreateRoundedRectangleGeometry(D2D1::RoundedRect(pillR, kPillR, kPillR), &pillClip))) {
+        D2D1_LAYER_PARAMETERS1 lp = D2D1::LayerParameters1(
+            pillR, pillClip.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), 1.0f, nullptr, D2D1_LAYER_OPTIONS1_NONE
+        );
+        ctx->PushLayer(lp, nullptr);
+        clipped = true;
+    }
+
+    float curY = pillR.top;
+    for (size_t i = 0; i < rows; ++i) {
+        const auto& pl = sp.items[i];
+        bool hov = isHitHovered(cardIdx, HitRegion::ActionType::SpotifyPlay, (int)i);
+        bool playing = (sp.playingId == pl.id);
+
+        if (i > 0) {
+            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.075f));
+            ctx->DrawLine(D2D1::Point2F(pillR.left, curY), D2D1::Point2F(pillR.right, curY), brush, 1.0f);
+        }
+        if (playing || hov) {
+            brush->SetColor(playing
+                ? D2D1::ColorF(0.114f, 0.725f, 0.329f, 0.11f)
+                : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.065f));
+            ctx->FillRectangle(D2D1::RectF(pillR.left, curY, pillR.right, curY + 64.0f), brush);
+        }
+
+        // 46x46 cover art
+        D2D1_RECT_F artR = D2D1::RectF(pillR.left + 14.0f, curY + 9.0f, pillR.left + 60.0f, curY + 55.0f);
+        drawSpotifyArtwork(ctx, res, pl.image, artR, 9.0f, t, false, false);
+
+        // Title + subtitle ("Made by you" / "Saved · Owner")
+        float txtL = pillR.left + 73.0f;
+        float txtR = pillR.right - 88.0f;
+        brush->SetColor(playing ? D2D1::ColorF(0.118f, 0.843f, 0.376f, 0.99f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(pl.name), D2D1::RectF(txtL, curY + 12.5f, txtR, curY + 33.0f));
+
+        brush->SetColor(D2D1::ColorF(0.804f, 0.855f, 0.933f, 0.68f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(pl.subtitle), D2D1::RectF(txtL, curY + 35.0f, txtR, curY + 53.0f));
+
+        // Right slot: live equalizer if playing, 30x30 green play orb ONLY on hover, quiet track count at rest
+        float rCx = pillR.right - 29.0f;
+        float rCy = curY + 32.0f;
+        if (playing) {
+            drawSpotifyEqualizerBars(ctx, brush, pillR.right - 24.0f, rCy, t);
+        } else if (hov) {
+            brush->SetColor(D2D1::ColorF(0.114f, 0.725f, 0.329f, 0.99f));
+            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rCx, rCy), 15.0f, 15.0f), brush);
+            brush->SetColor(D2D1::ColorF(0.027f, 0.059f, 0.039f, 0.98f));
+            drawPlayTriangle(ctx, brush, rCx + 1.0f, rCy, 11.0f);
+        } else if (!pl.meta.empty()) {
+            drawRightAlignedCaption(
+                ctx, res, pl.meta,
+                txtR + 4.0f, pillR.right - 14.0f, curY + 23.5f, curY + 41.0f,
+                D2D1::ColorF(0.769f, 0.824f, 0.910f, 0.58f)
+            );
+        }
+
+        curY += 64.0f;
+    }
+
+    if (clipped) ctx->PopLayer();
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f));
+    ctx->DrawRoundedRectangle(D2D1::RoundedRect(pillR, kPillR, kPillR), brush, 0.9f);
 }
 
 // =============================================================================
@@ -2843,10 +3344,16 @@ void NativeCardHost::draw(
                 drawSpotifyArtistCard(ctx, (int)i, c, originX, cTop, m_contentWidth, c.height, res, elapsedTime);
                 break;
             case CardKind::SpotifyTracks:
+                drawSpotifyTracksCard(ctx, (int)i, c, originX, cTop, m_contentWidth, c.height, res, elapsedTime);
+                break;
             case CardKind::SpotifyAlbums:
+                drawSpotifyAlbumsCard(ctx, (int)i, c, originX, cTop, m_contentWidth, c.height, res, elapsedTime);
+                break;
             case CardKind::SpotifyPlaylists:
+                drawSpotifyPlaylistsCard(ctx, (int)i, c, originX, cTop, m_contentWidth, c.height, res, elapsedTime);
+                break;
             case CardKind::SpotifyLibraryPlaylists:
-                drawSpotifyListCard(ctx, (int)i, c, originX, cTop, m_contentWidth, c.height, res, elapsedTime);
+                drawSpotifyLibraryCard(ctx, (int)i, c, originX, cTop, m_contentWidth, c.height, res, elapsedTime);
                 break;
             case CardKind::YouTube:
                 drawYouTubeCard(ctx, (int)i, c, originX, cTop, m_contentWidth, c.height, res, elapsedTime);
