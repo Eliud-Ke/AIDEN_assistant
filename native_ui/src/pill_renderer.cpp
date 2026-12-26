@@ -71,9 +71,16 @@ struct alignas(16) LiveGlowCB {
     float aiLevel;
     float clipTop;
     float clipBot;
-    float pad[2];
+    float spread;
+    float heightBoost;
+    float glowBandH;
+    float hoverAmt;
+    float hoverXNorm;
+    float rippleAmt;
+    float rippleXNorm;
+    float pad3[3];
 };
-static_assert(sizeof(LiveGlowCB) == 64, "LiveGlowCB must be 64 bytes");
+static_assert(sizeof(LiveGlowCB) == 96, "LiveGlowCB must be 96 bytes");
 
 constexpr float kInputPillW = 492.0f;
 constexpr float kInputLivePillW = 340.0f;
@@ -185,6 +192,8 @@ bool PillRenderer::init(HWND hwnd) {
     m_liveBlend.snap(0.0f);
     m_liveMode = false;
     m_hoverLiveBtn = false;
+    m_hoverBottomGlow = false;
+    resetRespondingLiveSprings(false);
 
     rebuildInputLayout();
     rebuildThinkingLayout();
@@ -841,8 +850,10 @@ void PillRenderer::wakeToInput(HMONITOR targetMonitor, bool connectedToBackend) 
     m_caretBlinkTime = 0.0f;
     m_hoverFollowupZone = false;
     m_hoverLiveBtn = false;
+    m_hoverBottomGlow = false;
     m_liveMode = false;
     m_liveBlend.snap(0.0f);
+    resetRespondingLiveSprings(false);
     m_followupTypingOpen = false;
     m_followupDeploy.snap(0.0f);
     m_responseRawW.clear();
@@ -1076,8 +1087,10 @@ void PillRenderer::hidePillWindow() {
     m_liveBlend.snap(0.0f);
     m_liveMode = false;
     m_hoverLiveBtn = false;
+    m_hoverBottomGlow = false;
     m_hoverFollowupZone = false;
     m_followupTypingOpen = false;
+    resetRespondingLiveSprings(false);
     if (m_windowShown) {
         ShowWindow(m_hwnd, SW_HIDE);
         m_windowShown = false;
@@ -1228,8 +1241,18 @@ void PillRenderer::revealBufferedResponse() {
     m_responseFade.snap(1.0f);
     m_responseReveal = 0.0f;
     m_hoverFollowupZone = false;
+    m_hoverBottomGlow = false;
     m_followupTypingOpen = false;
     m_followupDeploy.snap(0.0f);
+    resetRespondingLiveSprings(m_liveMode);
+    if (m_liveMode) {
+        // Bloom full-bottom horizon glow smoothly as the delegated Live response opens
+        m_respGlowSpread.snap(0.18f);
+        m_respGlowSpread.target = 1.0f;
+        m_respGlowHeight.snap(0.25f);
+        m_respGlowHeight.velocity = 3.6f;
+        m_respGlowHeight.target = 1.0f;
+    }
 
     if (m_responseDocDirty) {
         rebuildResponseLayout();
@@ -1410,6 +1433,10 @@ float PillRenderer::followupSectionOffsetY() const {
 }
 
 float PillRenderer::totalResponseDocH() const {
+    if (m_liveMode) {
+        // Tucks slightly tighter in Live mode while leaving a clean glowing clickable footer strip
+        return m_responseContentH + 40.0f;
+    }
     return followupSectionOffsetY() + targetFollowupPillH() + 4.0f;
 }
 
@@ -1908,26 +1935,42 @@ bool PillRenderer::onMouseMove(int clientX, int clientY, CardAction& outCardActi
     float pillLeft = (kCanvasLogicalW - pillW) * 0.5f;
     float pillTop = kShadowPadLogical + std::max(0.0f, (kInputPillH - pillH) * 0.5f);
 
-    // Track hover on right-end Live / Keyboard action button in Input & Responding phases
+    // Track hover on right-end Live / Keyboard action button (Input & Keyboard Responding)
+    // and on the full-bottom clickable glow region (Live Responding)
     bool prevHoverLiveBtn = m_hoverLiveBtn;
+    bool prevHoverBottomGlow = m_hoverBottomGlow;
     m_hoverLiveBtn = false;
+    m_hoverBottomGlow = false;
     if (m_phase == PillPhase::Input) {
         m_hoverLiveBtn = hitTestCmdActionBtn(cx, cy, pillLeft, pillTop, pillW, pillH);
     } else if (m_phase == PillPhase::Responding) {
-        float viewportTop = pillTop + kResponseTopPad;
-        float baseBarW = std::min(kFollowupPillW, std::max(120.0f, pillW - kResponseSidePad * 2.0f));
-        float liveAmt = std::clamp(m_liveBlend.value, 0.0f, 1.0f);
-        float liveW = std::min(kFollowupLivePillW, baseBarW);
-        float barW = baseBarW + (liveW - baseBarW) * liveAmt;
-        float barH = targetFollowupPillH();
-        float barTop = viewportTop - m_responseScrollY + followupSectionOffsetY();
-        float barLeft = pillLeft + (pillW - barW) * 0.5f;
-        m_hoverLiveBtn = hitTestCmdActionBtn(cx, cy, barLeft, barTop, barW, barH);
+        if (m_liveMode) {
+            m_hoverBottomGlow = hitTestBottomGlowZone(cx, cy, pillLeft, pillTop, pillW, pillH);
+            m_respHoverGlow.target = m_hoverBottomGlow ? 1.0f : 0.0f;
+            m_respHintSpring.target = m_hoverBottomGlow ? 1.0f : 0.0f;
+            if (m_hoverBottomGlow) {
+                float nx = std::clamp(((cx - pillLeft) / std::max(1.0f, pillW)) * 2.0f - 1.0f, -0.88f, 0.88f);
+                m_respHoverX.target = nx;
+            } else {
+                m_respHoverX.target = 0.0f;
+            }
+        } else {
+            m_respHoverGlow.target = 0.0f;
+            m_respHintSpring.target = 0.0f;
+            if (m_respBarShell.value > 0.55f) {
+                float viewportTop = pillTop + kResponseTopPad;
+                float barW = std::min(kFollowupPillW, std::max(120.0f, pillW - kResponseSidePad * 2.0f));
+                float barH = targetFollowupPillH();
+                float barTop = viewportTop - m_responseScrollY + followupSectionOffsetY() + m_respBarOffsetY.value;
+                float barLeft = pillLeft + (pillW - barW) * 0.5f;
+                m_hoverLiveBtn = hitTestCmdActionBtn(cx, cy, barLeft, barTop, barW, barH);
+            }
+        }
     }
-    if (m_hoverLiveBtn != prevHoverLiveBtn) {
+    if (m_hoverLiveBtn != prevHoverLiveBtn || m_hoverBottomGlow != prevHoverBottomGlow) {
         m_frameDirty = true;
     }
-    if (m_hoverLiveBtn) {
+    if (m_hoverLiveBtn || m_hoverBottomGlow) {
         SetCursor(LoadCursor(nullptr, IDC_HAND));
     }
 
@@ -1952,9 +1995,10 @@ bool PillRenderer::onMouseMove(int clientX, int clientY, CardAction& outCardActi
         m_hoverFollowupZone = (cx >= pillLeft && cx <= pillLeft + pillW &&
                                cy >= pillTop && cy <= pillTop + pillH);
         FollowupGeom fg = computeFollowupGeom(pillW, pillH);
-        bool overFloatingPill = fg.active && fg.opacity > 0.2f &&
+        bool overFloatingPill = (!m_liveMode && m_respBarShell.value > 0.3f && fg.active && fg.opacity > 0.2f &&
             cx >= (fg.centerX - fg.width * 0.5f) && cx <= (fg.centerX + fg.width * 0.5f) &&
-            cy >= (fg.centerY - fg.height * 0.5f) && cy <= (fg.centerY + fg.height * 0.5f);
+            cy >= (fg.centerY - fg.height * 0.5f) && cy <= (fg.centerY + fg.height * 0.5f)) ||
+            m_hoverBottomGlow;
         if (m_hoverFollowupZone && !overFloatingPill) {
             float docX = cx - (pillLeft + kResponseSidePad);
             float docY = cy - (pillTop + kResponseTopPad) + m_responseScrollY;
@@ -1996,7 +2040,10 @@ bool PillRenderer::onMouseDown(int clientX, int clientY, std::string& outSubmitt
     CardAction hoverAct{};
     onMouseMove(clientX, clientY, hoverAct);
 
-    // Check right-end Live / Keyboard button click FIRST in Input & Responding phases
+    // Check Live / Keyboard triggers FIRST in Input & Responding phases:
+    // - Input: right-end Live / Keyboard button
+    // - Responding (Live): clicking or tapping anywhere in the glowing bottom region returns the command bar
+    // - Responding (Keyboard): right-end Live orb button melts the bar into the full-bottom glow
     if (m_phase == PillPhase::Input || m_phase == PillPhase::Responding) {
         float offsetX = ((float)m_canvasPhysW - (float)m_lastWinW) * 0.5f;
         float cx = ((float)clientX + offsetX) / m_dpiScale;
@@ -2006,23 +2053,29 @@ bool PillRenderer::onMouseDown(int clientX, int clientY, std::string& outSubmitt
         float pillLeft = (kCanvasLogicalW - pillW) * 0.5f;
         float pillTop = kShadowPadLogical + std::max(0.0f, (kInputPillH - pillH) * 0.5f);
 
-        bool hitActionBtn = false;
         if (m_phase == PillPhase::Input) {
-            hitActionBtn = hitTestCmdActionBtn(cx, cy, pillLeft, pillTop, pillW, pillH);
-        } else {
+            if (hitTestCmdActionBtn(cx, cy, pillLeft, pillTop, pillW, pillH)) {
+                toggleLiveMode();
+                return false;
+            }
+        } else if (m_liveMode) {
+            if (hitTestBottomGlowZone(cx, cy, pillLeft, pillTop, pillW, pillH)) {
+                float clickNormX = std::clamp(((cx - pillLeft) / std::max(1.0f, pillW)) * 2.0f - 1.0f, -0.90f, 0.90f);
+                toggleLiveMode(clickNormX);
+                return false;
+            }
+        } else if (m_respBarShell.value > 0.55f) {
             float viewportTop = pillTop + kResponseTopPad;
-            float baseBarW = std::min(kFollowupPillW, std::max(120.0f, pillW - kResponseSidePad * 2.0f));
-            float liveAmt = std::clamp(m_liveBlend.value, 0.0f, 1.0f);
-            float liveW = std::min(kFollowupLivePillW, baseBarW);
-            float barW = baseBarW + (liveW - baseBarW) * liveAmt;
+            float barW = std::min(kFollowupPillW, std::max(120.0f, pillW - kResponseSidePad * 2.0f));
             float barH = targetFollowupPillH();
-            float barTop = viewportTop - m_responseScrollY + followupSectionOffsetY();
+            float barTop = viewportTop - m_responseScrollY + followupSectionOffsetY() + m_respBarOffsetY.value;
             float barLeft = pillLeft + (pillW - barW) * 0.5f;
-            hitActionBtn = hitTestCmdActionBtn(cx, cy, barLeft, barTop, barW, barH);
-        }
-        if (hitActionBtn) {
-            toggleLiveMode();
-            return false;
+            if (hitTestCmdActionBtn(cx, cy, barLeft, barTop, barW, barH)) {
+                float orbX = barLeft + barW - barH * 0.5f;
+                float clickNormX = std::clamp(((orbX - pillLeft) / std::max(1.0f, pillW)) * 2.0f - 1.0f, -0.90f, 0.90f);
+                toggleLiveMode(clickNormX);
+                return false;
+            }
         }
     }
 
@@ -2141,7 +2194,8 @@ bool PillRenderer::onMouseUp(int clientX, int clientY, CardAction& outCardAction
                 cx >= (fg.centerX - fg.width * 0.5f) && cx <= (fg.centerX + fg.width * 0.5f) &&
                 cy >= (fg.centerY - fg.height * 0.5f) && cy <= (fg.centerY + fg.height * 0.5f);
 
-            if (!inFloatingPill) {
+            bool inBottomGlow = m_liveMode && hitTestBottomGlowZone(cx, cy, pillLeft, pillTop, m_pillW.value, m_pillH.value);
+            if (!inFloatingPill && !inBottomGlow && m_respTransitionTime >= 0.25f) {
                 float docX = cx - (pillLeft + kResponseSidePad);
                 float docY = cy - (pillTop + kResponseTopPad) + m_responseScrollY;
                 std::wstring copiedCode, clickedUrl;
@@ -2206,9 +2260,13 @@ void PillRenderer::onMouseWheel(int delta) {
 }
 
 void PillRenderer::onMouseLeave() {
-    bool hadLiveBtnHover = m_hoverLiveBtn;
+    bool hadHover = m_hoverLiveBtn || m_hoverBottomGlow;
     m_hoverFollowupZone = false;
     m_hoverLiveBtn = false;
+    m_hoverBottomGlow = false;
+    m_respHoverGlow.target = 0.0f;
+    m_respHintSpring.target = 0.0f;
+    m_respHoverX.target = 0.0f;
     bool hoverChanged = m_responseDoc.onHover(-1000.0f, -1000.0f);
     if (!m_cards.empty()) {
         CardAction dummy{};
@@ -2220,7 +2278,7 @@ void PillRenderer::onMouseLeave() {
     if (hoverChanged && m_phase == PillPhase::Responding) {
         m_responseLayerDirty = true;
         m_frameDirty = true;
-    } else if (hadLiveBtnHover) {
+    } else if (hadHover) {
         m_frameDirty = true;
     }
 }
@@ -2711,7 +2769,89 @@ void PillRenderer::drawGlowingCaret(float cxPos, float centerY, float caretAlpha
     );
 }
 
-void PillRenderer::toggleLiveMode() {
+void PillRenderer::resetRespondingLiveSprings(bool liveActive) {
+    m_respBarShell.snap(liveActive ? 0.0f : 1.0f);
+    m_respBarScaleX.snap(liveActive ? 1.14f : 1.0f);
+    m_respBarScaleY.snap(liveActive ? 0.28f : 1.0f);
+    m_respBarOffsetY.snap(liveActive ? 34.0f : 0.0f);
+    m_respBarInner.snap(liveActive ? 0.0f : 1.0f);
+    m_respOrbPop.snap(liveActive ? 0.0f : 1.0f);
+    m_respGlowSpread.snap(liveActive ? 1.0f : 0.0f);
+    m_respGlowHeight.snap(liveActive ? 1.0f : 0.0f);
+    m_respHoverGlow.snap(0.0f);
+    m_respHoverX.snap(0.0f);
+    m_respHintSpring.snap(0.0f);
+    m_respTransitionTime = 10.0f;
+    m_respRippleAmt = 0.0f;
+    m_respRippleX = 0.0f;
+    m_hoverBottomGlow = false;
+}
+
+void PillRenderer::triggerRespondingLiveAnim(bool enteringLive, float clickNormX) {
+    m_respTransitionTime = 0.0f;
+    m_hoverBottomGlow = false;
+    m_respHoverGlow.target = 0.0f;
+    m_respHintSpring.target = 0.0f;
+
+    if (enteringLive) {
+        // Liquid melt: brief upward anticipation tick, horizontal stretch + vertical flatten into bottom glow
+        m_respBarShell.target = 0.0f;
+        m_respBarScaleX.velocity = 1.65f;
+        m_respBarScaleX.target = 1.14f;
+        m_respBarScaleY.velocity = -2.2f;
+        m_respBarScaleY.target = 0.28f;
+        m_respBarOffsetY.velocity = -85.0f;
+        m_respBarOffsetY.target = 34.0f;
+        m_respBarInner.target = 0.0f;
+        m_respOrbPop.velocity = -4.2f;
+        m_respOrbPop.target = 0.0f;
+
+        // Center-out luminous horizon wave blooms across full bottom + rounded corners
+        m_respGlowSpread.target = 1.0f;
+        m_respGlowHeight.velocity = 4.6f;
+        m_respGlowHeight.target = 1.0f;
+        m_respRippleAmt = 1.0f;
+        m_respRippleX = clickNormX;
+        m_pillH.velocity -= 60.0f;
+    } else {
+        // Glow condenses inward from tap point and births the glass command bar with squash-and-stretch
+        m_respRippleAmt = 0.85f;
+        m_respRippleX = clickNormX;
+        m_respGlowSpread.target = 0.0f;
+        m_respGlowHeight.target = 0.0f;
+
+        m_respBarShell.snap(0.05f);
+        m_respBarShell.target = 1.0f;
+        m_respBarScaleX.snap(0.74f);
+        m_respBarScaleX.velocity = 1.8f;
+        m_respBarScaleX.target = 1.0f;
+        m_respBarScaleY.snap(0.42f);
+        m_respBarScaleY.velocity = 3.2f;
+        m_respBarScaleY.target = 1.0f;
+        m_respBarOffsetY.snap(30.0f);
+        m_respBarOffsetY.velocity = -190.0f;
+        m_respBarOffsetY.target = 0.0f;
+
+        // Staggered inner text (+55ms) and playful orb pop (+95ms)
+        m_respBarInner.snap(0.0f);
+        m_respBarInner.target = 0.0f;
+        m_respOrbPop.snap(0.20f);
+        m_respOrbPop.target = 0.20f;
+        m_pillH.velocity += 75.0f;
+    }
+
+    // Clamp or smoothly scroll to keep the bottom region cleanly aligned
+    if (!enteringLive) {
+        scrollToFollowupBar();
+    } else {
+        float totalH = totalResponseDocH();
+        float viewportH = std::clamp(totalH, kResponseMinViewportH, kResponseMaxViewportH);
+        float maxScroll = std::max(0.0f, totalH - viewportH);
+        m_responseTargetScrollY = std::clamp(m_responseTargetScrollY, 0.0f, maxScroll);
+    }
+}
+
+void PillRenderer::toggleLiveMode(float clickNormX) {
     m_liveMode = !m_liveMode;
     m_liveBlend.target = m_liveMode ? 1.0f : 0.0f;
     m_liveTogglePending = true;
@@ -2723,6 +2863,7 @@ void PillRenderer::toggleLiveMode() {
     m_frameDirty = true;
     if (m_phase == PillPhase::Responding) {
         m_a2ui.clearFocus();
+        triggerRespondingLiveAnim(m_liveMode, clickNormX);
     }
 }
 
@@ -2738,12 +2879,17 @@ void PillRenderer::onLiveStatus(const std::string& status) {
             m_frameDirty = true;
         }
     } else if (status == "stopped" || status == "error") {
+        bool wasLive = m_liveMode;
         m_liveMode = false;
         m_liveBlend.target = 0.0f;
         m_hoverLiveBtn = false;
+        m_hoverBottomGlow = false;
         m_liveStatusLabel = L"Connecting...";
         m_liveUserTarget = 0.0f;
         m_liveAiTarget = 0.0f;
+        if (wasLive && m_phase == PillPhase::Responding) {
+            triggerRespondingLiveAnim(false, 0.0f);
+        }
         m_frameDirty = true;
     }
 }
@@ -2807,6 +2953,13 @@ bool PillRenderer::hitTestCmdActionBtn(float cx, float cy, float barLeft, float 
     float dy = cy - btnCY;
     float hitR = btnR + 5.0f;
     return (dx * dx + dy * dy) <= (hitR * hitR);
+}
+
+bool PillRenderer::hitTestBottomGlowZone(float cx, float cy, float pillLeft, float pillTop, float pillW, float pillH) const {
+    constexpr float kBottomGlowHitH = 62.0f;
+    float zoneTop = std::max(pillTop + 20.0f, pillTop + pillH - kBottomGlowHitH);
+    return (cx >= pillLeft && cx <= pillLeft + pillW &&
+            cy >= zoneTop  && cy <= pillTop + pillH);
 }
 
 void PillRenderer::drawLiveWaveformIcon(float cx, float cy, float scale, float alpha) {
@@ -2921,6 +3074,63 @@ void PillRenderer::drawCmdActionButton(float barLeft, float barTop, float barW, 
     }
 }
 
+void PillRenderer::drawRespondingLiveOrbButton(float barLeft, float barTop, float barW, float barH, float alpha, bool hover, float orbScale) {
+    if (alpha <= 0.01f || orbScale <= 0.02f) return;
+    float baseR = std::min(19.0f, barH * 0.5f - 6.0f);
+    float btnCX = barLeft + barW - barH * 0.5f;
+    float btnCY = barTop + barH * 0.5f;
+    float effScale = orbScale * (hover ? 1.07f : 1.0f);
+    float r = baseR * effScale;
+    float bgA = hover ? 0.98f : 0.89f;
+    m_brush->SetColor(D2D1::ColorF(0.93f, 0.94f, 0.96f, bgA * alpha));
+    m_d2dContext->FillEllipse(D2D1::Ellipse(D2D1::Point2F(btnCX, btnCY), r, r), m_brush.Get());
+    drawLiveWaveformIcon(btnCX, btnCY, (baseR / 19.0f) * effScale, alpha);
+}
+
+void PillRenderer::drawBottomGlowHoverHint(float pillLeft, float pillTop, float pillW, float pillH, float respAlpha) {
+    float hs = std::clamp(m_respHintSpring.value, 0.0f, 1.18f);
+    float hintAlpha = std::clamp(hs, 0.0f, 1.0f) * respAlpha;
+    if (hintAlpha <= 0.015f || !m_a2uiCaptionFormat) return;
+
+    float scale = 0.92f + 0.08f * hs;
+    float hintW = 122.0f;
+    float hintH = 26.0f;
+    float hintCX = pillLeft + pillW * 0.5f;
+    float hintCY = pillTop + pillH - 22.0f + (1.0f - hs) * 9.0f;
+
+    D2D1_MATRIX_3X2_F prevTransform;
+    m_d2dContext->GetTransform(&prevTransform);
+    m_d2dContext->SetTransform(
+        D2D1::Matrix3x2F::Translation(-hintCX, -hintCY) *
+        D2D1::Matrix3x2F::Scale(scale, scale) *
+        D2D1::Matrix3x2F::Translation(hintCX, hintCY) *
+        prevTransform
+    );
+
+    float l = hintCX - hintW * 0.5f;
+    float t = hintCY - hintH * 0.5f;
+    D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(D2D1::RectF(l, t, l + hintW, t + hintH), hintH * 0.5f, hintH * 0.5f);
+    m_brush->SetColor(D2D1::ColorF(0.05f, 0.07f, 0.14f, 0.44f * hintAlpha));
+    m_d2dContext->FillRoundedRectangle(rr, m_brush.Get());
+    m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f * hintAlpha));
+    m_d2dContext->DrawRoundedRectangle(rr, m_brush.Get(), 1.0f);
+
+    drawKeyboardIcon(l + 20.0f, hintCY, 0.68f, 0.92f * hintAlpha);
+
+    const wchar_t* label = L"Click to type";
+    m_brush->SetColor(D2D1::ColorF(0.96f, 0.98f, 1.0f, 0.92f * hintAlpha));
+    m_d2dContext->DrawText(
+        label,
+        (UINT32)std::wcslen(label),
+        m_a2uiCaptionFormat.Get(),
+        D2D1::RectF(l + 34.0f, hintCY - 8.5f, l + hintW - 8.0f, hintCY + 9.5f),
+        m_brush.Get(),
+        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT
+    );
+
+    m_d2dContext->SetTransform(prevTransform);
+}
+
 void PillRenderer::renderLiveGlowPass(
     ID3D11RenderTargetView* targetRTV,
     float left,
@@ -2930,10 +3140,19 @@ void PillRenderer::renderLiveGlowPass(
     float cornerR,
     float alpha,
     float clipTop,
-    float clipBot
+    float clipBot,
+    float glowBandH,
+    float spread,
+    float heightBoost,
+    float hoverAmt,
+    float hoverXNorm,
+    float rippleAmt,
+    float rippleXNorm
 ) {
     if (!targetRTV || !m_psLiveGlow || !m_cbLiveGlow || !m_premulBlendState) return;
-    if (alpha <= 0.005f || w < 10.0f || h < 10.0f) return;
+    if ((alpha <= 0.005f && rippleAmt <= 0.005f) || w < 10.0f || h < 10.0f) return;
+
+    float bandH = (glowBandH > 1.0f) ? glowBandH : h;
 
     D3D11_VIEWPORT vp{};
     vp.Width = (float)m_canvasPhysW;
@@ -2961,8 +3180,14 @@ void PillRenderer::renderLiveGlowPass(
         cb->aiLevel = m_liveAiLevel;
         cb->clipTop = clipTop * m_dpiScale;
         cb->clipBot = clipBot * m_dpiScale;
-        cb->pad[0] = 0.0f;
-        cb->pad[1] = 0.0f;
+        cb->spread = spread;
+        cb->heightBoost = heightBoost;
+        cb->glowBandH = bandH * m_dpiScale;
+        cb->hoverAmt = hoverAmt;
+        cb->hoverXNorm = hoverXNorm;
+        cb->rippleAmt = rippleAmt;
+        cb->rippleXNorm = rippleXNorm;
+        cb->pad3[0] = cb->pad3[1] = cb->pad3[2] = 0.0f;
         m_d3dContext->Unmap(m_cbLiveGlow.Get(), 0);
     }
 
@@ -2974,7 +3199,10 @@ void PillRenderer::renderLiveGlowPass(
     m_d3dContext->PSSetConstantBuffers(0, 1, cbs);
     if (m_scissorRS) {
         float pad = 4.0f;
-        float effTop = std::max(top - pad, clipTop - 1.0f);
+        float glowTop = (glowBandH > 1.0f)
+            ? std::max(top - pad, (top + h) - (bandH * std::max(1.0f, heightBoost) + 24.0f))
+            : (top - pad);
+        float effTop = std::max(glowTop, clipTop - 1.0f);
         float effBot = std::min(top + h + pad, clipBot + 1.0f);
         D3D11_RECT glowScissor{};
         glowScissor.left   = std::clamp((int)std::floor((left - pad) * m_dpiScale), 0, (int)m_canvasPhysW);
@@ -3232,7 +3460,7 @@ void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, floa
     }
 
     // -------------------------------------------------------------------------
-    // 3. RESPONDING PHASE (Lightweight follow-up command bar rendered directly over cached response)
+    // 3. RESPONDING PHASE (Bouncy Apple Liquid Glass follow-up bar + Live hover hint)
     // -------------------------------------------------------------------------
     if (m_phase == PillPhase::Responding) {
         float respAlpha = opacity * std::clamp(m_responseFade.value, 0.0f, 1.0f);
@@ -3240,51 +3468,83 @@ void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, floa
             float viewportTop = pillTop + kResponseTopPad;
             float clipTop = pillTop + 4.0f;
             float clipBot = pillTop + pillH - 4.0f;
-            float liveAmt = std::clamp(m_liveBlend.value, 0.0f, 1.0f);
-            float baseBarW = std::min(kFollowupPillW, std::max(120.0f, pillW - kResponseSidePad * 2.0f));
-            float liveW = std::min(kFollowupLivePillW, baseBarW);
-            float barW = baseBarW + (liveW - baseBarW) * liveAmt;
-            float barH = targetFollowupPillH();
-            float barR = std::min(barH * 0.5f, 25.0f);
-            float barLeft = pillLeft + (pillW - barW) * 0.5f;
-            float barTop = viewportTop - m_responseScrollY + followupSectionOffsetY();
-            float barAlpha = respAlpha;
-            if (m_responseReveal < 0.999f) {
-                float easedReveal = evalRevealProgress(m_responseReveal);
-                float spanH = std::max(1.0f, std::clamp(totalResponseDocH(), kResponseMinViewportH, kResponseMaxViewportH));
-                float barNorm = std::clamp(((barTop + barH * 0.5f) - viewportTop) / spanH, 0.0f, 1.0f);
-                float head = -0.28f + easedReveal * 1.80f;
-                float barReveal = 1.0f - smoothstep01(head - 0.28f, head + 0.04f, barNorm);
-                float barSharp  = 1.0f - smoothstep01(head - 0.46f, head - 0.04f, barNorm);
-                barTop += (1.0f - barSharp) * 15.0f;
-                barAlpha *= barReveal;
+
+            // 3a. Follow-up command bar (melts away on Live enter; springs back up on bottom glow click)
+            float sh = std::clamp(m_respBarShell.value, 0.0f, 1.15f);
+            float shellAlpha = std::clamp((sh - 0.08f) / 0.78f, 0.0f, 1.0f);
+            if (shellAlpha > 0.01f) {
+                float barW = std::min(kFollowupPillW, std::max(120.0f, pillW - kResponseSidePad * 2.0f));
+                float barH = targetFollowupPillH();
+                float barR = std::min(barH * 0.5f, 25.0f);
+                float barLeft = pillLeft + (pillW - barW) * 0.5f;
+                float barTop = viewportTop - m_responseScrollY + followupSectionOffsetY();
+                float barAlpha = respAlpha * shellAlpha;
+
+                if (m_responseReveal < 0.999f) {
+                    float easedReveal = evalRevealProgress(m_responseReveal);
+                    float spanH = std::max(1.0f, std::clamp(totalResponseDocH(), kResponseMinViewportH, kResponseMaxViewportH));
+                    float barNorm = std::clamp(((barTop + barH * 0.5f) - viewportTop) / spanH, 0.0f, 1.0f);
+                    float head = -0.28f + easedReveal * 1.80f;
+                    float barReveal = 1.0f - smoothstep01(head - 0.28f, head + 0.04f, barNorm);
+                    float barSharp  = 1.0f - smoothstep01(head - 0.46f, head - 0.04f, barNorm);
+                    barTop += (1.0f - barSharp) * 15.0f;
+                    barAlpha *= barReveal;
+                }
+
+                float sx = std::clamp(m_respBarScaleX.value, 0.50f, 1.30f);
+                float sy = std::clamp(m_respBarScaleY.value, 0.20f, 1.25f);
+                float offsetY = m_respBarOffsetY.value;
+
+                if (barAlpha > 0.01f && (barTop + offsetY) < clipBot + 36.0f && (barTop + offsetY + barH) > clipTop - 24.0f) {
+                    m_d2dContext->PushAxisAlignedClip(
+                        D2D1::RectF(pillLeft + 6.0f, clipTop, pillLeft + pillW - 6.0f, clipBot),
+                        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE
+                    );
+
+                    float pivotX = barLeft + barW * 0.5f;
+                    float pivotY = barTop + barH * 0.75f;
+                    D2D1_MATRIX_3X2_F prevTransform;
+                    m_d2dContext->GetTransform(&prevTransform);
+                    m_d2dContext->SetTransform(
+                        D2D1::Matrix3x2F::Translation(-pivotX, -pivotY) *
+                        D2D1::Matrix3x2F::Scale(sx, sy) *
+                        D2D1::Matrix3x2F::Translation(pivotX, pivotY + offsetY) *
+                        prevTransform
+                    );
+
+                    D2D1_ROUNDED_RECT barRR = D2D1::RoundedRect(
+                        D2D1::RectF(barLeft, barTop, barLeft + barW, barTop + barH),
+                        barR, barR
+                    );
+                    m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.072f * barAlpha));
+                    m_d2dContext->FillRoundedRectangle(barRR, m_brush.Get());
+                    m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.155f * barAlpha));
+                    m_d2dContext->DrawRoundedRectangle(barRR, m_brush.Get(), 1.0f);
+
+                    // Staggered inner input text + caret
+                    float inn = std::clamp(m_respBarInner.value, 0.0f, 1.1f);
+                    float innAlpha = std::clamp(inn, 0.0f, 1.0f) * barAlpha;
+                    if (innAlpha > 0.01f) {
+                        bool animateFollowupCaret = (!m_inputText.empty() || m_followupTypingOpen);
+                        float innY = (1.0f - std::min(1.0f, inn)) * 7.0f;
+                        drawInputBar(barLeft, barTop + innY, barW, barH, L"Ask a follow-up...", innAlpha, animateFollowupCaret);
+                    }
+
+                    // Staggered bouncy white Live waveform orb
+                    float orbS = std::clamp(m_respOrbPop.value, 0.0f, 1.25f);
+                    float orbA = std::clamp(orbS * 1.2f, 0.0f, 1.0f) * barAlpha;
+                    if (orbA > 0.01f) {
+                        drawRespondingLiveOrbButton(barLeft, barTop, barW, barH, orbA, m_hoverLiveBtn && !m_liveMode, orbS);
+                    }
+
+                    m_d2dContext->SetTransform(prevTransform);
+                    m_d2dContext->PopAxisAlignedClip();
+                }
             }
 
-            if (barAlpha > 0.01f && barTop < clipBot + 16.0f && (barTop + barH) > clipTop - 16.0f) {
-                m_d2dContext->PushAxisAlignedClip(
-                    D2D1::RectF(pillLeft + 6.0f, clipTop, pillLeft + pillW - 6.0f, clipBot),
-                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE
-                );
-                D2D1_ROUNDED_RECT barRR = D2D1::RoundedRect(
-                    D2D1::RectF(barLeft, barTop, barLeft + barW, barTop + barH),
-                    barR, barR
-                );
-                m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (0.065f + 0.02f * liveAmt) * barAlpha));
-                m_d2dContext->FillRoundedRectangle(barRR, m_brush.Get());
-                m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (0.14f + 0.05f * liveAmt) * barAlpha));
-                m_d2dContext->DrawRoundedRectangle(barRR, m_brush.Get(), 1.0f);
-
-                float typingAlpha = std::clamp(1.0f - liveAmt * 1.3f, 0.0f, 1.0f) * barAlpha;
-                float listenAlpha = std::clamp((liveAmt - 0.12f) / 0.88f, 0.0f, 1.0f) * barAlpha;
-                if (typingAlpha > 0.01f) {
-                    bool animateFollowupCaret = (!m_inputText.empty() || m_followupTypingOpen);
-                    drawInputBar(barLeft, barTop, barW, barH, L"Ask a follow-up...", typingAlpha, animateFollowupCaret);
-                }
-                if (listenAlpha > 0.01f) {
-                    drawListeningLabel(barLeft + 26.0f, barTop + barH * 0.5f, listenAlpha);
-                }
-                drawCmdActionButton(barLeft, barTop, barW, barH, barAlpha, m_hoverLiveBtn);
-                m_d2dContext->PopAxisAlignedClip();
+            // 3b. Whisper-quiet hover-only "Click to type" pill over the full-bottom Live glow
+            if (m_respHintSpring.value > 0.015f) {
+                drawBottomGlowHoverHint(pillLeft, pillTop, pillW, pillH, respAlpha);
             }
         }
     }
@@ -3330,7 +3590,12 @@ bool PillRenderer::hasActiveMotionOrPhase() const {
 
     if (!m_pillW.isSettled() || !m_pillH.isSettled() || !m_cornerR.isSettled() ||
         !m_opacity.isSettled() || !m_thinkingBlend.isSettled() || !m_responseFade.isSettled() ||
-        !m_liveBlend.isSettled() || !m_scrollOverscroll.isSettled()) {
+        !m_liveBlend.isSettled() || !m_scrollOverscroll.isSettled() ||
+        !m_respBarShell.isSettled() || !m_respBarScaleX.isSettled() || !m_respBarScaleY.isSettled() ||
+        !m_respBarOffsetY.isSettled() || !m_respBarInner.isSettled() || !m_respOrbPop.isSettled() ||
+        !m_respGlowSpread.isSettled() || !m_respGlowHeight.isSettled() ||
+        !m_respHoverGlow.isSettled() || !m_respHoverX.isSettled() || !m_respHintSpring.isSettled() ||
+        m_respRippleAmt > 0.005f) {
         return true;
     }
 
@@ -3539,8 +3804,8 @@ bool PillRenderer::tickAndRender(bool* outPresented) {
     // Step spring animations (lively underdamped stretch for Input bloom, smooth transitions for Thinking/Responding)
     float wStiff = (m_phase == PillPhase::Input) ? 255.0f : (m_phase == PillPhase::Hidden ? 360.0f : 300.0f);
     float wDamp  = (m_phase == PillPhase::Input) ? 12.5f  : (m_phase == PillPhase::Hidden ? 28.0f  : 21.0f);
-    float hStiff = (m_phase == PillPhase::Input) ? 270.0f : (m_phase == PillPhase::Hidden ? 360.0f : 300.0f);
-    float hDamp  = (m_phase == PillPhase::Input) ? 14.0f  : (m_phase == PillPhase::Hidden ? 28.0f  : 21.0f);
+    float hStiff = (m_phase == PillPhase::Input) ? 270.0f : (m_phase == PillPhase::Hidden ? 360.0f : (m_liveMode ? 255.0f : 290.0f));
+    float hDamp  = (m_phase == PillPhase::Input) ? 14.0f  : (m_phase == PillPhase::Hidden ? 28.0f  : (m_liveMode ? 17.5f  : 17.0f));
 
     m_pillW.step(simDt, wStiff, wDamp);
     m_pillH.step(simDt, hStiff, hDamp);
@@ -3551,6 +3816,32 @@ bool PillRenderer::tickAndRender(bool* outPresented) {
     m_liveBlend.step(simDt, 310.0f, 26.0f);
     if (m_phase == PillPhase::Responding && m_responseReveal < 1.0f) {
         m_responseReveal = std::min(1.0f, m_responseReveal + simDt / kResponseRevealDurationSec);
+    }
+
+    // Step Apple Liquid Glass Responding Live <-> Command Bar coupled springs
+    if (m_phase == PillPhase::Responding) {
+        m_respTransitionTime += simDt;
+        if (!m_liveMode) {
+            if (m_respTransitionTime >= 0.055f && m_respBarInner.target < 1.0f) {
+                m_respBarInner.target = 1.0f;
+            }
+            if (m_respTransitionTime >= 0.095f && m_respOrbPop.target < 1.0f) {
+                m_respOrbPop.velocity = 4.4f;
+                m_respOrbPop.target = 1.0f;
+            }
+        }
+        m_respBarShell.step(simDt, m_liveMode ? 310.0f : 270.0f, m_liveMode ? 24.0f : 18.0f);
+        m_respBarScaleX.step(simDt, m_liveMode ? 240.0f : 290.0f, m_liveMode ? 21.0f : 15.5f);
+        m_respBarScaleY.step(simDt, m_liveMode ? 250.0f : 300.0f, m_liveMode ? 21.0f : 15.0f);
+        m_respBarOffsetY.step(simDt, m_liveMode ? 260.0f : 285.0f, m_liveMode ? 20.0f : 15.5f);
+        m_respBarInner.step(simDt, m_liveMode ? 380.0f : 240.0f, m_liveMode ? 28.0f : 20.0f);
+        m_respOrbPop.step(simDt, m_liveMode ? 360.0f : 340.0f, m_liveMode ? 24.0f : 14.5f);
+        m_respGlowSpread.step(simDt, m_liveMode ? 195.0f : 290.0f, m_liveMode ? 16.5f : 22.0f);
+        m_respGlowHeight.step(simDt, m_liveMode ? 210.0f : 280.0f, m_liveMode ? 13.5f : 22.0f);
+        m_respHoverGlow.step(simDt, 240.0f, 20.0f);
+        m_respHoverX.step(simDt, 190.0f, 18.0f);
+        m_respHintSpring.step(simDt, 280.0f, 18.0f);
+        m_respRippleAmt = std::max(0.0f, m_respRippleAmt - simDt * 2.5f);
     }
 
     // Smooth dual user/AI voice levels at 60/120Hz (fast attack, silky release)
@@ -3647,6 +3938,37 @@ bool PillRenderer::tickAndRender(bool* outPresented) {
         }
     }
 
+    // 1c. Volumetric blurry audio-reactive Gemini Live glow across the ENTIRE bottom of the expanded Responding pill
+    //     (drawn over smoked glass & behind response text/cards so text stays razor-crisp and zero card redraws occur)
+    if (m_phase == PillPhase::Responding && clampedOpacity > 0.02f) {
+        float respAlpha = clampedOpacity * std::clamp(m_responseFade.value, 0.0f, 1.0f);
+        float spread = std::clamp(m_respGlowSpread.value, 0.0f, 1.15f);
+        float glowA = respAlpha * std::clamp(spread * 1.15f, 0.0f, 1.0f);
+        if (glowA > 0.005f || m_respRippleAmt > 0.005f) {
+            float pillLeft = (kCanvasLogicalW - m_pillW.value) * 0.5f;
+            float pillTop = kShadowPadLogical + std::max(0.0f, (kInputPillH - m_pillH.value) * 0.5f);
+            float bandH = std::min(m_pillH.value, 138.0f);
+            renderLiveGlowPass(
+                m_backbufferRTV.Get(),
+                pillLeft,
+                pillTop,
+                m_pillW.value,
+                m_pillH.value,
+                m_cornerR.value,
+                glowA,
+                0.0f,
+                kCanvasLogicalH,
+                bandH,
+                spread,
+                std::clamp(m_respGlowHeight.value, 0.0f, 1.55f),
+                std::clamp(m_respHoverGlow.value, 0.0f, 1.0f),
+                m_respHoverX.value,
+                m_respRippleAmt,
+                m_respRippleX
+            );
+        }
+    }
+
     // 2. Response text top/bottom edge blur + floating frosted internal command pill pass
     renderResponseAndFloatingGlass(
         m_pillW.value,
@@ -3655,42 +3977,6 @@ bool PillRenderer::tickAndRender(bool* outPresented) {
         clampedOpacity,
         followup
     );
-
-    // 2b. Volumetric blurry audio-reactive Gemini Live glow for expanded Responding follow-up pill
-    //     (drawn directly on backbuffer so cached response layer doesn't need redrawing or re-blurring!)
-    if (m_phase == PillPhase::Responding && clampedOpacity > 0.02f) {
-        float liveAmt = std::clamp(m_liveBlend.value, 0.0f, 1.0f);
-        float listenAlpha = std::clamp((liveAmt - 0.12f) / 0.88f, 0.0f, 1.0f);
-        float respAlpha = clampedOpacity * std::clamp(m_responseFade.value, 0.0f, 1.0f);
-        float glowA = listenAlpha * respAlpha;
-        if (glowA > 0.01f) {
-            float pillLeft = (kCanvasLogicalW - m_pillW.value) * 0.5f;
-            float pillTop = kShadowPadLogical + std::max(0.0f, (kInputPillH - m_pillH.value) * 0.5f);
-            float viewportTop = pillTop + kResponseTopPad;
-            float clipTop = pillTop + 4.0f;
-            float clipBot = pillTop + m_pillH.value - 4.0f;
-            float baseBarW = std::min(kFollowupPillW, std::max(120.0f, m_pillW.value - kResponseSidePad * 2.0f));
-            float liveW = std::min(kFollowupLivePillW, baseBarW);
-            float barW = baseBarW + (liveW - baseBarW) * liveAmt;
-            float barH = targetFollowupPillH();
-            float barR = std::min(barH * 0.5f, 25.0f);
-            float barLeft = pillLeft + (m_pillW.value - barW) * 0.5f;
-            float barTop = viewportTop - m_responseScrollY + followupSectionOffsetY();
-            if (barTop < clipBot + 16.0f && (barTop + barH) > clipTop - 16.0f) {
-                renderLiveGlowPass(
-                    m_backbufferRTV.Get(),
-                    barLeft,
-                    barTop,
-                    barW,
-                    barH,
-                    barR,
-                    glowA,
-                    clipTop,
-                    clipBot
-                );
-            }
-        }
-    }
 
     // 3. Direct2D / DirectWrite crisp foreground UI pass
     renderUiOverlay(

@@ -49,6 +49,7 @@ public:
     void returnToListeningPill();
     bool consumeLiveToggle(bool& outWantLive);
     bool isLiveMode() const { return m_liveMode; }
+    bool wantsHandCursor() const { return m_hoverLiveBtn || m_hoverBottomGlow; }
 
     // Input handling (returns true if command/action should be dispatched via WS)
     bool onChar(wchar_t ch);
@@ -103,16 +104,38 @@ private:
     void resetResponseScroll();
     void drawGlowingCaret(float cxPos, float centerY, float caretAlpha);
     void drawInputBar(float barLeft, float barTop, float barW, float barH, const wchar_t* placeholder, float alphaScale, bool animateCaret);
-    void toggleLiveMode();
+    void toggleLiveMode(float clickNormX = 0.76f);
+    void triggerRespondingLiveAnim(bool enteringLive, float clickNormX);
+    void resetRespondingLiveSprings(bool liveActive);
     bool hasActiveMotionOrPhase() const;
     bool isCaretAnimating() const;
     void markFrameDirty() { m_frameDirty = true; }
     bool hitTestCmdActionBtn(float cx, float cy, float barLeft, float barTop, float barW, float barH) const;
+    bool hitTestBottomGlowZone(float cx, float cy, float pillLeft, float pillTop, float pillW, float pillH) const;
     void drawLiveWaveformIcon(float cx, float cy, float scale, float alpha);
     void drawKeyboardIcon(float cx, float cy, float scale, float alpha);
     void drawCmdActionButton(float barLeft, float barTop, float barW, float barH, float alpha, bool hover);
+    void drawRespondingLiveOrbButton(float barLeft, float barTop, float barW, float barH, float alpha, bool hover, float orbScale);
+    void drawBottomGlowHoverHint(float pillLeft, float pillTop, float pillW, float pillH, float respAlpha);
     void drawListeningLabel(float leftX, float centerY, float alpha);
-    void renderLiveGlowPass(ID3D11RenderTargetView* targetRTV, float left, float top, float w, float h, float cornerR, float alpha, float clipTop, float clipBot);
+    void renderLiveGlowPass(
+        ID3D11RenderTargetView* targetRTV,
+        float left,
+        float top,
+        float w,
+        float h,
+        float cornerR,
+        float alpha,
+        float clipTop,
+        float clipBot,
+        float glowBandH = -1.0f,
+        float spread = 1.0f,
+        float heightBoost = 1.0f,
+        float hoverAmt = 0.0f,
+        float hoverXNorm = 0.0f,
+        float rippleAmt = 0.0f,
+        float rippleXNorm = 0.0f
+    );
     std::string pickNextPolishTag();
     void revealBufferedResponse();
 
@@ -314,6 +337,7 @@ private:
     // Hover state
     bool m_hoverFollowupZone = false;
     bool m_hoverLiveBtn = false;
+    bool m_hoverBottomGlow = false;
     bool m_liveMode = false;
     bool m_liveTogglePending = false;
     bool m_liveToggleTarget = false;
@@ -336,6 +360,23 @@ private:
     SpringFloat m_liveBlend;
     float m_responseReveal = 1.0f;
     bool m_responseRevealBlurActive = false;
+
+    // Apple Liquid Glass Responding Live <-> Command Bar coupled springs
+    SpringFloat m_respBarShell;
+    SpringFloat m_respBarScaleX;
+    SpringFloat m_respBarScaleY;
+    SpringFloat m_respBarOffsetY;
+    SpringFloat m_respBarInner;
+    SpringFloat m_respOrbPop;
+    SpringFloat m_respGlowSpread;
+    SpringFloat m_respGlowHeight;
+    SpringFloat m_respHoverGlow;
+    SpringFloat m_respHoverX;
+    SpringFloat m_respHintSpring;
+    float m_respTransitionTime = 10.0f;
+    float m_respRippleAmt = 0.0f;
+    float m_respRippleX = 0.0f;
+
     float m_prevRenderedPillW = 0.0f;
     float m_prevRenderedPillH = 0.0f;
 

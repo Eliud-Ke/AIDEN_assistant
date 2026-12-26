@@ -456,11 +456,18 @@ cbuffer LiveGlowParams : register(b0) {
     float  gLgAiLevel;
     float  gLgClipTop;
     float  gLgClipBot;
-    float2 gLgPad;
+    float  gLgSpread;       // Horizontal bloom from center [0..1] (1.0 for Input/Thinking)
+    float  gLgHeightBoost;  // Elastic vertical bloom multiplier (1.0 resting, overshoots on enter)
+    float  gLgGlowBandH;    // Physical px reference height for bottom glow band (<= pillH)
+    float  gLgHoverAmt;     // Hover intensity on bottom glow region [0..1]
+    float  gLgHoverXNorm;   // Cursor X normalized in [-1..1] across pill width
+    float  gLgRippleAmt;    // Click / energy-handoff flash wave [0..1]
+    float  gLgRippleXNorm;  // Origin X normalized in [-1..1] of click / hand-off ripple
+    float3 gLgPad3;
 };
 
 float4 PS_GeminiLiveGlow(VSOut input) : SV_Target {
-    if (gLgAlpha <= 0.002 || gLgPillHalfSize.x <= 1.0 || gLgPillHalfSize.y <= 1.0) {
+    if ((gLgAlpha <= 0.002 && gLgRippleAmt <= 0.005) || gLgPillHalfSize.x <= 1.0 || gLgPillHalfSize.y <= 1.0) {
         return float4(0.0, 0.0, 0.0, 0.0);
     }
 
@@ -478,48 +485,70 @@ float4 PS_GeminiLiveGlow(VSOut input) : SV_Target {
         return float4(0.0, 0.0, 0.0, 0.0);
     }
 
-    // Normalized pill coords: xNorm in [-1..1], yFromBottom = 0 at bottom edge -> 1 at top edge
+    // Normalized pill coords: xNorm in [-1..1], yFromBottom = 0 at bottom edge -> 1 at top of glow band
     float  xNorm = p.x / max(gLgPillHalfSize.x, 1.0);
-    float  yFromBottom = saturate((gLgPillHalfSize.y - p.y) / max(gLgPillHalfSize.y * 2.0, 1.0));
+    float  bandH = max(gLgGlowBandH, 24.0 * gLgDpiScale);
+    float  yFromBottom = saturate((gLgPillHalfSize.y - p.y) / bandH);
+    if (yFromBottom >= 0.999 && gLgRippleAmt <= 0.005) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
 
-    float  userLvl = saturate(gLgUserLevel);
-    float  aiLvl   = saturate(gLgAiLevel);
-    float  energy  = saturate(max(userLvl, aiLvl));
-    float  t       = gLgTime;
+    float  userLvl  = saturate(gLgUserLevel);
+    float  aiLvl    = saturate(gLgAiLevel);
+    float  hoverAmt = saturate(gLgHoverAmt);
+    float  ripple   = saturate(gLgRippleAmt);
+    float  spread   = clamp(gLgSpread, 0.14, 1.15);
+    float  hBoost   = max(0.25, gLgHeightBoost);
+    float  energy   = saturate(max(userLvl, aiLvl) + hoverAmt * 0.22 + ripple * 0.35);
+    float  t        = gLgTime;
 
-    // Gentle upward wrap near both rounded capsule ends (classic Gemini bottom-bar curve)
+    // Horizontal bloom envelope: expands center -> edges on enter, condenses inward on exit
     float  absX = abs(xNorm);
-    float  cornerWrap = pow(absX, 2.3) * (0.28 + 0.14 * energy);
+    float  spreadMask = (spread >= 0.995) ? 1.0 : exp(-max(0.0, absX - spread * 0.82) * 4.4);
+
+    // Gentle upward wrap near both rounded capsule corners (activates as spread reaches corners)
+    float  cornerSpread = saturate((spread - 0.25) / 0.75);
+    float  cornerWrap = pow(absX, 2.3) * (0.28 + 0.15 * energy) * cornerSpread;
+
+    // Magnetic hover gently pulls organic lobes toward cursor X
+    float  xDrift = xNorm - gLgHoverXNorm * (0.24 * hoverAmt);
 
     // Three softly drifting organic Gaussian light clouds along the bottom rim
-    float  lobe1X = xNorm - (0.36 * sin(t * 1.15));
-    float  lobe2X = xNorm + (0.42 * cos(t * 0.92 + 1.1));
-    float  lobe3X = xNorm - (0.24 * sin(t * 1.75 - 0.8));
+    float  lobe1X = xDrift - (0.36 * sin(t * 1.15)) * min(spread, 1.0);
+    float  lobe2X = xDrift + (0.42 * cos(t * 0.92 + 1.1)) * min(spread, 1.0);
+    float  lobe3X = xDrift - (0.24 * sin(t * 1.75 - 0.8)) * min(spread, 1.0);
 
     float  waveDrift = 0.055 * sin(xNorm * 3.2 + t * 2.1)
                      + 0.035 * cos(xNorm * 5.4 - t * 2.7);
     float  yEff = max(0.0, yFromBottom - cornerWrap - waveDrift * (0.65 + 0.85 * energy));
 
-    // Broad atmospheric blue halo (expands upward organically as user/AI speaks)
-    float  sigmaWide = 0.34 + 0.24 * energy;
+    // Broad atmospheric blue halo (expands upward organically as user/AI speaks or springs open)
+    float  sigmaWide = (0.34 + 0.24 * energy) * hBoost;
     float  haloY = exp(-(yEff * yEff) / max(sigmaWide * sigmaWide, 0.01));
     float  haloLobes = 0.68
                      + 0.22 * exp(-(lobe1X * lobe1X) / 0.38)
                      + 0.20 * exp(-(lobe2X * lobe2X) / 0.42);
-    float  wideGlow = saturate(haloY * haloLobes);
+    float  wideGlow = saturate(haloY * haloLobes) * spreadMask;
 
     // Mid diffused luminous cyan-blue body
-    float  sigmaMid = 0.17 + 0.15 * energy;
+    float  sigmaMid = (0.17 + 0.15 * energy) * hBoost;
     float  midY = exp(-(yEff * yEff) / max(sigmaMid * sigmaMid, 0.005));
     float  midLobes = 0.62
                     + 0.30 * exp(-(lobe2X * lobe2X) / 0.28)
                     + 0.24 * exp(-(lobe3X * lobe3X) / 0.22) * (0.55 + 0.65 * energy);
-    float  midGlow = saturate(midY * midLobes);
+    float  midGlow = saturate(midY * midLobes) * spreadMask;
 
     // Soft bright ice-white core kissing the bottom edge (intensifies with voice)
-    float  sigmaCore = 0.075 + 0.055 * energy;
+    float  sigmaCore = (0.075 + 0.055 * energy) * hBoost;
     float  coreY = exp(-(yEff * yEff) / max(sigmaCore * sigmaCore, 0.002));
-    float  coreGlow = saturate(coreY * (0.72 + 0.28 * exp(-(lobe1X * lobe1X) / 0.50)));
+    float  coreGlow = saturate(coreY * (0.72 + 0.28 * exp(-(lobe1X * lobe1X) / 0.50))) * spreadMask;
+
+    // Magnetic cursor highlight lobe when hovering the glowing bottom edge
+    float  cursorGlow = 0.0;
+    if (hoverAmt > 0.005) {
+        float cdx = xNorm - gLgHoverXNorm;
+        cursorGlow = exp(-(cdx * cdx) / 0.16) * exp(-(yFromBottom * yFromBottom) / 0.16) * (0.38 * hoverAmt);
+    }
 
     // Subtle color personality:
     // - Idle: velvety Gemini royal blue -> soft sky cyan -> ice white
@@ -528,17 +557,29 @@ float4 PS_GeminiLiveGlow(VSOut input) : SV_Target {
     float  aiBias = saturate(aiLvl / max(aiLvl + userLvl + 0.05, 0.05));
     float  userBias = saturate(userLvl / max(aiLvl + userLvl + 0.05, 0.05));
 
-    float3 deepBlue = lerp(float3(0.08, 0.36, 0.98), float3(0.22, 0.34, 1.00), aiBias * 0.65);
-    float3 midCyan  = lerp(float3(0.24, 0.64, 1.00), float3(0.32, 0.84, 1.00), userBias * 0.70);
-    midCyan = lerp(midCyan, float3(0.44, 0.62, 1.00), aiBias * 0.45);
+    float3 deepBlue = lerp(float3(0.08, 0.36, 0.98), float3(0.24, 0.34, 1.00), aiBias * 0.65);
+    float3 midCyan  = lerp(float3(0.24, 0.64, 1.00), float3(0.32, 0.86, 1.00), userBias * 0.72);
+    midCyan = lerp(midCyan, float3(0.46, 0.62, 1.00), aiBias * 0.45);
     float3 iceWhite = float3(0.88, 0.96, 1.00);
 
     float3 glowRGB = deepBlue * (wideGlow * (0.62 + 0.35 * energy))
                    + midCyan  * (midGlow  * (0.56 + 0.42 * energy))
-                   + iceWhite * (coreGlow * (0.48 + 0.45 * energy));
+                   + iceWhite * (coreGlow * (0.48 + 0.45 * energy) + cursorGlow * 0.85);
 
-    float  glowAlpha = saturate((wideGlow * 0.56 + midGlow * 0.42 + coreGlow * 0.38) * (0.82 + 0.26 * energy));
-    glowAlpha *= pillMask * gLgAlpha;
+    float  glowAlpha = saturate((wideGlow * 0.56 + midGlow * 0.42 + coreGlow * 0.38 + cursorGlow * 0.45) * (0.82 + 0.26 * energy));
+    glowAlpha *= gLgAlpha;
+
+    // Click / energy-handoff chromatic ripple wave across the bottom horizon
+    if (ripple > 0.005) {
+        float invR = 1.0 - ripple;
+        float rdx = (xNorm - gLgRippleXNorm) / (0.24 + invR * 1.35);
+        float rdy = yFromBottom / (0.18 + invR * 0.55);
+        float rWave = exp(-(rdx * rdx + rdy * rdy)) * (ripple * ripple);
+        glowRGB += float3(0.76, 0.93, 1.00) * (rWave * 0.65);
+        glowAlpha = saturate(glowAlpha + rWave * 0.52);
+    }
+
+    glowAlpha *= pillMask;
 
     // Micro-dither to keep smooth gradients completely free of 8-bit banding
     float grain = (hash12(px + gLgTime * 13.0) - 0.5) * 0.005;
