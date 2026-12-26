@@ -755,6 +755,109 @@ std::string sanitizeUrl(const std::string& url, const std::string& fallback) {
     return fallback;
 }
 
+std::string trimAscii(std::string s) {
+    auto isSp = [](unsigned char c) { return std::isspace(c) != 0; };
+    while (!s.empty() && isSp((unsigned char)s.front())) s.erase(s.begin());
+    while (!s.empty() && isSp((unsigned char)s.back())) s.pop_back();
+    return s;
+}
+
+std::string ordinalSuffix(int day) {
+    int mod100 = day % 100;
+    if (mod100 >= 11 && mod100 <= 13) return "th";
+    switch (day % 10) {
+        case 1: return "st";
+        case 2: return "nd";
+        case 3: return "rd";
+        default: return "th";
+    }
+}
+
+std::string formatLocalDateWithOffset(int offsetDays) {
+    static const char* kDays[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+    static const char* kMonths[] = {
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December"
+    };
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    if (offsetDays != 0) {
+        FILETIME ft{};
+        if (SystemTimeToFileTime(&st, &ft)) {
+            ULARGE_INTEGER ui{};
+            ui.LowPart = ft.dwLowDateTime;
+            ui.HighPart = ft.dwHighDateTime;
+            ui.QuadPart += (ULONGLONG)((int64_t)offsetDays * 86400LL * 10000000LL);
+            ft.dwLowDateTime = ui.LowPart;
+            ft.dwHighDateTime = ui.HighPart;
+            FileTimeToSystemTime(&ft, &st);
+        }
+    }
+    int dow = std::clamp((int)st.wDayOfWeek, 0, 6);
+    int mon = std::clamp((int)st.wMonth - 1, 0, 11);
+    int day = (int)st.wDay;
+    return std::string(kDays[dow]) + " " + std::to_string(day) + ordinalSuffix(day) + ", " + kMonths[mon];
+}
+
+std::string expandMonthAbbr(const std::string& m) {
+    std::string lo = toLowerStr(m);
+    if (lo == "jan") return "January";
+    if (lo == "feb") return "February";
+    if (lo == "mar") return "March";
+    if (lo == "apr") return "April";
+    if (lo == "may") return "May";
+    if (lo == "jun") return "June";
+    if (lo == "jul") return "July";
+    if (lo == "aug") return "August";
+    if (lo == "sep" || lo == "sept") return "September";
+    if (lo == "oct") return "October";
+    if (lo == "nov") return "November";
+    if (lo == "dec") return "December";
+    return m;
+}
+
+std::string formatCalendarHeaderDate(const std::string& rawLabel) {
+    std::string clean = trimAscii(rawLabel);
+    std::string lo = toLowerStr(clean);
+    if (lo.empty() || lo == "today") return formatLocalDateWithOffset(0);
+    if (lo == "tomorrow") return formatLocalDateWithOffset(1);
+    if (lo == "yesterday") return formatLocalDateWithOffset(-1);
+
+    // Convert backend format like "Saturday, Dec 26" -> "Saturday 26th, December"
+    size_t comma = clean.find(',');
+    if (comma != std::string::npos) {
+        std::string weekday = trimAscii(clean.substr(0, comma));
+        std::string rest = trimAscii(clean.substr(comma + 1));
+        size_t sp = rest.find(' ');
+        if (sp != std::string::npos) {
+            std::string monTok = trimAscii(rest.substr(0, sp));
+            std::string dayTok = trimAscii(rest.substr(sp + 1));
+            int dayNum = std::atoi(dayTok.c_str());
+            if (!weekday.empty() && dayNum >= 1 && dayNum <= 31) {
+                return weekday + " " + std::to_string(dayNum) + ordinalSuffix(dayNum) + ", " + expandMonthAbbr(monTok);
+            }
+        }
+    }
+    return clean;
+}
+
+std::pair<std::string, std::string> splitTimeRange(const std::string& rawTime, bool isAllDay) {
+    if (isAllDay) return { "All day", "" };
+    std::string t = trimAscii(rawTime);
+    if (t.empty()) return { "All day", "" };
+
+    static const char* kSeps[] = { "\xE2\x80\x93", "\xE2\x80\x94", " - ", "-" };
+    for (const char* sep : kSeps) {
+        size_t pos = t.find(sep);
+        if (pos != std::string::npos) {
+            std::string a = trimAscii(t.substr(0, pos));
+            std::string b = trimAscii(t.substr(pos + std::strlen(sep)));
+            if (!a.empty()) return { a, b };
+        }
+    }
+    return { t, "" };
+}
+
 } // namespace
 
 void NativeCardHost::clear() {
@@ -1104,10 +1207,10 @@ float NativeCardHost::measureCard(const CardEntry& c, float w, const CardRenderR
             return 208.0f;
         case CardKind::Calendar: {
             const auto& cal = c.calendar;
-            float h = 50.0f;
+            float h = 54.0f;
             if (cal.mode == "created" || cal.mode == "updated" || cal.mode == "deleted") {
-                h += 88.0f;
-                if (cal.hasSingleEvent && !cal.singleEvent.meetLink.empty()) h += 40.0f;
+                h += 84.0f + 14.0f;
+                if (cal.hasSingleEvent && !cal.singleEvent.meetLink.empty()) h += 42.0f;
             } else if (cal.mode == "availability") {
                 h += 42.0f;
                 if (!cal.isFree) {
@@ -1119,7 +1222,7 @@ float NativeCardHost::measureCard(const CardEntry& c, float w, const CardRenderR
                     h += 48.0f;
                 } else {
                     size_t shown = std::min<size_t>(cal.events.size(), 6);
-                    h += (float)shown * 58.0f + 8.0f;
+                    h += (float)shown * 84.0f + 14.0f;
                 }
             }
             return std::max(108.0f, h);
@@ -1127,12 +1230,12 @@ float NativeCardHost::measureCard(const CardEntry& c, float w, const CardRenderR
         case CardKind::Gmail: {
             const auto& gm = c.gmail;
             if (gm.mode == "read") {
-                float sumH = measureTextH(res.dwriteFactory, res.bodyFormat, utf8_to_wide(gm.summary), std::max(120.0f, w - 52.0f));
-                return 52.0f + 46.0f + 30.0f + std::min(150.0f, sumH + 22.0f) + 52.0f;
+                float sumH = measureTextH(res.dwriteFactory, res.bodyFormat, utf8_to_wide(gm.summary), std::max(120.0f, w - 36.0f));
+                return 144.0f + std::min(180.0f, sumH + 14.0f) + 56.0f;
             }
             if (gm.emails.empty()) return 104.0f;
             size_t shown = std::min<size_t>(gm.emails.size(), 5);
-            return 52.0f + (float)shown * 70.0f + 8.0f;
+            return 54.0f + (float)shown * 122.0f + 6.0f;
         }
         case CardKind::SpotifyArtist:
             return 186.0f;
@@ -1228,7 +1331,7 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
                         mh.type = HitRegion::ActionType::OpenUrl;
                         mh.cardIdx = cardIdx;
                         mh.strParam1 = sanitizeUrl(ev.meetLink, "https://calendar.google.com");
-                        mh.rect = D2D1::RectF(x + 14.0f, y + c.height - 44.0f, x + 154.0f, y + c.height - 12.0f);
+                        mh.rect = D2D1::RectF(x + 14.0f, y + c.height - 46.0f, x + 154.0f, y + c.height - 14.0f);
                         m_hits.push_back(std::move(mh));
                     }
                     if (!ev.htmlLink.empty()) {
@@ -1236,7 +1339,7 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
                         eh.type = HitRegion::ActionType::OpenUrl;
                         eh.cardIdx = cardIdx;
                         eh.strParam1 = sanitizeUrl(ev.htmlLink, "https://calendar.google.com");
-                        eh.rect = D2D1::RectF(x + 14.0f, y + 48.0f, x + w - 14.0f, y + 124.0f);
+                        eh.rect = D2D1::RectF(x + 14.0f, y + 54.0f, x + w - 14.0f, y + 138.0f);
                         m_hits.push_back(std::move(eh));
                     }
                 }
@@ -1250,7 +1353,7 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
                     m_hits.push_back(std::move(book));
                 }
             } else {
-                float curY = y + 48.0f;
+                float curY = y + 54.0f;
                 size_t shown = std::min<size_t>(cal.events.size(), 6);
                 for (size_t i = 0; i < shown; ++i) {
                     const auto& ev = cal.events[i];
@@ -1260,7 +1363,7 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
                         mh.cardIdx = cardIdx;
                         mh.intParam = 100 + (int)i;
                         mh.strParam1 = sanitizeUrl(ev.meetLink, "https://calendar.google.com");
-                        mh.rect = D2D1::RectF(x + w - 92.0f, curY + 12.0f, x + w - 20.0f, curY + 40.0f);
+                        mh.rect = D2D1::RectF(x + w - 102.0f, curY + 27.0f, x + w - 28.0f, curY + 57.0f);
                         m_hits.push_back(std::move(mh));
                     }
                     HitRegion rowHit;
@@ -1268,9 +1371,9 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
                     rowHit.cardIdx = cardIdx;
                     rowHit.intParam = (int)i;
                     rowHit.strParam1 = sanitizeUrl(!ev.htmlLink.empty() ? ev.htmlLink : ev.meetLink, "https://calendar.google.com");
-                    rowHit.rect = D2D1::RectF(x + 12.0f, curY, x + w - 12.0f, curY + 52.0f);
+                    rowHit.rect = D2D1::RectF(x + 14.0f, curY, x + w - 14.0f, curY + 84.0f);
                     m_hits.push_back(std::move(rowHit));
-                    curY += 58.0f;
+                    curY += 84.0f;
                 }
             }
             break;
@@ -1289,14 +1392,14 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
             m_hits.push_back(std::move(openBtn));
 
             if (gm.mode == "read") {
-                float btnY = y + c.height - 44.0f;
-                float btnW = (w - 36.0f) * 0.5f;
+                float btnY = y + c.height - 46.0f;
+                float btnW = (w - 46.0f) * 0.5f;
                 HitRegion replyHit;
                 replyHit.type = HitRegion::ActionType::SendCommand;
                 replyHit.cardIdx = cardIdx;
                 replyHit.intParam = 1;
                 replyHit.strParam1 = "Help me draft a reply to the email from " + gm.sender + " (ID: " + gm.id + ")";
-                replyHit.rect = D2D1::RectF(x + 14.0f, btnY, x + 14.0f + btnW, btnY + 32.0f);
+                replyHit.rect = D2D1::RectF(x + 18.0f, btnY, x + 18.0f + btnW, btnY + 34.0f);
                 m_hits.push_back(std::move(replyHit));
 
                 HitRegion archHit;
@@ -1304,10 +1407,10 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
                 archHit.cardIdx = cardIdx;
                 archHit.intParam = 2;
                 archHit.strParam1 = "Archive the email from " + gm.sender + " (ID: " + gm.id + ")";
-                archHit.rect = D2D1::RectF(x + 22.0f + btnW, btnY, x + w - 14.0f, btnY + 32.0f);
+                archHit.rect = D2D1::RectF(x + 28.0f + btnW, btnY, x + w - 18.0f, btnY + 34.0f);
                 m_hits.push_back(std::move(archHit));
             } else {
-                float curY = y + 48.0f;
+                float curY = y + 54.0f;
                 size_t shown = std::min<size_t>(gm.emails.size(), 5);
                 for (size_t i = 0; i < shown; ++i) {
                     const auto& em = gm.emails[i];
@@ -1316,9 +1419,9 @@ void NativeCardHost::collectCardHits(int cardIdx, const CardEntry& c, float x, f
                     row.cardIdx = cardIdx;
                     row.intParam = (int)i;
                     row.strParam1 = "Read the email from " + em.sender + " with subject \"" + em.subject + "\" (UID: " + em.id + ")";
-                    row.rect = D2D1::RectF(x + 12.0f, curY, x + w - 12.0f, curY + 64.0f);
+                    row.rect = D2D1::RectF(x + 14.0f, curY, x + w - 14.0f, curY + 114.0f);
                     m_hits.push_back(std::move(row));
-                    curY += 70.0f;
+                    curY += 122.0f;
                 }
             }
             break;
@@ -1901,7 +2004,7 @@ void NativeCardHost::drawLocationCard(
 }
 
 // =============================================================================
-// 4. GOOGLE CALENDAR CARD (Apple Two-Tone Date Tiles + Vector Meet/Status Icons)
+// 4. GOOGLE CALENDAR CARD (Calm Unified Pill Timeline + Bold Left Start/End Times)
 // =============================================================================
 void NativeCardHost::drawCalendarCard(
     ID2D1DeviceContext* ctx,
@@ -1922,36 +2025,52 @@ void NativeCardHost::drawCalendarCard(
     float textLeft = x + 16.0f;
     if (res.iconCache) {
         if (ID2D1Bitmap* ico = res.iconCache->resolveConnectorIcon("", "google_calendar")) {
-            ctx->DrawBitmap(ico, D2D1::RectF(x + 14.0f, y + 13.0f, x + 34.0f, y + 33.0f));
+            ctx->DrawBitmap(ico, D2D1::RectF(x + 14.0f, y + 12.0f, x + 34.0f, y + 32.0f));
             textLeft = x + 42.0f;
         }
     }
 
-    std::string headerTitle = "Calendar · " + cal.label;
     D2D1_COLOR_F accentCol = D2D1::ColorF(0.34f, 0.72f, 1.0f, 0.98f);
     bool showCheck = false;
-    if (cal.mode == "created") { headerTitle = "Event Scheduled"; accentCol = D2D1::ColorF(0.24f, 0.86f, 0.56f, 0.98f); showCheck = true; }
-    else if (cal.mode == "updated") { headerTitle = "Event Updated"; accentCol = D2D1::ColorF(0.98f, 0.74f, 0.24f, 0.98f); }
-    else if (cal.mode == "deleted") { headerTitle = "Event Cancelled"; accentCol = D2D1::ColorF(0.98f, 0.42f, 0.48f, 0.98f); }
+    bool isStatusMode = (cal.mode == "created" || cal.mode == "updated" || cal.mode == "deleted" || cal.mode == "availability");
+    std::string statusHeader;
+    if (cal.mode == "created") { statusHeader = "Event Scheduled"; accentCol = D2D1::ColorF(0.24f, 0.86f, 0.56f, 0.98f); showCheck = true; }
+    else if (cal.mode == "updated") { statusHeader = "Event Updated"; accentCol = D2D1::ColorF(0.98f, 0.74f, 0.24f, 0.98f); }
+    else if (cal.mode == "deleted") { statusHeader = "Event Cancelled"; accentCol = D2D1::ColorF(0.98f, 0.42f, 0.48f, 0.98f); }
     else if (cal.mode == "availability") {
-        headerTitle = cal.isFree ? "Available · Free Slot" : "Schedule Conflict";
+        statusHeader = cal.isFree ? "Available · Free Slot" : "Schedule Conflict";
         accentCol = cal.isFree ? D2D1::ColorF(0.24f, 0.86f, 0.56f, 0.98f) : D2D1::ColorF(0.98f, 0.42f, 0.48f, 0.98f);
         showCheck = cal.isFree;
     }
 
-    if (showCheck) {
-        brush->SetColor(D2D1::ColorF(accentCol.r, accentCol.g, accentCol.b, 0.22f));
-        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(textLeft + 8.0f, y + 23.0f), 8.5f, 8.5f), brush);
+    if (isStatusMode) {
+        if (showCheck) {
+            brush->SetColor(D2D1::ColorF(accentCol.r, accentCol.g, accentCol.b, 0.22f));
+            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(textLeft + 8.0f, y + 22.0f), 8.5f, 8.5f), brush);
+            brush->SetColor(accentCol);
+            drawCheckIcon(ctx, brush, roundStroke.Get(), textLeft + 8.0f, y + 22.0f, 8.5f, 1.7f);
+            textLeft += 22.0f;
+        }
         brush->SetColor(accentCol);
-        drawCheckIcon(ctx, brush, roundStroke.Get(), textLeft + 8.0f, y + 23.0f, 8.5f, 1.7f);
-        textLeft += 22.0f;
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(statusHeader), D2D1::RectF(textLeft, y + 12.0f, x + w - 122.0f, y + 34.0f));
+    } else {
+        // Agenda / Search: "Calendar" in crisp white + actual date checked beside it (e.g. "Saturday 26th, December")
+        std::wstring calWord = L"Calendar";
+        float calW = 0.0f;
+        measureTextH(res.dwriteFactory, res.bodyFormat, calWord, 120.0f, &calW);
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, calWord, D2D1::RectF(textLeft, y + 12.0f, textLeft + calW + 4.0f, y + 34.0f));
+
+        std::string dateLabel = formatCalendarHeaderDate(cal.label);
+        if (!dateLabel.empty()) {
+            brush->SetColor(D2D1::ColorF(0.80f, 0.86f, 0.95f, 0.72f));
+            drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(dateLabel), D2D1::RectF(textLeft + calW + 8.0f, y + 14.0f, x + w - 122.0f, y + 34.0f));
+        }
     }
-    brush->SetColor(accentCol);
-    drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(headerTitle), D2D1::RectF(textLeft, y + 13.0f, x + w - 122.0f, y + 35.0f));
 
     // Top-right Open Calendar pill (optically centered + vector arrow)
     bool openHov = isHitHovered(cardIdx, HitRegion::ActionType::OpenUrl, 0, "https://calendar.google.com");
-    D2D1_RECT_F openR = D2D1::RectF(x + w - 114.0f, y + 11.0f, x + w - 12.0f, y + 36.0f);
+    D2D1_RECT_F openR = D2D1::RectF(x + w - 114.0f, y + 10.0f, x + w - 12.0f, y + 35.0f);
     brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, openHov ? 0.16f : 0.08f));
     ctx->FillRoundedRectangle(D2D1::RoundedRect(openR, 12.5f, 12.5f), brush);
     brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, openHov ? 0.26f : 0.12f));
@@ -1961,26 +2080,55 @@ void NativeCardHost::drawCalendarCard(
     drawExternalLinkIcon(ctx, brush, roundStroke.Get(), openR.right - 16.0f, (openR.top + openR.bottom) * 0.5f, 8.0f);
 
     brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f));
-    ctx->DrawLine(D2D1::Point2F(x + 14.0f, y + 43.0f), D2D1::Point2F(x + w - 14.0f, y + 43.0f), brush, 0.85f);
+    ctx->DrawLine(D2D1::Point2F(x + 14.0f, y + 44.0f), D2D1::Point2F(x + w - 14.0f, y + 44.0f), brush, 0.85f);
+
+    auto drawBoldTimeColumn = [&](const std::string& rawTime, bool isAllDay, float colLeft, float rowTop, float rowH) {
+        auto [startStr, endStr] = splitTimeRange(rawTime, isAllDay);
+        float colRight = colLeft + 76.0f;
+        if (!endStr.empty()) {
+            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f));
+            drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(startStr), D2D1::RectF(colLeft, rowTop + 20.0f, colRight, rowTop + 42.0f));
+            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.80f));
+            drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(endStr), D2D1::RectF(colLeft, rowTop + 44.0f, colRight, rowTop + 64.0f));
+        } else {
+            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
+            drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(startStr), D2D1::RectF(colLeft, rowTop + (rowH - 20.0f) * 0.5f, colRight, rowTop + rowH - 10.0f));
+        }
+    };
 
     if (cal.mode == "created" || cal.mode == "updated" || cal.mode == "deleted") {
         const auto& ev = cal.hasSingleEvent ? cal.singleEvent : (!cal.events.empty() ? cal.events[0] : CalendarEventItem{});
-        D2D1_RECT_F box = D2D1::RectF(x + 14.0f, y + 52.0f, x + w - 14.0f, y + 124.0f);
+        D2D1_RECT_F box = D2D1::RectF(x + 14.0f, y + 54.0f, x + w - 14.0f, y + 138.0f);
         brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.06f));
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(box, 12.0f, 12.0f), brush);
-        brush->SetColor(accentCol);
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(box.left, box.top + 10.0f, box.left + 3.5f, box.bottom - 10.0f), 1.8f, 1.8f), brush);
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(box, 14.0f, 14.0f), brush);
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.09f));
+        ctx->DrawRoundedRectangle(D2D1::RoundedRect(box, 14.0f, 14.0f), brush, 0.85f);
 
-        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
-        drawEllipsizedLine(ctx, res.dwriteFactory, res.titleFormat, brush, utf8_to_wide(ev.summary), D2D1::RectF(box.left + 14.0f, box.top + 10.0f, box.right - 12.0f, box.top + 34.0f));
-        std::string sub = ev.date;
-        if (!ev.time.empty()) sub += (sub.empty() ? "" : " · ") + ev.time;
-        if (cal.mode == "updated" && !cal.newTime.empty()) sub = cal.oldTime + " → " + cal.newTime;
-        brush->SetColor(D2D1::ColorF(0.84f, 0.90f, 0.98f, 0.78f));
-        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(sub), D2D1::RectF(box.left + 14.0f, box.top + 38.0f, box.right - 12.0f, box.top + 58.0f));
+        // Bold white Start / End time on the left (consistent with Agenda)
+        std::string timeSrc = (cal.mode == "updated" && !cal.newTime.empty()) ? cal.newTime : ev.time;
+        drawBoldTimeColumn(timeSrc, ev.isAllDay, box.left + 16.0f, box.top, 84.0f);
+
+        // Vertical timeline accent bar
+        brush->SetColor(accentCol);
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(box.left + 98.0f, box.top + 20.0f, box.left + 101.5f, box.bottom - 20.0f), 1.8f, 1.8f), brush);
+
+        // Title + relevant info underneath
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.titleFormat, brush, utf8_to_wide(ev.summary), D2D1::RectF(box.left + 114.0f, box.top + 18.0f, box.right - 14.0f, box.top + 43.0f));
+
+        std::string details = formatCalendarHeaderDate(ev.date);
+        if (cal.mode == "updated" && !cal.oldTime.empty()) {
+            details += (details.empty() ? "" : " · ") + std::string("Was ") + cal.oldTime;
+        } else if (!ev.location.empty()) {
+            details += (details.empty() ? "" : " · ") + ev.location;
+        } else if (!ev.meetLink.empty()) {
+            details += (details.empty() ? "" : " · ") + std::string("Google Meet");
+        }
+        brush->SetColor(D2D1::ColorF(0.84f, 0.90f, 0.98f, 0.76f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(details), D2D1::RectF(box.left + 114.0f, box.top + 46.0f, box.right - 14.0f, box.bottom - 14.0f));
 
         if (!ev.meetLink.empty()) {
-            D2D1_RECT_F mb = D2D1::RectF(x + 14.0f, y + h - 44.0f, x + 154.0f, y + h - 12.0f);
+            D2D1_RECT_F mb = D2D1::RectF(x + 14.0f, y + h - 46.0f, x + 154.0f, y + h - 14.0f);
             brush->SetColor(D2D1::ColorF(0.18f, 0.74f, 0.50f, 0.28f));
             ctx->FillRoundedRectangle(D2D1::RoundedRect(mb, 10.0f, 10.0f), brush);
             brush->SetColor(D2D1::ColorF(0.56f, 0.96f, 0.78f, 0.98f));
@@ -2021,7 +2169,7 @@ void NativeCardHost::drawCalendarCard(
 
     if (cal.events.empty()) {
         brush->SetColor(D2D1::ColorF(0.84f, 0.89f, 0.96f, 0.68f));
-        ctx->DrawText(L"No scheduled events for this period.", 36, res.bodyFormat, D2D1::RectF(x + 16.0f, y + 58.0f, x + w - 16.0f, y + 86.0f), brush);
+        ctx->DrawText(L"No scheduled events for this period.", 36, res.bodyFormat, D2D1::RectF(x + 16.0f, y + 60.0f, x + w - 16.0f, y + 88.0f), brush);
         return;
     }
 
@@ -2032,66 +2180,85 @@ void NativeCardHost::drawCalendarCard(
         D2D1::ColorF(0.98f, 0.70f, 0.24f, 0.95f),
     };
 
-    float curY = y + 48.0f;
+    // Single unified glass pill containing all events separated by clean hairlines
     size_t shown = std::min<size_t>(cal.events.size(), 6);
+    float listTop = y + 54.0f;
+    float listH = (float)shown * 84.0f;
+    D2D1_RECT_F listPill = D2D1::RectF(x + 14.0f, listTop, x + w - 14.0f, listTop + listH);
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.055f));
+    ctx->FillRoundedRectangle(D2D1::RoundedRect(listPill, 14.0f, 14.0f), brush);
+
+    ComPtr<ID2D1Factory> fac;
+    ctx->GetFactory(&fac);
+    ComPtr<ID2D1RoundedRectangleGeometry> listClip;
+    bool listClipped = false;
+    if (fac && SUCCEEDED(fac->CreateRoundedRectangleGeometry(D2D1::RoundedRect(listPill, 14.0f, 14.0f), &listClip))) {
+        D2D1_LAYER_PARAMETERS1 lp = D2D1::LayerParameters1(
+            listPill, listClip.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), 1.0f, nullptr, D2D1_LAYER_OPTIONS1_NONE
+        );
+        ctx->PushLayer(lp, nullptr);
+        listClipped = true;
+    }
+
+    float curY = listTop;
     for (size_t i = 0; i < shown; ++i) {
         const auto& ev = cal.events[i];
         bool hov = isHitHovered(cardIdx, HitRegion::ActionType::OpenUrl, (int)i);
-        D2D1_RECT_F rowR = D2D1::RectF(x + 12.0f, curY, x + w - 12.0f, curY + 52.0f);
-        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, hov ? 0.11f : 0.055f));
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(rowR, 12.0f, 12.0f), brush);
+        D2D1_RECT_F rowR = D2D1::RectF(listPill.left, curY, listPill.right, curY + 84.0f);
+
         if (hov) {
-            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f));
-            ctx->DrawRoundedRectangle(D2D1::RoundedRect(rowR, 12.0f, 12.0f), brush, 0.8f);
+            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.06f));
+            ctx->FillRectangle(rowR, brush);
+        }
+        if (i > 0) {
+            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f));
+            ctx->DrawLine(D2D1::Point2F(listPill.left + 14.0f, curY), D2D1::Point2F(listPill.right - 14.0f, curY), brush, 0.85f);
         }
 
+        // Bold white Start & End times on the left
+        drawBoldTimeColumn(ev.time, ev.isAllDay, rowR.left + 16.0f, curY, 84.0f);
+
+        // Colored vertical timeline bar
         D2D1_COLOR_F barCol = kEventAccents[i % 4];
-        // Apple Calendar Two-Tone Date Tile (red/accent header strip + bold day number below)
-        D2D1_RECT_F tileR = D2D1::RectF(rowR.left + 8.0f, rowR.top + 6.0f, rowR.left + 48.0f, rowR.bottom - 6.0f);
-        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f));
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(tileR, 9.0f, 9.0f), brush);
-        D2D1_RECT_F tileTop = D2D1::RectF(tileR.left, tileR.top, tileR.right, tileR.top + 16.0f);
-        brush->SetColor(D2D1::ColorF(barCol.r, barCol.g, barCol.b, 0.36f));
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(tileTop, 9.0f, 9.0f), brush);
-        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
-        ctx->DrawRoundedRectangle(D2D1::RoundedRect(tileR, 9.0f, 9.0f), brush, 0.75f);
-
-        std::string wd = ev.weekday.empty() ? "DAY" : ev.weekday.substr(0, 3);
-        std::transform(wd.begin(), wd.end(), wd.begin(), [](unsigned char ch) { return (char)std::toupper(ch); });
-        std::string dn = ev.dayNumber.empty() ? "•" : ev.dayNumber;
-        brush->SetColor(D2D1::ColorF(0.96f, 0.98f, 1.0f, 0.95f));
-        drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(wd), tileTop);
-        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f));
-        drawCenteredText(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(dn), D2D1::RectF(tileR.left, tileR.top + 15.0f, tileR.right, tileR.bottom));
-
-        // Vertical accent bar
         brush->SetColor(barCol);
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tileR.right + 8.0f, rowR.top + 10.0f, tileR.right + 11.0f, rowR.bottom - 10.0f), 1.5f, 1.5f), brush);
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(rowR.left + 98.0f, curY + 20.0f, rowR.left + 101.5f, curY + 64.0f), 1.8f, 1.8f), brush);
 
-        float rightLimit = ev.meetLink.empty() ? (rowR.right - 12.0f) : (rowR.right - 88.0f);
-        brush->SetColor(D2D1::ColorF(0.98f, 0.99f, 1.0f, 0.97f));
-        drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(ev.summary), D2D1::RectF(tileR.right + 18.0f, rowR.top + 7.0f, rightLimit, rowR.top + 27.0f));
+        float rightLimit = ev.meetLink.empty() ? (rowR.right - 14.0f) : (rowR.right - 96.0f);
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(ev.summary), D2D1::RectF(rowR.left + 114.0f, curY + 20.0f, rightLimit, curY + 42.0f));
 
-        std::string meta = ev.time;
-        if (!ev.location.empty()) meta += (meta.empty() ? "" : " · ") + ev.location;
-        brush->SetColor(D2D1::ColorF(0.82f, 0.87f, 0.95f, 0.70f));
-        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(meta), D2D1::RectF(tileR.right + 18.0f, rowR.top + 28.0f, rightLimit, rowR.bottom - 4.0f));
+        // Relevant info underneath the event name (location, duration, or Meet label)
+        std::string info;
+        if (!ev.location.empty()) info = ev.location;
+        else if (!ev.meetLink.empty()) info = "Google Meet";
+        if (!ev.duration.empty()) info += (info.empty() ? "" : " · ") + ev.duration;
+        if (info.empty() && !ev.date.empty()) info = ev.date;
+
+        if (!info.empty()) {
+            brush->SetColor(D2D1::ColorF(0.82f, 0.87f, 0.95f, 0.72f));
+            drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(info), D2D1::RectF(rowR.left + 114.0f, curY + 44.0f, rightLimit, curY + 66.0f));
+        }
 
         if (!ev.meetLink.empty()) {
             bool mh = isHitHovered(cardIdx, HitRegion::ActionType::OpenUrl, 100 + (int)i);
-            D2D1_RECT_F mb = D2D1::RectF(rowR.right - 80.0f, rowR.top + 12.0f, rowR.right - 8.0f, rowR.top + 40.0f);
+            D2D1_RECT_F mb = D2D1::RectF(rowR.right - 88.0f, curY + 27.0f, rowR.right - 14.0f, curY + 57.0f);
             brush->SetColor(D2D1::ColorF(0.18f, 0.74f, 0.50f, mh ? 0.40f : 0.26f));
             ctx->FillRoundedRectangle(D2D1::RoundedRect(mb, 9.0f, 9.0f), brush);
             brush->SetColor(D2D1::ColorF(0.58f, 0.98f, 0.78f, 0.98f));
             drawVideoCamIcon(ctx, brush, mb.left + 16.0f, (mb.top + mb.bottom) * 0.5f, 10.5f);
             drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, L"Meet", mb, 8.0f);
         }
-        curY += 58.0f;
+        curY += 84.0f;
     }
+
+    if (listClipped) ctx->PopLayer();
+
+    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.085f));
+    ctx->DrawRoundedRectangle(D2D1::RoundedRect(listPill, 14.0f, 14.0f), brush, 0.85f);
 }
 
 // =============================================================================
-// 5. GMAIL CARD (Hashed 6-Tone Avatars + 3-Tier Scannable Rows + Vector Actions)
+// 5. GMAIL CARD (Spacious 2x Inbox Rows + Borderless Editorial Read Summary)
 // =============================================================================
 void NativeCardHost::drawGmailCard(
     ID2D1DeviceContext* ctx,
@@ -2112,7 +2279,7 @@ void NativeCardHost::drawGmailCard(
     float textLeft = x + 16.0f;
     if (res.iconCache) {
         if (ID2D1Bitmap* ico = res.iconCache->resolveConnectorIcon("", "gmail")) {
-            ctx->DrawBitmap(ico, D2D1::RectF(x + 14.0f, y + 13.0f, x + 34.0f, y + 33.0f));
+            ctx->DrawBitmap(ico, D2D1::RectF(x + 14.0f, y + 12.0f, x + 34.0f, y + 32.0f));
             textLeft = x + 42.0f;
         }
     }
@@ -2121,10 +2288,10 @@ void NativeCardHost::drawGmailCard(
         : (gm.mode == "search" ? ("Gmail · " + std::to_string(gm.count) + " match" + (gm.count == 1 ? "" : "es"))
                                : ("Gmail · " + std::to_string(gm.count) + " unread"));
     brush->SetColor(D2D1::ColorF(0.98f, 0.99f, 1.0f, 0.96f));
-    drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(title), D2D1::RectF(textLeft, y + 13.0f, x + w - 126.0f, y + 35.0f));
+    drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(title), D2D1::RectF(textLeft, y + 12.0f, x + w - 126.0f, y + 34.0f));
 
     bool openHov = isHitHovered(cardIdx, HitRegion::ActionType::OpenUrl);
-    D2D1_RECT_F openR = D2D1::RectF(x + w - 118.0f, y + 11.0f, x + w - 12.0f, y + 36.0f);
+    D2D1_RECT_F openR = D2D1::RectF(x + w - 118.0f, y + 10.0f, x + w - 12.0f, y + 35.0f);
     brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, openHov ? 0.16f : 0.08f));
     ctx->FillRoundedRectangle(D2D1::RoundedRect(openR, 12.5f, 12.5f), brush);
     brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, openHov ? 0.26f : 0.12f));
@@ -2134,54 +2301,54 @@ void NativeCardHost::drawGmailCard(
     drawExternalLinkIcon(ctx, brush, roundStroke.Get(), openR.right - 14.0f, (openR.top + openR.bottom) * 0.5f, 7.8f);
 
     brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f));
-    ctx->DrawLine(D2D1::Point2F(x + 14.0f, y + 43.0f), D2D1::Point2F(x + w - 14.0f, y + 43.0f), brush, 0.85f);
+    ctx->DrawLine(D2D1::Point2F(x + 14.0f, y + 44.0f), D2D1::Point2F(x + w - 14.0f, y + 44.0f), brush, 0.85f);
 
     if (gm.mode == "read") {
+        // Borderless editorial layout directly on the main Gmail glass surface
         auto [avBg, avFg] = pickAvatarPalette(gm.sender);
-        D2D1_RECT_F av = D2D1::RectF(x + 14.0f, y + 52.0f, x + 50.0f, y + 88.0f);
+        D2D1_RECT_F av = D2D1::RectF(x + 18.0f, y + 58.0f, x + 58.0f, y + 98.0f);
         brush->SetColor(avBg);
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(av, 18.0f, 18.0f), brush);
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(av, 20.0f, 20.0f), brush);
         brush->SetColor(D2D1::ColorF(avFg.r, avFg.g, avFg.b, 0.35f));
-        ctx->DrawRoundedRectangle(D2D1::RoundedRect(av, 18.0f, 18.0f), brush, 0.85f);
+        ctx->DrawRoundedRectangle(D2D1::RoundedRect(av, 20.0f, 20.0f), brush, 0.85f);
         std::wstring iniW = utf8_to_wide(gm.avatar.empty() ? makeInitials(gm.sender) : gm.avatar.substr(0, 2));
         brush->SetColor(avFg);
         drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, iniW, av);
 
-        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
-        drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(gm.sender), D2D1::RectF(x + 60.0f, y + 52.0f, x + w - 110.0f, y + 72.0f));
+        std::wstring dateW = utf8_to_wide(gm.date);
+        float dw = 0.0f;
+        measureTextH(res.dwriteFactory, res.captionFormat, dateW, 130.0f, &dw);
+        float dateLeft = x + w - 18.0f - std::min(dw + 4.0f, 130.0f);
+
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(gm.sender), D2D1::RectF(x + 70.0f, y + 58.0f, dateLeft - 10.0f, y + 79.0f));
         brush->SetColor(D2D1::ColorF(0.80f, 0.85f, 0.94f, 0.66f));
-        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(gm.email), D2D1::RectF(x + 60.0f, y + 71.0f, x + w - 110.0f, y + 89.0f));
-        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(gm.date), D2D1::RectF(x + w - 106.0f, y + 54.0f, x + w - 14.0f, y + 72.0f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(gm.email), D2D1::RectF(x + 70.0f, y + 79.0f, x + w - 18.0f, y + 98.0f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, dateW, D2D1::RectF(dateLeft, y + 60.0f, x + w - 18.0f, y + 78.0f));
 
-        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
-        drawEllipsizedLine(ctx, res.dwriteFactory, res.titleFormat, brush, utf8_to_wide(gm.subject), D2D1::RectF(x + 16.0f, y + 98.0f, x + w - 16.0f, y + 124.0f));
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.titleFormat, brush, utf8_to_wide(gm.subject), D2D1::RectF(x + 18.0f, y + 112.0f, x + w - 18.0f, y + 138.0f));
 
-        // Frosted inset summary box
-        D2D1_RECT_F sumBox = D2D1::RectF(x + 14.0f, y + 128.0f, x + w - 14.0f, y + h - 54.0f);
-        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.05f));
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(sumBox, 11.0f, 11.0f), brush);
-        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.09f));
-        ctx->DrawRoundedRectangle(D2D1::RoundedRect(sumBox, 11.0f, 11.0f), brush, 0.75f);
-
+        // Clean borderless summary text (no inner box!)
         std::wstring sumW = utf8_to_wide(gm.summary);
-        brush->SetColor(D2D1::ColorF(0.92f, 0.95f, 1.0f, 0.90f));
-        ctx->DrawText(sumW.c_str(), (UINT32)sumW.size(), res.bodyFormat, D2D1::RectF(sumBox.left + 12.0f, sumBox.top + 9.0f, sumBox.right - 12.0f, sumBox.bottom - 8.0f), brush, D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+        brush->SetColor(D2D1::ColorF(0.91f, 0.94f, 0.99f, 0.88f));
+        drawWrappedEllipsized(ctx, res.dwriteFactory, res.bodyFormat, brush, sumW, D2D1::RectF(x + 18.0f, y + 144.0f, x + w - 18.0f, y + h - 56.0f));
 
         // Action buttons with vector Reply & Archive icons
-        float btnY = y + h - 44.0f;
-        float btnW = (w - 36.0f) * 0.5f;
+        float btnY = y + h - 46.0f;
+        float btnW = (w - 46.0f) * 0.5f;
         bool repHov = isHitHovered(cardIdx, HitRegion::ActionType::SendCommand, 1);
-        D2D1_RECT_F repR = D2D1::RectF(x + 14.0f, btnY, x + 14.0f + btnW, btnY + 32.0f);
+        D2D1_RECT_F repR = D2D1::RectF(x + 18.0f, btnY, x + 18.0f + btnW, btnY + 34.0f);
         brush->SetColor(D2D1::ColorF(0.28f, 0.68f, 0.98f, repHov ? 0.34f : 0.22f));
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(repR, 10.0f, 10.0f), brush);
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(repR, 11.0f, 11.0f), brush);
         brush->SetColor(D2D1::ColorF(0.76f, 0.93f, 1.0f, 0.98f));
         drawReplyIcon(ctx, brush, roundStroke.Get(), (repR.left + repR.right) * 0.5f - 44.0f, (repR.top + repR.bottom) * 0.5f, 11.0f);
         drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, L"Draft Reply", repR, 8.0f);
 
         bool arcHov = isHitHovered(cardIdx, HitRegion::ActionType::SendCommand, 2);
-        D2D1_RECT_F arcR = D2D1::RectF(x + 22.0f + btnW, btnY, x + w - 14.0f, btnY + 32.0f);
+        D2D1_RECT_F arcR = D2D1::RectF(x + 28.0f + btnW, btnY, x + w - 18.0f, btnY + 34.0f);
         brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, arcHov ? 0.16f : 0.08f));
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(arcR, 10.0f, 10.0f), brush);
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(arcR, 11.0f, 11.0f), brush);
         brush->SetColor(D2D1::ColorF(0.92f, 0.95f, 1.0f, 0.92f));
         drawArchiveIcon(ctx, brush, roundStroke.Get(), (arcR.left + arcR.right) * 0.5f - 32.0f, (arcR.top + arcR.bottom) * 0.5f, 11.0f);
         drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, L"Archive", arcR, 8.0f);
@@ -2190,58 +2357,59 @@ void NativeCardHost::drawGmailCard(
 
     if (gm.emails.empty()) {
         brush->SetColor(D2D1::ColorF(0.84f, 0.89f, 0.96f, 0.68f));
-        ctx->DrawText(L"Inbox clear — no emails found.", 30, res.bodyFormat, D2D1::RectF(x + 16.0f, y + 58.0f, x + w - 16.0f, y + 86.0f), brush);
+        ctx->DrawText(L"Inbox clear — no emails found.", 30, res.bodyFormat, D2D1::RectF(x + 16.0f, y + 60.0f, x + w - 16.0f, y + 88.0f), brush);
         return;
     }
 
-    float curY = y + 48.0f;
+    // Airy 2x-height Unread / Search rows with 40px avatars & 2-line preview snippets
+    float curY = y + 54.0f;
     size_t shown = std::min<size_t>(gm.emails.size(), 5);
     for (size_t i = 0; i < shown; ++i) {
         const auto& em = gm.emails[i];
         bool hov = isHitHovered(cardIdx, HitRegion::ActionType::SendCommand, (int)i);
-        D2D1_RECT_F rowR = D2D1::RectF(x + 12.0f, curY, x + w - 12.0f, curY + 64.0f);
-        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, hov ? 0.11f : 0.05f));
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(rowR, 12.0f, 12.0f), brush);
+        D2D1_RECT_F rowR = D2D1::RectF(x + 14.0f, curY, x + w - 14.0f, curY + 114.0f);
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, hov ? 0.11f : 0.055f));
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(rowR, 14.0f, 14.0f), brush);
         if (hov) {
             brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f));
-            ctx->DrawRoundedRectangle(D2D1::RoundedRect(rowR, 12.0f, 12.0f), brush, 0.8f);
+            ctx->DrawRoundedRectangle(D2D1::RoundedRect(rowR, 14.0f, 14.0f), brush, 0.8f);
         }
 
-        // Sender-hashed glass avatar circle with mathematically centered initials
+        // Sender-hashed glass avatar circle (40x40) with mathematically centered initials
         auto [avBg, avFg] = pickAvatarPalette(em.sender);
-        D2D1_RECT_F av = D2D1::RectF(rowR.left + 12.0f, rowR.top + 14.0f, rowR.left + 46.0f, rowR.top + 48.0f);
+        D2D1_RECT_F av = D2D1::RectF(rowR.left + 16.0f, rowR.top + 16.0f, rowR.left + 56.0f, rowR.top + 56.0f);
         brush->SetColor(avBg);
-        ctx->FillRoundedRectangle(D2D1::RoundedRect(av, 17.0f, 17.0f), brush);
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(av, 20.0f, 20.0f), brush);
         brush->SetColor(D2D1::ColorF(avFg.r, avFg.g, avFg.b, 0.30f));
-        ctx->DrawRoundedRectangle(D2D1::RoundedRect(av, 17.0f, 17.0f), brush, 0.8f);
+        ctx->DrawRoundedRectangle(D2D1::RoundedRect(av, 20.0f, 20.0f), brush, 0.8f);
         brush->SetColor(avFg);
         drawCenteredText(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(makeInitials(em.sender)), av);
 
         if (em.unread) {
-            drawRadialGlowEllipse(ctx, rowR.left + 5.5f, rowR.top + 32.0f, 5.5f, 5.5f, D2D1::ColorF(0.32f, 0.74f, 1.0f, 0.45f), D2D1::ColorF(0.32f, 0.74f, 1.0f, 0.10f));
+            drawRadialGlowEllipse(ctx, rowR.left + 7.5f, rowR.top + 26.0f, 5.8f, 5.8f, D2D1::ColorF(0.32f, 0.74f, 1.0f, 0.45f), D2D1::ColorF(0.32f, 0.74f, 1.0f, 0.10f));
             brush->SetColor(D2D1::ColorF(0.36f, 0.78f, 1.0f, 0.98f));
-            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rowR.left + 5.5f, rowR.top + 32.0f), 2.6f, 2.6f), brush);
+            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rowR.left + 7.5f, rowR.top + 26.0f), 2.8f, 2.8f), brush);
         }
 
         // Tier 1: Sender + right-aligned timestamp
         std::wstring timeW = utf8_to_wide(em.time);
         float tw = 0.0f;
-        measureTextH(res.dwriteFactory, res.captionFormat, timeW, 90.0f, &tw);
-        brush->SetColor(D2D1::ColorF(0.99f, 0.99f, 1.0f, 0.98f));
-        drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(em.sender), D2D1::RectF(av.right + 10.0f, rowR.top + 6.0f, rowR.right - tw - 18.0f, rowR.top + 25.0f));
-        brush->SetColor(D2D1::ColorF(0.76f, 0.82f, 0.92f, 0.62f));
-        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, timeW, D2D1::RectF(rowR.right - tw - 12.0f, rowR.top + 7.0f, rowR.right - 8.0f, rowR.top + 24.0f));
+        measureTextH(res.dwriteFactory, res.captionFormat, timeW, 96.0f, &tw);
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.bodyFormat, brush, utf8_to_wide(em.sender), D2D1::RectF(av.right + 13.0f, rowR.top + 14.0f, rowR.right - tw - 22.0f, rowR.top + 35.0f));
+        brush->SetColor(D2D1::ColorF(0.76f, 0.82f, 0.92f, 0.68f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, timeW, D2D1::RectF(rowR.right - tw - 16.0f, rowR.top + 16.0f, rowR.right - 12.0f, rowR.top + 34.0f));
 
         // Tier 2: Crisp Subject
-        brush->SetColor(D2D1::ColorF(0.92f, 0.95f, 1.0f, 0.88f));
-        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(em.subject), D2D1::RectF(av.right + 10.0f, rowR.top + 26.0f, rowR.right - 12.0f, rowR.top + 43.0f));
+        brush->SetColor(D2D1::ColorF(0.94f, 0.96f, 1.0f, 0.92f));
+        drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(em.subject), D2D1::RectF(av.right + 13.0f, rowR.top + 38.0f, rowR.right - 16.0f, rowR.top + 56.0f));
 
-        // Tier 3: Muted Snippet
+        // Tier 3: Readable 2-line Snippet
         if (!em.snippet.empty()) {
-            brush->SetColor(D2D1::ColorF(0.76f, 0.82f, 0.92f, 0.56f));
-            drawEllipsizedLine(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(em.snippet), D2D1::RectF(av.right + 10.0f, rowR.top + 43.0f, rowR.right - 12.0f, rowR.bottom - 3.0f));
+            brush->SetColor(D2D1::ColorF(0.78f, 0.84f, 0.94f, 0.64f));
+            drawWrappedEllipsized(ctx, res.dwriteFactory, res.captionFormat, brush, utf8_to_wide(em.snippet), D2D1::RectF(av.right + 13.0f, rowR.top + 60.0f, rowR.right - 16.0f, rowR.bottom - 12.0f));
         }
-        curY += 70.0f;
+        curY += 122.0f;
     }
 }
 
