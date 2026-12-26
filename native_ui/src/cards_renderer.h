@@ -21,7 +21,9 @@ struct CardAction {
         SpotifyPlay,
         SendCommand,
         OpenUrl,
-        CopyText
+        CopyText,
+        AgyStopTask,
+        AgyCloseSession
     };
     Kind kind = Kind::None;
 

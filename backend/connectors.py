@@ -29,7 +29,7 @@ CONNECTORS_SCHEMA = {
     },
     "antigravity_work": {
         "display_name": "Antigravity Work",
-        "description": "Delegates complex multi-step coding, file system, and PC automation tasks to the local Antigravity CLI agent (Gemini 4 Hydrogen Medium) with a human-in-the-loop plan approval gate and async background Turbo execution.",
+        "description": "Fast, lightweight persistent background task worker powered by the local Antigravity CLI (Gemini Helium Low). Spawns a single persistent `agy.exe` session that locates directories if needed, inspects and proposes what it will do, runs on approval in the same process, and stays warm in the background for instant follow-up tasks.",
         "tools": tools_antigravity.ANTIGRAVITY_TOOLS_SCHEMA,
     },
     "notes_vault": {

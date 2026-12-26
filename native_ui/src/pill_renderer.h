@@ -42,6 +42,9 @@ public:
     void updateResponseText(const std::string& utf8Markdown, bool isFinal);
     void addA2uiSurface(const std::string& utf8SurfaceJson);
     void addUiCard(const std::string& cardType, const std::string& utf8CardJson);
+    void onAgyPlanEvent(const std::string& type, const std::string& rawJson);
+    void onAgyWorkEvent(const std::string& type, const std::string& rawJson);
+    void onAgySessionWarm(const std::string& rawJson);
     void showErrorText(const std::string& utf8Error);
     void setBackendConnected(bool connected);
     void onLiveStatus(const std::string& status);
@@ -51,7 +54,9 @@ public:
     bool isLiveMode() const { return m_liveMode; }
     bool wantsHandCursor() const {
         return m_hoverLiveBtn || m_hoverBottomGlow ||
-               m_cards.isHoveringInteractive() || m_a2ui.isHoveringInteractive();
+               m_cards.isHoveringInteractive() || m_a2ui.isHoveringInteractive() ||
+               m_agyWork.hoverStopBtn || m_agyWork.hoverShowAllBtn ||
+               m_agyWork.hoverSummaryBtn || m_agyWarm.hoverCloseBtn;
     }
 
     // Input handling (returns true if command/action should be dispatched via WS)
@@ -100,8 +105,14 @@ private:
     CardRenderResources makeCardResources();
     float cardsSectionOffsetY() const;
     float a2uiSectionOffsetY() const;
+    float agyWorkSectionOffsetY() const;
+    bool shouldShowAgyWarmChip() const;
+    float agyWarmChipOffsetY() const;
     float followupSectionOffsetY() const;
     float totalResponseDocH() const;
+    void relayoutAgyWorkCard(float contentWidth);
+    void drawAgyWorkCard(float originX, float originY, float width, float clipTop, float clipBot);
+    void drawAgyWarmChip(float originX, float originY, float width, float clipTop, float clipBot);
     void scrollToFollowupBar();
     void applyResponseScrollDelta(float step);
     void resetResponseScroll();
@@ -279,6 +290,49 @@ private:
     NativeCardHost m_cards;
     A2UISurfaceHost m_a2ui;
     AsyncImageCache m_images;
+
+    struct AgyStepItem {
+        std::wstring text;
+        bool isActive = false;
+        float measuredH = 18.0f;
+    };
+
+    struct AgyWorkState {
+        bool active = false;
+        std::string jobId;
+        std::string task;
+        std::string status = "running"; // "running" | "completed" | "failed"
+        std::wstring summaryW;
+        int elapsedSec = 0;
+        std::vector<AgyStepItem> steps;
+        bool stopping = false;
+        bool showAllSteps = false;
+        bool showSummary = false;
+        float totalH = 0.0f;
+        float summaryBoxH = 0.0f;
+        // Interactive hit rects in card-local coordinates (0..width, 0..totalH)
+        D2D1_RECT_F stopBtnRect{};
+        D2D1_RECT_F showAllBtnRect{};
+        D2D1_RECT_F summaryBtnRect{};
+        bool hasStopBtn = false;
+        bool hasShowAllBtn = false;
+        bool hasSummaryBtn = false;
+        bool hoverStopBtn = false;
+        bool hoverShowAllBtn = false;
+        bool hoverSummaryBtn = false;
+    };
+
+    struct AgyWarmState {
+        bool warm = false;
+        std::string cwd;
+        std::wstring labelW;
+        D2D1_RECT_F closeBtnRect{}; // in chip-local coordinates (0..width, 0..28)
+        bool hasCloseBtn = false;
+        bool hoverCloseBtn = false;
+    };
+
+    AgyWorkState m_agyWork;
+    AgyWarmState m_agyWarm;
 
     DesktopCapture m_capture;
     IconCache m_icons;

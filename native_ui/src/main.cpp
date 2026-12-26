@@ -311,6 +311,16 @@ void processWsEvents(AppContext* app) {
             }
         } else if (ev.type == "ui_tag") {
             app->renderer.updateStatusTag(ev.text, ev.connector);
+        } else if (ev.type == "proactive_turn_start") {
+            std::string tag = ev.text.empty() ? "Antigravity finished" : ev.text;
+            std::string conn = ev.connector.empty() ? "antigravity_work" : ev.connector;
+            app->renderer.updateStatusTag(tag, conn);
+        } else if (ev.type == "agy_plan_start" || ev.type == "agy_plan_step" || ev.type == "agy_plan_hide") {
+            app->renderer.onAgyPlanEvent(ev.type, ev.rawJson);
+        } else if (ev.type == "agy_work_start" || ev.type == "agy_work_step" || ev.type == "agy_work_done" || ev.type == "agy_work_hide") {
+            app->renderer.onAgyWorkEvent(ev.type, ev.rawJson);
+        } else if (ev.type == "agy_session_warm") {
+            app->renderer.onAgySessionWarm(ev.rawJson);
         } else if (ev.type == "stream_start") {
             app->renderer.beginResponseStream();
         } else if (ev.type == "stream_chunk") {
@@ -357,6 +367,12 @@ void dispatchCardAction(AppContext* app, const CardAction& act) {
             if (!act.text.empty()) {
                 app->ws.sendCommand(act.text);
             }
+            break;
+        case CardAction::Kind::AgyStopTask:
+            app->ws.sendAgyStopTask(act.text);
+            break;
+        case CardAction::Kind::AgyCloseSession:
+            app->ws.sendAgyCloseSession();
             break;
         default:
             break;

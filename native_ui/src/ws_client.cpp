@@ -181,6 +181,9 @@ WsIncomingEvent WsClient::parseJsonMessage(const std::string& raw) {
             }
         }
     }
+    if (ev.type.rfind("agy_", 0) == 0) {
+        ev.rawJson = raw;
+    }
     return ev;
 }
 
@@ -273,6 +276,15 @@ void WsClient::sendSpotifyPlay(const std::string& spotifyId, const std::string& 
         "{\"type\":\"spotify_play\",\"spotifyId\":\"" + escapeJsonString(spotifyId) +
         "\",\"itemType\":\"" + escapeJsonString(itemType) + "\"}";
     sendRawJson(payload);
+}
+
+void WsClient::sendAgyStopTask(const std::string& jobId) {
+    std::string payload = "{\"type\":\"agy_stop_task\",\"job_id\":\"" + escapeJsonString(jobId) + "\"}";
+    sendRawJson(payload);
+}
+
+void WsClient::sendAgyCloseSession() {
+    sendRawJson("{\"type\":\"agy_close_session\"}");
 }
 
 void WsClient::sendUiSurface(bool pipMinimized) {

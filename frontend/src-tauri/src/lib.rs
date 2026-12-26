@@ -26,6 +26,59 @@ use tauri::{
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+/// Keeps a process-wide Windows Job Object configured with
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so every spawned child (`aiden-hud.exe`,
+/// Python backend, and any `agy.exe` worker) is terminated automatically by the
+/// OS even if the terminal or launcher is abruptly closed.
+#[cfg(target_os = "windows")]
+fn assign_child_to_kill_job(child: &Child) {
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::OnceLock;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    static JOB_HANDLE: OnceLock<Option<isize>> = OnceLock::new();
+    let job_raw = *JOB_HANDLE.get_or_init(|| unsafe {
+        let job = match CreateJobObjectW(None, None) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("[JOB] Failed to create Windows Job Object: {}", e);
+                return None;
+            }
+        };
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if let Err(e) = SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const _,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        ) {
+            eprintln!("[JOB] Failed to set KILL_ON_JOB_CLOSE on Job Object: {}", e);
+            return None;
+        }
+        Some(job.0 as isize)
+    });
+
+    if let Some(raw) = job_raw {
+        unsafe {
+            let job = HANDLE(raw as *mut _);
+            let proc_handle = HANDLE(child.as_raw_handle() as *mut _);
+            if let Err(e) = AssignProcessToJobObject(job, proc_handle) {
+                eprintln!(
+                    "[JOB] Failed to assign PID {} to kill-on-close Job Object: {}",
+                    child.id(),
+                    e
+                );
+            }
+        }
+    }
+}
+
 struct BackendState(Mutex<Option<Child>>);
 struct NativeHudState(Mutex<Option<Child>>);
 
@@ -140,6 +193,8 @@ fn ensure_native_hud_running(hud_state: &NativeHudState) {
             cmd.creation_flags(CREATE_NO_WINDOW);
             match cmd.spawn() {
                 Ok(child) => {
+                    #[cfg(target_os = "windows")]
+                    assign_child_to_kill_job(&child);
                     println!("[HUD] Launched native C++ Direct3D glass pill (PID: {})", child.id());
                     *guard = Some(child);
                 }
@@ -352,6 +407,8 @@ fn spawn_aiden_backend(state: &BackendState) -> Result<u32, String> {
     let child = cmd
         .spawn()
         .map_err(|e| format!("Failed to boot Aiden backend (main.py): {}", e))?;
+    #[cfg(target_os = "windows")]
+    assign_child_to_kill_job(&child);
     let pid = child.id();
 
     if let Ok(mut guard) = state.0.lock() {

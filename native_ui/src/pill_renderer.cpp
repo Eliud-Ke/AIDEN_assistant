@@ -1075,6 +1075,8 @@ void PillRenderer::hideAnimated() {
     m_hoverLiveBtn = false;
     m_hoverFollowupZone = false;
     m_followupTypingOpen = false;
+    m_agyWork = {};
+    m_agyWarm = {};
     m_frameDirty = true;
 }
 
@@ -1131,6 +1133,15 @@ void PillRenderer::enterThinking(const std::string& tag, const std::string& conn
     m_responseDoc.clear();
     m_cards.clear();
     m_a2ui.clear();
+    bool keepAgyCard = m_agyWork.active && (
+        m_agyWork.status == "running" ||
+        connector == "antigravity_work" ||
+        tag.find("Antigravity") != std::string::npos ||
+        tag.find("antigravity") != std::string::npos
+    );
+    if (!keepAgyCard) {
+        m_agyWork = {};
+    }
     resetResponseScroll();
     m_isStreaming = false;
     m_polishingResponse = false;
@@ -1428,8 +1439,31 @@ float PillRenderer::a2uiSectionOffsetY() const {
     return (cur > 0.5f) ? (cur + 12.0f) : 0.0f;
 }
 
+float PillRenderer::agyWorkSectionOffsetY() const {
+    float cur = m_responseDoc.empty() ? 0.0f : std::ceil(m_responseDoc.totalHeight());
+    float cardsH = m_cards.empty() ? 0.0f : std::ceil(m_cards.totalHeight());
+    if (cardsH > 0.5f) {
+        cur = (cur > 0.5f) ? (cur + 12.0f + cardsH) : cardsH;
+    }
+    float a2uiH = m_a2ui.empty() ? 0.0f : std::ceil(m_a2ui.totalHeight());
+    if (a2uiH > 0.5f) {
+        cur = (cur > 0.5f) ? (cur + 12.0f + a2uiH) : a2uiH;
+    }
+    return (cur > 0.5f) ? (cur + 12.0f) : 0.0f;
+}
+
+bool PillRenderer::shouldShowAgyWarmChip() const {
+    if (!m_agyWarm.warm || m_liveMode) return false;
+    if (m_agyWork.active && m_agyWork.status == "running") return false;
+    return true;
+}
+
+float PillRenderer::agyWarmChipOffsetY() const {
+    return m_responseContentH + 10.0f;
+}
+
 float PillRenderer::followupSectionOffsetY() const {
-    return m_responseContentH + 16.0f;
+    return m_responseContentH + (shouldShowAgyWarmChip() ? 42.0f : 16.0f);
 }
 
 float PillRenderer::totalResponseDocH() const {
@@ -1496,12 +1530,16 @@ void PillRenderer::updateResponseMetrics() {
     float mdH = m_responseDoc.empty() ? 0.0f : std::ceil(m_responseDoc.totalHeight());
     float cardsH = m_cards.empty() ? 0.0f : std::ceil(m_cards.totalHeight());
     float a2uiH = m_a2ui.empty() ? 0.0f : std::ceil(m_a2ui.totalHeight());
+    float agyH = (m_agyWork.active && m_agyWork.totalH > 0.5f) ? std::ceil(m_agyWork.totalH) : 0.0f;
     float combined = mdH;
     if (cardsH > 0.5f) {
         combined = (combined > 0.5f) ? (combined + 12.0f + cardsH) : cardsH;
     }
     if (a2uiH > 0.5f) {
         combined = (combined > 0.5f) ? (combined + 12.0f + a2uiH) : a2uiH;
+    }
+    if (agyH > 0.5f) {
+        combined = (combined > 0.5f) ? (combined + 12.0f + agyH) : agyH;
     }
     m_responseContentH = std::max(kResponseMinViewportH, combined + 4.0f);
     m_responseLayerDirty = true;
@@ -1563,6 +1601,530 @@ void PillRenderer::addA2uiSurface(const std::string& utf8SurfaceJson) {
             }
         }
     }
+}
+
+void PillRenderer::onAgyPlanEvent(const std::string& type, const std::string& rawJson) {
+    if (type == "agy_plan_hide") {
+        return;
+    }
+    mini_json::Value root;
+    if (!mini_json::parse(rawJson, root) || !root.isObject()) return;
+
+    std::string latestStep;
+    const mini_json::Value* stepsVal = root.get("steps");
+    if (stepsVal && stepsVal->isArray() && !stepsVal->arrVal.empty()) {
+        for (auto it = stepsVal->arrVal.rbegin(); it != stepsVal->arrVal.rend(); ++it) {
+            std::string txt = it->getString("text");
+            if (!txt.empty()) {
+                latestStep = txt;
+                break;
+            }
+        }
+    }
+    if (latestStep.empty()) {
+        latestStep = (root.getString("mode") == "revise")
+            ? "Revising Antigravity plan"
+            : "Inspecting with Antigravity";
+    }
+    if (latestStep.size() > 48) {
+        latestStep = latestStep.substr(0, 45) + "...";
+    }
+    updateStatusTag(latestStep, "antigravity_work");
+}
+
+void PillRenderer::relayoutAgyWorkCard(float contentWidth) {
+    if (!m_agyWork.active) {
+        m_agyWork.totalH = 0.0f;
+        return;
+    }
+    const float padX = 13.0f;
+    const float headerH = 26.0f;
+    const float stepTextW = std::max(120.0f, contentWidth - padX * 2.0f - 16.0f);
+
+    float y = 11.0f + headerH;
+
+    const size_t totalSteps = m_agyWork.steps.size();
+    const size_t startIdx = (!m_agyWork.showAllSteps && totalSteps > 4) ? (totalSteps - 4) : 0;
+
+    if (totalSteps > 0) {
+        y += 9.0f;
+        for (size_t i = startIdx; i < totalSteps; ++i) {
+            float h = 17.0f;
+            if (m_dwriteFactory && m_a2uiCaptionFormat && !m_agyWork.steps[i].text.empty()) {
+                ComPtr<IDWriteTextLayout> tl;
+                if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                        m_agyWork.steps[i].text.c_str(),
+                        (UINT32)m_agyWork.steps[i].text.size(),
+                        m_a2uiCaptionFormat.Get(),
+                        stepTextW,
+                        60.0f,
+                        &tl))) {
+                    DWRITE_TEXT_METRICS tm{};
+                    if (SUCCEEDED(tl->GetMetrics(&tm))) {
+                        h = std::max(16.0f, std::ceil(tm.height) + 1.0f);
+                    }
+                }
+            }
+            m_agyWork.steps[i].measuredH = h;
+            y += h + 4.0f;
+        }
+    }
+
+    const bool isRunning = (m_agyWork.status == "running");
+    const bool hasMoreSteps = totalSteps > 4;
+    const bool hasSummary = !isRunning && !m_agyWork.summaryW.empty();
+
+    m_agyWork.hasShowAllBtn = hasMoreSteps;
+    m_agyWork.hasSummaryBtn = hasSummary;
+    m_agyWork.hasStopBtn = isRunning;
+
+    if (hasMoreSteps || hasSummary) {
+        y += 6.0f;
+        float btnX = padX;
+        const float btnH = 22.0f;
+        if (hasMoreSteps) {
+            float btnW = m_agyWork.showAllSteps ? 80.0f : 92.0f;
+            m_agyWork.showAllBtnRect = D2D1::RectF(btnX, y, btnX + btnW, y + btnH);
+            btnX += btnW + 8.0f;
+        }
+        if (hasSummary) {
+            float btnW = m_agyWork.showSummary ? 106.0f : 86.0f;
+            m_agyWork.summaryBtnRect = D2D1::RectF(btnX, y, btnX + btnW, y + btnH);
+        }
+        y += btnH + 4.0f;
+    }
+
+    m_agyWork.summaryBoxH = 0.0f;
+    if (hasSummary && m_agyWork.showSummary) {
+        y += 5.0f;
+        float sumW = std::max(120.0f, contentWidth - padX * 2.0f - 18.0f);
+        float sh = 40.0f;
+        if (m_dwriteFactory && m_a2uiCaptionFormat) {
+            ComPtr<IDWriteTextLayout> tl;
+            std::wstring clipped = m_agyWork.summaryW.size() > 900
+                ? (m_agyWork.summaryW.substr(0, 897) + L"...")
+                : m_agyWork.summaryW;
+            if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                    clipped.c_str(),
+                    (UINT32)clipped.size(),
+                    m_a2uiCaptionFormat.Get(),
+                    sumW,
+                    220.0f,
+                    &tl))) {
+                DWRITE_TEXT_METRICS tm{};
+                if (SUCCEEDED(tl->GetMetrics(&tm))) {
+                    sh = std::clamp(std::ceil(tm.height) + 16.0f, 34.0f, 180.0f);
+                }
+            }
+        }
+        m_agyWork.summaryBoxH = sh;
+        y += sh + 2.0f;
+    }
+
+    if (isRunning) {
+        float stopW = m_agyWork.stopping ? 66.0f : 56.0f;
+        float stopR = contentWidth - padX;
+        m_agyWork.stopBtnRect = D2D1::RectF(stopR - stopW, 12.0f, stopR, 34.0f);
+    }
+
+    m_agyWork.totalH = y + 10.0f;
+}
+
+void PillRenderer::onAgyWorkEvent(const std::string& type, const std::string& rawJson) {
+    if (type == "agy_work_hide") {
+        m_agyWork = {};
+        updateResponseMetrics();
+        if (m_phase == PillPhase::Responding) {
+            float viewportH = std::clamp(totalResponseDocH(), kResponseMinViewportH, kResponseMaxViewportH);
+            m_pillH.target = kResponseTopPad + viewportH + kResponseBottomPad;
+        }
+        return;
+    }
+
+    mini_json::Value root;
+    if (!mini_json::parse(rawJson, root) || !root.isObject()) return;
+
+    std::string jid = root.getString("job_id");
+    bool isNewJob = (type == "agy_work_start") || (!jid.empty() && jid != m_agyWork.jobId);
+    if (isNewJob) {
+        m_agyWork = {};
+        m_agyWork.active = true;
+        m_agyWork.jobId = jid;
+        m_agyWork.task = root.getString("task");
+        m_agyWork.status = "running";
+    } else if (!m_agyWork.active) {
+        m_agyWork.active = true;
+        if (!jid.empty()) m_agyWork.jobId = jid;
+    }
+
+    if (root.has("elapsed_sec")) {
+        m_agyWork.elapsedSec = std::max(0, (int)root.getNumber("elapsed_sec", (double)m_agyWork.elapsedSec));
+    }
+
+    if (type == "agy_work_done") {
+        std::string st = root.getString("status", "completed");
+        m_agyWork.status = (st == "failed") ? "failed" : "completed";
+        m_agyWork.stopping = false;
+        std::string sum = root.getString("summary");
+        if (!sum.empty()) {
+            m_agyWork.summaryW = utf8_to_wide(sum);
+        }
+    }
+
+    const mini_json::Value* stepsVal = root.get("steps");
+    if (stepsVal && stepsVal->isArray()) {
+        std::vector<AgyStepItem> parsed;
+        parsed.reserve(stepsVal->arrVal.size());
+        for (const auto& item : stepsVal->arrVal) {
+            std::string txt = item.getString("text");
+            if (txt.empty()) continue;
+            AgyStepItem stItem;
+            stItem.text = utf8_to_wide(txt);
+            stItem.isActive = (m_agyWork.status == "running") && (item.getString("status") == "active");
+            parsed.push_back(std::move(stItem));
+        }
+        if (!parsed.empty()) {
+            m_agyWork.steps = std::move(parsed);
+        }
+    }
+
+    relayoutAgyWorkCard(kResponsePillW - kResponseSidePad * 2.0f);
+    updateResponseMetrics();
+
+    if (m_phase == PillPhase::Responding) {
+        float viewportH = std::clamp(totalResponseDocH(), kResponseMinViewportH, kResponseMaxViewportH);
+        m_pillW.target = kResponsePillW;
+        m_pillH.target = kResponseTopPad + viewportH + kResponseBottomPad;
+        m_cornerR.target = kResponseCornerR;
+    } else if (m_phase == PillPhase::Hidden && m_softHidden && type == "agy_work_done") {
+        m_standbyPhase = PillPhase::Responding;
+    }
+}
+
+void PillRenderer::onAgySessionWarm(const std::string& rawJson) {
+    mini_json::Value root;
+    if (!mini_json::parse(rawJson, root) || !root.isObject()) return;
+
+    bool warm = root.getBool("warm", false);
+    m_agyWarm.warm = warm;
+    if (warm) {
+        m_agyWarm.cwd = root.getString("cwd");
+        std::string lbl = root.getString("label", "workspace");
+        m_agyWarm.labelW = utf8_to_wide(lbl);
+    } else {
+        m_agyWarm.cwd.clear();
+        m_agyWarm.labelW.clear();
+        m_agyWarm.hoverCloseBtn = false;
+        m_agyWarm.hasCloseBtn = false;
+    }
+
+    updateResponseMetrics();
+    if (m_phase == PillPhase::Responding) {
+        float viewportH = std::clamp(totalResponseDocH(), kResponseMinViewportH, kResponseMaxViewportH);
+        m_pillH.target = kResponseTopPad + viewportH + kResponseBottomPad;
+    }
+}
+
+void PillRenderer::drawAgyWorkCard(float originX, float originY, float width, float clipTop, float clipBot) {
+    if (!m_agyWork.active || m_agyWork.totalH <= 0.5f) return;
+    if (originY + m_agyWork.totalH < clipTop - 8.0f || originY > clipBot + 8.0f) return;
+    if (!m_d2dContext || !m_brush || !m_dwriteFactory) return;
+
+    const bool isRunning = (m_agyWork.status == "running");
+    const bool isCompleted = (m_agyWork.status == "completed");
+    const bool isFailed = (m_agyWork.status == "failed");
+
+    D2D1_ROUNDED_RECT cardRR = D2D1::RoundedRect(
+        D2D1::RectF(originX, originY, originX + width, originY + m_agyWork.totalH),
+        15.0f, 15.0f
+    );
+    if (isCompleted) {
+        m_brush->SetColor(D2D1::ColorF(0.06f, 0.72f, 0.50f, 0.075f));
+        m_d2dContext->FillRoundedRectangle(cardRR, m_brush.Get());
+        m_brush->SetColor(D2D1::ColorF(0.20f, 0.83f, 0.60f, 0.28f));
+        m_d2dContext->DrawRoundedRectangle(cardRR, m_brush.Get(), 1.0f);
+    } else if (isFailed) {
+        m_brush->SetColor(D2D1::ColorF(0.94f, 0.27f, 0.27f, 0.075f));
+        m_d2dContext->FillRoundedRectangle(cardRR, m_brush.Get());
+        m_brush->SetColor(D2D1::ColorF(0.97f, 0.44f, 0.44f, 0.30f));
+        m_d2dContext->DrawRoundedRectangle(cardRR, m_brush.Get(), 1.0f);
+    } else {
+        m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.055f));
+        m_d2dContext->FillRoundedRectangle(cardRR, m_brush.Get());
+        m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
+        m_d2dContext->DrawRoundedRectangle(cardRR, m_brush.Get(), 1.0f);
+    }
+
+    const float padX = 13.0f;
+    float hx = originX + padX;
+    float hy = originY + 23.0f;
+
+    ID2D1Bitmap* agyBmp = m_icons.resolveConnectorIcon("", "antigravity_work");
+    if (agyBmp) {
+        D2D1_RECT_F ir = D2D1::RectF(hx, hy - 8.0f, hx + 16.0f, hy + 8.0f);
+        m_d2dContext->DrawBitmap(agyBmp, ir, 0.96f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        hx += 22.0f;
+    }
+
+    if (isCompleted) {
+        m_brush->SetColor(D2D1::ColorF(0.20f, 0.83f, 0.60f, 0.96f));
+        m_d2dContext->DrawLine(D2D1::Point2F(hx, hy), D2D1::Point2F(hx + 3.5f, hy + 3.5f), m_brush.Get(), 2.0f);
+        m_d2dContext->DrawLine(D2D1::Point2F(hx + 3.5f, hy + 3.5f), D2D1::Point2F(hx + 9.5f, hy - 3.5f), m_brush.Get(), 2.0f);
+        hx += 16.0f;
+    } else if (isFailed) {
+        m_brush->SetColor(D2D1::ColorF(0.97f, 0.44f, 0.44f, 0.95f));
+        m_d2dContext->FillEllipse(D2D1::Ellipse(D2D1::Point2F(hx + 4.0f, hy), 3.6f, 3.6f), m_brush.Get());
+        hx += 14.0f;
+    }
+
+    std::wstring titleW = isRunning
+        ? (m_agyWork.stopping ? L"Stopping..." : L"Antigravity Working")
+        : (isCompleted ? L"Antigravity Completed" : L"Antigravity Stopped");
+    if (m_a2uiBodyFormat) {
+        m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.93f));
+        m_d2dContext->DrawTextW(
+            titleW.c_str(), (UINT32)titleW.size(), m_a2uiBodyFormat.Get(),
+            D2D1::RectF(hx, originY + 13.0f, originX + width - 118.0f, originY + 34.0f),
+            m_brush.Get()
+        );
+    }
+
+    int safeSec = std::max(0, m_agyWork.elapsedSec);
+    wchar_t timerBuf[16];
+    std::swprintf(timerBuf, 16, L"%02d:%02d", safeSec / 60, safeSec % 60);
+    float timerRight = isRunning ? (originX + m_agyWork.stopBtnRect.left - 8.0f) : (originX + width - padX);
+    if (m_codeFormat) {
+        m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.56f));
+        m_d2dContext->DrawTextW(
+            timerBuf, (UINT32)std::wcslen(timerBuf), m_codeFormat.Get(),
+            D2D1::RectF(timerRight - 46.0f, originY + 15.0f, timerRight, originY + 33.0f),
+            m_brush.Get()
+        );
+    }
+
+    if (isRunning && m_agyWork.hasStopBtn) {
+        D2D1_RECT_F sr = D2D1::RectF(
+            originX + m_agyWork.stopBtnRect.left,
+            originY + m_agyWork.stopBtnRect.top,
+            originX + m_agyWork.stopBtnRect.right,
+            originY + m_agyWork.stopBtnRect.bottom
+        );
+        D2D1_ROUNDED_RECT stopRR = D2D1::RoundedRect(sr, 11.0f, 11.0f);
+        if (m_agyWork.hoverStopBtn) {
+            m_brush->SetColor(D2D1::ColorF(0.94f, 0.27f, 0.27f, 0.24f));
+            m_d2dContext->FillRoundedRectangle(stopRR, m_brush.Get());
+            m_brush->SetColor(D2D1::ColorF(0.97f, 0.44f, 0.44f, 0.50f));
+        } else {
+            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f));
+            m_d2dContext->FillRoundedRectangle(stopRR, m_brush.Get());
+            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f));
+        }
+        m_d2dContext->DrawRoundedRectangle(stopRR, m_brush.Get(), 1.0f);
+        m_brush->SetColor(m_agyWork.hoverStopBtn ? D2D1::ColorF(1.0f, 0.80f, 0.80f, 0.98f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.84f));
+        m_d2dContext->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF(sr.left + 8.0f, sr.top + 7.5f, sr.left + 14.5f, sr.top + 14.0f), 1.5f, 1.5f),
+            m_brush.Get()
+        );
+        if (m_a2uiCaptionFormat) {
+            std::wstring lbl = m_agyWork.stopping ? L"..." : L"Stop";
+            m_d2dContext->DrawTextW(
+                lbl.c_str(), (UINT32)lbl.size(), m_a2uiCaptionFormat.Get(),
+                D2D1::RectF(sr.left + 18.0f, sr.top + 3.0f, sr.right - 4.0f, sr.bottom),
+                m_brush.Get()
+            );
+        }
+    }
+
+    float curY = originY + 37.0f;
+    const size_t totalSteps = m_agyWork.steps.size();
+    const size_t startIdx = (!m_agyWork.showAllSteps && totalSteps > 4) ? (totalSteps - 4) : 0;
+    const float stepTextW = std::max(120.0f, width - padX * 2.0f - 16.0f);
+
+    if (totalSteps > 0) {
+        m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f));
+        m_d2dContext->DrawLine(
+            D2D1::Point2F(originX + padX, curY + 2.0f),
+            D2D1::Point2F(originX + width - padX, curY + 2.0f),
+            m_brush.Get(), 1.0f
+        );
+        curY += 9.0f;
+
+        for (size_t i = startIdx; i < totalSteps; ++i) {
+            const auto& st = m_agyWork.steps[i];
+            bool isErrTail = isFailed && (i + 1 == totalSteps);
+            float dotY = curY + 7.5f;
+            if (st.isActive && isRunning) {
+                // Static neutral grey dot for active/running step (no blinking)
+                m_brush->SetColor(D2D1::ColorF(0.66f, 0.70f, 0.76f, 0.82f));
+                m_d2dContext->FillEllipse(D2D1::Ellipse(D2D1::Point2F(originX + padX + 3.0f, dotY), 2.5f, 2.5f), m_brush.Get());
+            } else if (isErrTail) {
+                m_brush->SetColor(D2D1::ColorF(0.97f, 0.44f, 0.44f, 0.92f));
+                m_d2dContext->FillEllipse(D2D1::Ellipse(D2D1::Point2F(originX + padX + 3.0f, dotY), 2.5f, 2.5f), m_brush.Get());
+            } else {
+                // Static emerald green dot once step is done
+                m_brush->SetColor(D2D1::ColorF(0.20f, 0.83f, 0.60f, 0.78f));
+                m_d2dContext->FillEllipse(D2D1::Ellipse(D2D1::Point2F(originX + padX + 3.0f, dotY), 2.5f, 2.5f), m_brush.Get());
+            }
+
+            if (m_a2uiCaptionFormat) {
+                if (isErrTail) {
+                    m_brush->SetColor(D2D1::ColorF(0.99f, 0.65f, 0.65f, 0.94f));
+                } else if (st.isActive && isRunning) {
+                    m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.94f));
+                } else {
+                    m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.58f));
+                }
+                m_d2dContext->DrawTextW(
+                    st.text.c_str(), (UINT32)st.text.size(), m_a2uiCaptionFormat.Get(),
+                    D2D1::RectF(originX + padX + 13.0f, curY, originX + padX + 13.0f + stepTextW, curY + st.measuredH + 2.0f),
+                    m_brush.Get()
+                );
+            }
+            curY += st.measuredH + 4.0f;
+        }
+    }
+
+    if (m_agyWork.hasShowAllBtn || m_agyWork.hasSummaryBtn) {
+        m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.07f));
+        m_d2dContext->DrawLine(
+            D2D1::Point2F(originX + padX, curY + 1.0f),
+            D2D1::Point2F(originX + width - padX, curY + 1.0f),
+            m_brush.Get(), 1.0f
+        );
+
+        auto drawPillToggle = [&](const D2D1_RECT_F& localR, const std::wstring& txt, bool hovered, bool active) {
+            D2D1_RECT_F r = D2D1::RectF(originX + localR.left, originY + localR.top, originX + localR.right, originY + localR.bottom);
+            D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r, 11.0f, 11.0f);
+            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (hovered || active) ? 0.13f : 0.055f));
+            m_d2dContext->FillRoundedRectangle(rr, m_brush.Get());
+            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (hovered || active) ? 0.25f : 0.12f));
+            m_d2dContext->DrawRoundedRectangle(rr, m_brush.Get(), 1.0f);
+            if (m_a2uiCaptionFormat) {
+                m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (hovered || active) ? 0.95f : 0.74f));
+                m_d2dContext->DrawTextW(
+                    txt.c_str(), (UINT32)txt.size(), m_a2uiCaptionFormat.Get(),
+                    D2D1::RectF(r.left + 9.0f, r.top + 3.0f, r.right - 6.0f, r.bottom),
+                    m_brush.Get()
+                );
+            }
+        };
+
+        if (m_agyWork.hasShowAllBtn) {
+            std::wstring lbl = m_agyWork.showAllSteps
+                ? L"Show fewer"
+                : (L"Show all (" + std::to_wstring(totalSteps) + L")");
+            drawPillToggle(m_agyWork.showAllBtnRect, lbl, m_agyWork.hoverShowAllBtn, m_agyWork.showAllSteps);
+        }
+        if (m_agyWork.hasSummaryBtn) {
+            std::wstring lbl = m_agyWork.showSummary ? L"Hide summary \u25B4" : L"Summary \u25BE";
+            drawPillToggle(m_agyWork.summaryBtnRect, lbl, m_agyWork.hoverSummaryBtn, m_agyWork.showSummary);
+        }
+        curY += 32.0f;
+    }
+
+    if (m_agyWork.hasSummaryBtn && m_agyWork.showSummary && m_agyWork.summaryBoxH > 0.5f) {
+        float boxTop = curY + 5.0f;
+        D2D1_RECT_F br = D2D1::RectF(originX + padX, boxTop, originX + width - padX, boxTop + m_agyWork.summaryBoxH);
+        D2D1_ROUNDED_RECT boxRR = D2D1::RoundedRect(br, 10.0f, 10.0f);
+        m_brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.26f));
+        m_d2dContext->FillRoundedRectangle(boxRR, m_brush.Get());
+        m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.09f));
+        m_d2dContext->DrawRoundedRectangle(boxRR, m_brush.Get(), 1.0f);
+        if (m_a2uiCaptionFormat) {
+            std::wstring clipped = m_agyWork.summaryW.size() > 900
+                ? (m_agyWork.summaryW.substr(0, 897) + L"...")
+                : m_agyWork.summaryW;
+            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.86f));
+            m_d2dContext->DrawTextW(
+                clipped.c_str(), (UINT32)clipped.size(), m_a2uiCaptionFormat.Get(),
+                D2D1::RectF(br.left + 9.0f, br.top + 7.0f, br.right - 9.0f, br.bottom - 6.0f),
+                m_brush.Get(),
+                D2D1_DRAW_TEXT_OPTIONS_CLIP
+            );
+        }
+    }
+}
+
+void PillRenderer::drawAgyWarmChip(float originX, float originY, float width, float clipTop, float clipBot) {
+    if (!shouldShowAgyWarmChip()) {
+        m_agyWarm.hasCloseBtn = false;
+        return;
+    }
+    const float chipH = 26.0f;
+    if (originY + chipH < clipTop - 8.0f || originY > clipBot + 8.0f) return;
+    if (!m_d2dContext || !m_brush || !m_a2uiCaptionFormat || !m_dwriteFactory) return;
+
+    std::wstring textW = L"Antigravity warm";
+    if (!m_agyWarm.labelW.empty()) {
+        std::wstring shortLbl = m_agyWarm.labelW.size() > 26
+            ? (m_agyWarm.labelW.substr(0, 23) + L"...")
+            : m_agyWarm.labelW;
+        textW += L" \u00B7 " + shortLbl;
+    }
+
+    float textWMeas = 130.0f;
+    ComPtr<IDWriteTextLayout> tl;
+    if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+            textW.c_str(), (UINT32)textW.size(), m_a2uiCaptionFormat.Get(),
+            std::max(100.0f, width - 64.0f), 24.0f, &tl))) {
+        DWRITE_TEXT_METRICS tm{};
+        if (SUCCEEDED(tl->GetMetrics(&tm))) {
+            textWMeas = std::ceil(tm.widthIncludingTrailingWhitespace);
+        }
+    }
+
+    float chipW = std::min(width, 38.0f + textWMeas + 26.0f);
+    D2D1_RECT_F cr = D2D1::RectF(originX, originY, originX + chipW, originY + chipH);
+    D2D1_ROUNDED_RECT chipRR = D2D1::RoundedRect(cr, 13.0f, 13.0f);
+
+    m_brush->SetColor(D2D1::ColorF(0.06f, 0.72f, 0.50f, 0.10f));
+    m_d2dContext->FillRoundedRectangle(chipRR, m_brush.Get());
+    m_brush->SetColor(D2D1::ColorF(0.20f, 0.83f, 0.60f, 0.30f));
+    m_d2dContext->DrawRoundedRectangle(chipRR, m_brush.Get(), 1.0f);
+
+    float cx = originX + 8.0f;
+    float cy = originY + chipH * 0.5f;
+
+    ID2D1Bitmap* agyBmp = m_icons.resolveConnectorIcon("", "antigravity_work");
+    if (agyBmp) {
+        m_d2dContext->DrawBitmap(
+            agyBmp,
+            D2D1::RectF(cx, cy - 6.5f, cx + 13.0f, cy + 6.5f),
+            0.95f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
+        );
+        cx += 17.0f;
+    }
+
+    // Static emerald warm dot (no blinking)
+    m_brush->SetColor(D2D1::ColorF(0.20f, 0.83f, 0.60f, 0.90f));
+    m_d2dContext->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + 3.0f, cy), 2.8f, 2.8f), m_brush.Get());
+    cx += 11.0f;
+
+    if (tl) {
+        m_brush->SetColor(D2D1::ColorF(0.95f, 0.99f, 0.97f, 0.90f));
+        m_d2dContext->DrawTextLayout(D2D1::Point2F(cx, originY + 4.5f), tl.Get(), m_brush.Get());
+    }
+
+    float btnR = originX + chipW - 5.0f;
+    float btnL = btnR - 17.0f;
+    float btnT = originY + 4.5f;
+    float btnB = btnT + 17.0f;
+    m_agyWarm.closeBtnRect = D2D1::RectF(btnL - originX, btnT - originY, btnR - originX, btnB - originY);
+    m_agyWarm.hasCloseBtn = true;
+
+    D2D1_ELLIPSE closeEl = D2D1::Ellipse(D2D1::Point2F((btnL + btnR) * 0.5f, (btnT + btnB) * 0.5f), 8.0f, 8.0f);
+    m_brush->SetColor(m_agyWarm.hoverCloseBtn
+        ? D2D1::ColorF(0.94f, 0.27f, 0.27f, 0.28f)
+        : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f));
+    m_d2dContext->FillEllipse(closeEl, m_brush.Get());
+
+    float xcx = (btnL + btnR) * 0.5f;
+    float xcy = (btnT + btnB) * 0.5f;
+    m_brush->SetColor(m_agyWarm.hoverCloseBtn
+        ? D2D1::ColorF(1.0f, 0.80f, 0.80f, 0.98f)
+        : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.72f));
+    m_d2dContext->DrawLine(D2D1::Point2F(xcx - 3.0f, xcy - 3.0f), D2D1::Point2F(xcx + 3.0f, xcy + 3.0f), m_brush.Get(), 1.35f);
+    m_d2dContext->DrawLine(D2D1::Point2F(xcx + 3.0f, xcy - 3.0f), D2D1::Point2F(xcx - 3.0f, xcy + 3.0f), m_brush.Get(), 1.35f);
 }
 
 void PillRenderer::rebuildResponseLayout() {
@@ -2021,6 +2583,35 @@ bool PillRenderer::onMouseMove(int clientX, int clientY, CardAction& outCardActi
             if (!m_a2ui.empty()) {
                 hoverChanged |= m_a2ui.onMouseMove(docX, docY - a2uiSectionOffsetY(), makeA2uiResources());
             }
+            if (m_agyWork.active) {
+                float ax = docX;
+                float ay = docY - agyWorkSectionOffsetY();
+                auto inRect = [](const D2D1_RECT_F& r, float x, float y) {
+                    return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+                };
+                bool hStop = m_agyWork.hasStopBtn && inRect(m_agyWork.stopBtnRect, ax, ay);
+                bool hAll  = m_agyWork.hasShowAllBtn && inRect(m_agyWork.showAllBtnRect, ax, ay);
+                bool hSum  = m_agyWork.hasSummaryBtn && inRect(m_agyWork.summaryBtnRect, ax, ay);
+                if (hStop != m_agyWork.hoverStopBtn || hAll != m_agyWork.hoverShowAllBtn || hSum != m_agyWork.hoverSummaryBtn) {
+                    m_agyWork.hoverStopBtn = hStop;
+                    m_agyWork.hoverShowAllBtn = hAll;
+                    m_agyWork.hoverSummaryBtn = hSum;
+                    hoverChanged = true;
+                }
+            }
+            if (shouldShowAgyWarmChip() && m_agyWarm.hasCloseBtn) {
+                float wx = docX;
+                float wy = docY - agyWarmChipOffsetY();
+                bool hClose = (wx >= m_agyWarm.closeBtnRect.left && wx <= m_agyWarm.closeBtnRect.right &&
+                               wy >= m_agyWarm.closeBtnRect.top && wy <= m_agyWarm.closeBtnRect.bottom);
+                if (hClose != m_agyWarm.hoverCloseBtn) {
+                    m_agyWarm.hoverCloseBtn = hClose;
+                    hoverChanged = true;
+                }
+            } else if (m_agyWarm.hoverCloseBtn) {
+                m_agyWarm.hoverCloseBtn = false;
+                hoverChanged = true;
+            }
             if (hoverChanged) {
                 m_responseLayerDirty = true;
                 m_frameDirty = true;
@@ -2033,6 +2624,13 @@ bool PillRenderer::onMouseMove(int clientX, int clientY, CardAction& outCardActi
             }
             if (!m_a2ui.empty()) {
                 hoverChanged |= m_a2ui.onMouseMove(-1000.0f, -1000.0f, makeA2uiResources());
+            }
+            if (m_agyWork.hoverStopBtn || m_agyWork.hoverShowAllBtn || m_agyWork.hoverSummaryBtn || m_agyWarm.hoverCloseBtn) {
+                m_agyWork.hoverStopBtn = false;
+                m_agyWork.hoverShowAllBtn = false;
+                m_agyWork.hoverSummaryBtn = false;
+                m_agyWarm.hoverCloseBtn = false;
+                hoverChanged = true;
             }
             if (hoverChanged) {
                 m_responseLayerDirty = true;
@@ -2091,8 +2689,8 @@ bool PillRenderer::onMouseDown(int clientX, int clientY, std::string& outSubmitt
         }
     }
 
-    // Check dedicated native cards & inline A2UI widget interaction first (outside the floating follow-up command bar)
-    if (m_phase == PillPhase::Responding && (!m_cards.empty() || !m_a2ui.empty())) {
+    // Check dedicated native cards, inline A2UI widgets, Antigravity card & warm chip (outside the floating follow-up command bar)
+    if (m_phase == PillPhase::Responding && (!m_cards.empty() || !m_a2ui.empty() || m_agyWork.active || shouldShowAgyWarmChip())) {
         float offsetX = ((float)m_canvasPhysW - (float)m_lastWinW) * 0.5f;
         float cx = ((float)clientX + offsetX) / m_dpiScale;
         float cy = (float)clientY / m_dpiScale;
@@ -2159,6 +2757,54 @@ bool PillRenderer::onMouseDown(int clientX, int clientY, std::string& outSubmitt
                         return true;
                     }
                     return false;
+                }
+            }
+
+            if (m_agyWork.active) {
+                float ax = docX;
+                float ay = docY - agyWorkSectionOffsetY();
+                auto inRect = [](const D2D1_RECT_F& r, float x, float y) {
+                    return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+                };
+                if (m_agyWork.hasStopBtn && !m_agyWork.stopping && inRect(m_agyWork.stopBtnRect, ax, ay)) {
+                    m_agyWork.stopping = true;
+                    relayoutAgyWorkCard(kResponsePillW - kResponseSidePad * 2.0f);
+                    updateResponseMetrics();
+                    outCardAction.kind = CardAction::Kind::AgyStopTask;
+                    outCardAction.text = m_agyWork.jobId;
+                    return true;
+                }
+                if (m_agyWork.hasShowAllBtn && inRect(m_agyWork.showAllBtnRect, ax, ay)) {
+                    m_agyWork.showAllSteps = !m_agyWork.showAllSteps;
+                    relayoutAgyWorkCard(kResponsePillW - kResponseSidePad * 2.0f);
+                    updateResponseMetrics();
+                    float viewportH = std::clamp(totalResponseDocH(), kResponseMinViewportH, kResponseMaxViewportH);
+                    m_pillH.target = kResponseTopPad + viewportH + kResponseBottomPad;
+                    return false;
+                }
+                if (m_agyWork.hasSummaryBtn && inRect(m_agyWork.summaryBtnRect, ax, ay)) {
+                    m_agyWork.showSummary = !m_agyWork.showSummary;
+                    relayoutAgyWorkCard(kResponsePillW - kResponseSidePad * 2.0f);
+                    updateResponseMetrics();
+                    float viewportH = std::clamp(totalResponseDocH(), kResponseMinViewportH, kResponseMaxViewportH);
+                    m_pillH.target = kResponseTopPad + viewportH + kResponseBottomPad;
+                    return false;
+                }
+            }
+
+            if (shouldShowAgyWarmChip() && m_agyWarm.hasCloseBtn) {
+                float wx = docX;
+                float wy = docY - agyWarmChipOffsetY();
+                if (wx >= m_agyWarm.closeBtnRect.left && wx <= m_agyWarm.closeBtnRect.right &&
+                    wy >= m_agyWarm.closeBtnRect.top && wy <= m_agyWarm.closeBtnRect.bottom) {
+                    m_agyWarm.warm = false;
+                    m_agyWarm.hoverCloseBtn = false;
+                    m_agyWarm.hasCloseBtn = false;
+                    updateResponseMetrics();
+                    float viewportH = std::clamp(totalResponseDocH(), kResponseMinViewportH, kResponseMaxViewportH);
+                    m_pillH.target = kResponseTopPad + viewportH + kResponseBottomPad;
+                    outCardAction.kind = CardAction::Kind::AgyCloseSession;
+                    return true;
                 }
             }
         } else {
@@ -2557,6 +3203,24 @@ void PillRenderer::renderResponseAndFloatingGlass(float pillW, float pillH, floa
                     clipTop,
                     clipBot,
                     m_elapsedTime
+                );
+            }
+            if (m_agyWork.active) {
+                drawAgyWorkCard(
+                    pillLeft + kResponseSidePad,
+                    viewportTop - m_responseScrollY + agyWorkSectionOffsetY(),
+                    kResponsePillW - kResponseSidePad * 2.0f,
+                    clipTop,
+                    clipBot
+                );
+            }
+            if (shouldShowAgyWarmChip()) {
+                drawAgyWarmChip(
+                    pillLeft + kResponseSidePad,
+                    viewportTop - m_responseScrollY + agyWarmChipOffsetY(),
+                    kResponsePillW - kResponseSidePad * 2.0f,
+                    clipTop,
+                    clipBot
                 );
             }
             m_d2dContext->PopAxisAlignedClip();

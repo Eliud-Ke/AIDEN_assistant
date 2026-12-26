@@ -960,6 +960,9 @@ async def handle_connection(websocket: Any):
             work_snap = tools_antigravity.get_active_work_ui_snapshot()
             if work_snap:
                 await websocket.send(json.dumps(work_snap))
+            warm_snap = tools_antigravity.get_warm_session_ui_snapshot()
+            if warm_snap:
+                await websocket.send(json.dumps(warm_snap))
         except Exception:
             pass
 
@@ -1160,6 +1163,22 @@ async def handle_connection(websocket: Any):
                 threading.Thread(
                     target=_run_agy_stop,
                     args=(job_id,),
+                    daemon=True,
+                ).start()
+
+            elif msg_type == "agy_close_session":
+                def _run_agy_close_session():
+                    try:
+                        try:
+                            import tools_antigravity
+                        except ImportError:
+                            from backend import tools_antigravity  # type: ignore
+                        res_msg = tools_antigravity.agy_close_warm_session()
+                        print(f"💤 [WS BRIDGE] Closed warm Antigravity session: {res_msg}")
+                    except Exception as close_err:
+                        print(f"⚠️ [WS BRIDGE] Close warm session error: {close_err}")
+                threading.Thread(
+                    target=_run_agy_close_session,
                     daemon=True,
                 ).start()
 

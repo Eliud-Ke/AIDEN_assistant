@@ -71,6 +71,7 @@ struct WsIncomingEvent {
     std::string surfaceJson;// raw JSON object for a2ui_surface
     std::string cardType;   // dedicated native card type for ui_card
     std::string cardJson;   // raw JSON object for ui_card
+    std::string rawJson;    // raw JSON payload for agy_* events
     std::string status;     // live_status: connecting | listening | stopped | error
     float userLevel = 0.0f; // live_audio_level: user mic RMS [0..1]
     float aiLevel = 0.0f;   // live_audio_level: AI speaker RMS [0..1]

@@ -38,11 +38,15 @@ export const AntigravityWorkCard: React.FC<AntigravityWorkCardProps> = ({
 }) => {
   const [isDismissing, setIsDismissing] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
+  const [showAllSteps, setShowAllSteps] = useState(false);
+  const [showSummary, setShowSummary] = useState(false);
   const dismissTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setIsDismissing(false);
     setIsStopping(false);
+    setShowAllSteps(false);
+    setShowSummary(false);
   }, [job.jobId]);
 
   useEffect(() => {
@@ -70,10 +74,14 @@ export const AntigravityWorkCard: React.FC<AntigravityWorkCardProps> = ({
     onStop(job.jobId);
   };
 
-  const visibleSteps = (job.steps || []).slice(-4);
+  const allSteps = job.steps || [];
+  const hasMoreSteps = allSteps.length > 4;
+  const visibleSteps = showAllSteps ? allSteps : allSteps.slice(-4);
   const isRunning = job.status === "running";
   const isCompleted = job.status === "completed";
   const isFailed = job.status === "failed";
+  const cleanSummary = (job.summary || "").trim();
+  const hasSummary = !isRunning && cleanSummary.length > 0;
 
   const statusTitle = isRunning
     ? isStopping
@@ -189,7 +197,7 @@ export const AntigravityWorkCard: React.FC<AntigravityWorkCardProps> = ({
         </div>
 
         {visibleSteps.length > 0 && (
-          <div className="agy-inline-steps">
+          <div className={`agy-inline-steps ${showAllSteps ? "is-expanded" : ""}`}>
             {visibleSteps.map((step, idx) => {
               const isActive = isRunning && step.status === "active";
               return (
@@ -204,6 +212,41 @@ export const AntigravityWorkCard: React.FC<AntigravityWorkCardProps> = ({
                 </div>
               );
             })}
+          </div>
+        )}
+
+        {(hasMoreSteps || hasSummary) && (
+          <div className="agy-inline-footer-actions">
+            {hasMoreSteps && (
+              <button
+                type="button"
+                className="agy-inline-toggle-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowAllSteps((v) => !v);
+                }}
+              >
+                {showAllSteps ? "Show fewer" : `Show all (${allSteps.length})`}
+              </button>
+            )}
+            {hasSummary && (
+              <button
+                type="button"
+                className={`agy-inline-toggle-btn ${showSummary ? "is-open" : ""}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowSummary((v) => !v);
+                }}
+              >
+                {showSummary ? "Hide summary ▴" : "Summary ▾"}
+              </button>
+            )}
+          </div>
+        )}
+
+        {hasSummary && showSummary && (
+          <div className="agy-inline-summary-box">
+            {cleanSummary}
           </div>
         )}
       </div>

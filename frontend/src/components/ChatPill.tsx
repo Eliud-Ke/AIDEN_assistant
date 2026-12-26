@@ -225,11 +225,13 @@ interface ChatPillProps {
   agyPlanJob?: AgyPlanJobState | null;
   onStopAgyPlan?: (planId: string) => void;
   agyWorkJob?: AgyWorkJobState | null;
+  agyWarmSession?: { cwd: string; label: string } | null;
   agyDoneSeq?: number;
   agyFailedSeq?: number;
   proactiveTurnKind?: string | null;
   onDismissAgyCard?: (jobId: string) => void;
   onStopAgyTask?: (jobId: string) => void;
+  onCloseAgySession?: () => void;
   fileAgentJob?: FileAgentJobState | null;
   onStopFileAgent?: (jobId: string) => void;
   onOpenFilePath?: (path: string, mode: "open" | "reveal") => void;
@@ -1237,11 +1239,13 @@ export const ChatPill: React.FC<ChatPillProps> = ({
   agyPlanJob = null,
   onStopAgyPlan,
   agyWorkJob = null,
+  agyWarmSession = null,
   agyDoneSeq: _agyDoneSeq = 0,
   agyFailedSeq: _agyFailedSeq = 0,
   proactiveTurnKind = null,
   onDismissAgyCard,
   onStopAgyTask,
+  onCloseAgySession,
   fileAgentJob = null,
   onStopFileAgent,
   onOpenFilePath,
@@ -4087,6 +4091,40 @@ export const ChatPill: React.FC<ChatPillProps> = ({
                   </button>
                 </div>
 
+                {agyWarmSession && !isAgyRunning && !agyPlanJob && (
+                  <div className="agy-warm-bar-row">
+                    <div
+                      className="agy-warm-input-chip"
+                      title={`Antigravity warm in ${agyWarmSession.cwd || "workspace"} — ready for follow-ups`}
+                    >
+                      <img
+                        src="/icons/antigravity.png"
+                        alt="Antigravity"
+                        className="agy-warm-chip-icon"
+                      />
+                      <span className="agy-warm-chip-dot" aria-hidden="true" />
+                      <span className="agy-warm-chip-title">Antigravity warm</span>
+                      {agyWarmSession.label && (
+                        <span className="agy-warm-chip-dir">· {agyWarmSession.label}</span>
+                      )}
+                      {onCloseAgySession && (
+                        <button
+                          type="button"
+                          className="agy-warm-chip-close"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCloseAgySession();
+                          }}
+                          title="Shut down warm Antigravity worker"
+                          aria-label="Shut down warm Antigravity worker"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 <div className={`siri-apple-command-bar ${isPlusTrayOpen ? "tray-open" : ""}`}>
                   {/* Animated spacer reserving [+] slot; collapses smoothly to 0px so Ask Aiden stretches left */}
                   <div className="plus-slot-spacer" aria-hidden="true" />
@@ -4420,6 +4458,7 @@ export const ChatPillWindow: React.FC = () => {
   const hideTimerRef = useRef<number | null>(null);
   const [agyPlanJob, setAgyPlanJob] = useState<AgyPlanJobState | null>(null);
   const [agyWorkJob, setAgyWorkJob] = useState<AgyWorkJobState | null>(null);
+  const [agyWarmSession, setAgyWarmSession] = useState<{ cwd: string; label: string } | null>(null);
   const [agyDoneSeq, setAgyDoneSeq] = useState(0);
   const [agyFailedSeq, setAgyFailedSeq] = useState(0);
   const [proactiveTurnKind, setProactiveTurnKind] = useState<string | null>(null);
@@ -5466,6 +5505,15 @@ export const ChatPillWindow: React.FC = () => {
               const jid = String(data.job_id || "");
               pendingAgyAnchorJobIdRef.current = null;
               setAgyWorkJob((prev) => (!jid || !prev || prev.jobId === jid ? null : prev));
+            } else if (msgType === "agy_session_warm") {
+              if (data.warm) {
+                setAgyWarmSession({
+                  cwd: String(data.cwd || ""),
+                  label: String(data.label || "workspace"),
+                });
+              } else {
+                setAgyWarmSession(null);
+              }
             } else if (msgType === "browser_open") {
               const targetUrl = String(data.url || "").trim();
               if (targetUrl) {
@@ -5671,6 +5719,17 @@ export const ChatPillWindow: React.FC = () => {
     }
   }, []);
 
+  const handleCloseAgySession = useCallback(() => {
+    setAgyWarmSession(null);
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: "agy_close_session",
+        })
+      );
+    }
+  }, []);
+
   const handleStopFileAgent = useCallback((jobId: string) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(
@@ -5752,11 +5811,13 @@ export const ChatPillWindow: React.FC = () => {
         agyPlanJob={agyPlanJob}
         onStopAgyPlan={handleStopAgyPlan}
         agyWorkJob={agyWorkJob}
+        agyWarmSession={agyWarmSession}
         agyDoneSeq={agyDoneSeq}
         agyFailedSeq={agyFailedSeq}
         proactiveTurnKind={proactiveTurnKind}
         onDismissAgyCard={handleDismissAgyCard}
         onStopAgyTask={handleStopAgyTask}
+        onCloseAgySession={handleCloseAgySession}
         fileAgentJob={fileAgentJob}
         onStopFileAgent={handleStopFileAgent}
         onOpenFilePath={handleOpenFilePath}
