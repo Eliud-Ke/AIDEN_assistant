@@ -68,8 +68,12 @@ public:
     bool onKeyDown(WPARAM vk, const A2UIResources& res);
 
     bool hasFocusedTextField() const { return !m_focusedFieldKey.empty(); }
-    void clearFocus() { m_focusedFieldKey.clear(); }
+    void clearFocus() { m_focusedFieldKey.clear(); m_focusedSelectAll = false; }
     bool isDraggingSlider() const { return m_draggingSliderIdx >= 0; }
+    bool isHoveringInteractive() const {
+        return m_hoverHitIdx >= 0 && m_hoverHitIdx < (int)m_hits.size() &&
+               m_hits[m_hoverHitIdx].kind != HitControl::Kind::TextField;
+    }
     float totalHeight() const { return m_totalHeight; }
 
 private:
@@ -101,7 +105,9 @@ private:
         std::string resolvedLabel;
         std::string resolvedTone;
         bool lockOnClick = false;
+        bool resetOnClick = false;
         bool disabled = false;
+        mini_json::Value setPatch;
         double sliderMin = 0.0;
         double sliderMax = 100.0;
         double sliderStep = 1.0;
@@ -113,11 +119,14 @@ private:
         std::string surfaceId;
         std::string rootId = "root";
         std::map<std::string, NodeDef> nodes;
+        mini_json::Value initialDataModel = mini_json::Value::makeObject();
         mini_json::Value dataModel = mini_json::Value::makeObject();
         mini_json::Value resolvedModel = mini_json::Value::makeObject();
         std::map<std::string, ComputedSpec> computed;
         std::map<std::string, std::string> buttonResolvedLabel;
         std::map<std::string, std::string> buttonResolvedTone;
+        std::map<std::string, D2D1_RECT_F> nodeRects;
+        bool hasConditionalNodes = false;
         float y = 0.0f;
         float height = 0.0f;
     };
@@ -125,8 +134,10 @@ private:
     // Data model & formula helpers
     static const mini_json::Value* getPointer(const mini_json::Value& root, const std::string& ptr);
     static void setPointer(mini_json::Value& root, const std::string& ptr, const mini_json::Value& val);
+    static void applySetPatch(mini_json::Value& dataModel, const mini_json::Value& patch);
     static void recomputeSurface(Surface& surf);
     static double evalFormula(const std::string& expr, const mini_json::Value& data);
+    static bool isNodeVisible(const Surface& surf, const NodeDef& nd);
     static std::string resolveStringProp(const Surface& surf, const mini_json::Value& props, const std::string& key, const std::string& def = "");
     static double resolveNumberProp(const Surface& surf, const mini_json::Value& props, const std::string& key, double def = 0.0);
     static bool resolveBoolProp(const Surface& surf, const mini_json::Value& props, const std::string& key, bool def = false);
@@ -142,7 +153,7 @@ private:
 
     void layoutAndCollectHits(
         int surfIdx,
-        const Surface& surf,
+        Surface& surf,
         const std::string& nodeId,
         float x,
         float y,
@@ -156,9 +167,8 @@ private:
         int surfIdx,
         const Surface& surf,
         const std::string& nodeId,
-        float x,
-        float y,
-        float w,
+        float originX,
+        float surfTopY,
         const A2UIResources& res,
         float elapsedTime,
         int depth
@@ -176,4 +186,5 @@ private:
     std::string m_focusedFieldKey; // "surfIdx:nodeId"
     int m_focusedSurfaceIdx = -1;
     std::string m_focusedBindPath;
+    bool m_focusedSelectAll = false;
 };

@@ -1630,7 +1630,11 @@ bool PillRenderer::onChar(wchar_t ch) {
 
     // Route typing into focused inline A2UI TextField first
     if (m_phase == PillPhase::Responding && m_a2ui.hasFocusedTextField()) {
+        float prevH = m_a2ui.totalHeight();
         if (m_a2ui.onChar(ch, makeA2uiResources())) {
+            if (std::fabs(m_a2ui.totalHeight() - prevH) > 0.5f) {
+                updateResponseMetrics();
+            }
             m_responseLayerDirty = true;
             m_frameDirty = true;
             return true;
@@ -1731,7 +1735,11 @@ bool PillRenderer::onKeyDown(WPARAM vk, std::string& outSubmittedCommand) {
     }
 
     if (m_phase == PillPhase::Responding && m_a2ui.hasFocusedTextField()) {
+        float prevH = m_a2ui.totalHeight();
         if (m_a2ui.onKeyDown(vk, makeA2uiResources())) {
+            if (std::fabs(m_a2ui.totalHeight() - prevH) > 0.5f) {
+                updateResponseMetrics();
+            }
             m_responseLayerDirty = true;
             m_frameDirty = true;
             return false;
@@ -1987,7 +1995,11 @@ bool PillRenderer::onMouseMove(int clientX, int clientY, CardAction& outCardActi
         if (m_a2ui.isDraggingSlider()) {
             float docX = cx - (pillLeft + kResponseSidePad);
             float docY = cy - (pillTop + kResponseTopPad) + m_responseScrollY;
+            float prevH = m_a2ui.totalHeight();
             m_a2ui.onMouseMove(docX, docY - a2uiSectionOffsetY(), makeA2uiResources());
+            if (std::fabs(m_a2ui.totalHeight() - prevH) > 0.5f) {
+                updateResponseMetrics();
+            }
             m_responseLayerDirty = true;
             m_frameDirty = true;
             return false;

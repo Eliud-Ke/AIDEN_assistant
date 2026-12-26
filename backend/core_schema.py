@@ -469,7 +469,7 @@ CORE_TOOLS_SCHEMA = [
                             "Components: Card(*ch, gap?), Column(*ch, gap?), Row(*ch, gap?, spread?, stretch?), "
                             "Text(text, variant='title'|'subtitle'|'body'|'caption'|'mono'), "
                             "Badge(text, tone='emerald'|'amber'|'rose'|'sky'), Divider(), "
-                            "Button(label, variant='primary'|'emerald'|'danger'|'ghost', actionId?, copyText?, clientPrefill?, lockOnClick?, resolvedLabel?, resolvedTone?, disableWhen?), "
+                            "Button(label, variant='primary'|'emerald'|'danger'|'ghost', reset?, set?, copyText?, clientPrefill?, actionId?, lockOnClick?, resolvedLabel?, resolvedTone?, disableWhen?), "
                             "TextField(label, bind, placeholder?, disableWhen?), "
                             "CheckBox(label, bind, strike=true), "
                             "ChoiceChips(label, bind, options[], actionId?), "
@@ -478,11 +478,14 @@ CORE_TOOLS_SCHEMA = [
                             "Metric(label, value, sub?), "
                             "Progress(label, value, tone?), "
                             "ListItem(left, right, tone?). "
+                            "Any node supports visibleWhen='/key' or visibleWhen=\"ans=='B'\". "
+                            "IMPORTANT for local buttons: use reset=true for Reset buttons and set={'*':true} or set={'/show':true} for Check All / Reveal Answer / presets (0ms local, NEVER use actionId for local UI state!). Only use actionId when AIDEN must run a backend action. "
                             "Bind reactive values with '{{key}}' in strings. "
                             "Example: Card(Row(Text('Bill Split','title'),Badge('{{tip}}%','sky'),spread=true),"
                             "Slider('Bill','/bill',20,500,5,prefix='$'),"
                             "ChoiceChips('Tip','/tip',['10','15','18','20']),"
-                            "Row(Metric('Each','{{each}}'),Metric('Total','{{total}}')))"
+                            "Row(Metric('Each','{{each}}'),Metric('Total','{{total}}')),"
+                            "Button('Reset','ghost',reset=true))"
                         ),
                     },
                     "data_model": {
@@ -494,8 +497,8 @@ CORE_TOOLS_SCHEMA = [
                         "description": (
                             "Optional safe local 60fps formulas recomputed whenever data_model changes. "
                             "Map key -> expr string or {expr, prefix?, suffix?, decimals?}. "
-                            "Supports +-*/%(), round(x,d), floor, ceil, abs, min, max, pow, clamp, countTrue('prefix'), pctTrue('prefix'). "
-                            "Example: {'each': {'expr': '(bill*(1+tip/100))/people', 'prefix': '$', 'decimals': 2}}."
+                            "Supports +-*/%(), ==, !=, <, <=, >, >=, &&, ||, !, if(cond,a,b) (numbers OR strings!), len(s), round(x,d), floor, ceil, abs, min, max, pow, clamp, countTrue('prefix'), pctTrue('prefix'). "
+                            "Example: {'each': {'expr': '(bill*(1+tip/100))/people', 'prefix': '$', 'decimals': 2}, 'msg': \"if(tip>=20,'Generous!','Standard')\"}"
                         ),
                     },
                     "surface_id": {

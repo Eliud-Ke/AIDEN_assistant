@@ -49,7 +49,10 @@ public:
     void returnToListeningPill();
     bool consumeLiveToggle(bool& outWantLive);
     bool isLiveMode() const { return m_liveMode; }
-    bool wantsHandCursor() const { return m_hoverLiveBtn || m_hoverBottomGlow; }
+    bool wantsHandCursor() const {
+        return m_hoverLiveBtn || m_hoverBottomGlow ||
+               m_cards.isHoveringInteractive() || m_a2ui.isHoveringInteractive();
+    }
 
     // Input handling (returns true if command/action should be dispatched via WS)
     bool onChar(wchar_t ch);
