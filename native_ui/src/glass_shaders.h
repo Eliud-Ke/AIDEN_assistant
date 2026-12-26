@@ -276,7 +276,9 @@ cbuffer ResponseCompParams : register(b0) {
     float  gRcViewportTop;
     float  gRcViewportBottom;
     float  gRcHasBackdrop;
-    float  gRcPad;
+    float  gRcReveal;       // Eased top-down blur curtain progress [0..1]
+    float  gRcRevealSpan;   // Final target viewport height in physical px
+    float3 gRcPad3;
 };
 
 float calcRcOuterSDF(float2 px) {
@@ -309,9 +311,28 @@ float4 PS_ResponseComposite(VSOut input) : SV_Target {
     float blurToSharp = smoothstep(0.10, 0.90, edgeT);
     float edgeFade    = smoothstep(0.0, 0.65, edgeT);
 
-    float4 sharpTxt = gRcResponseSharp.Sample(gSampler, input.uv);
-    float4 blurTxt  = gRcResponseBlur.Sample(gSampler, input.uv);
-    float4 textCol  = lerp(blurTxt, sharpTxt, blurToSharp) * (edgeFade * gRcRespAlpha);
+    // 2. Top-Down Blur-to-Sharp Curtain Reveal (reuses existing offscreen layer + Kawase/Gaussian blur)
+    float2 sampleUV = input.uv;
+    float  revealMask = 1.0;
+    if (gRcReveal < 0.999) {
+        float spanH = max(gRcRevealSpan, max(gRcViewportBottom - gRcViewportTop, 40.0 * gRcDpiScale));
+        float yNorm = saturate((px.y - gRcViewportTop) / spanH);
+
+        // Curtain head sweeps -0.28 -> +1.52: fully hidden at 0.0, 100% sharp & settled at 1.0
+        float head = -0.28 + gRcReveal * 1.80;
+        revealMask = 1.0 - smoothstep(head - 0.28, head + 0.04, yNorm);
+
+        // Unblur & upward settle trail distinctly behind alpha so lines appear soft, rise 15 DIP, then lock sharp
+        float rowSharp = 1.0 - smoothstep(head - 0.46, head - 0.04, yNorm);
+        blurToSharp = min(blurToSharp, rowSharp * rowSharp);
+
+        float liftPx = (1.0 - rowSharp) * 15.0 * gRcDpiScale;
+        sampleUV.y = clamp(input.uv.y - liftPx / max(gRcCanvasSize.y, 1.0), 0.0, 1.0);
+    }
+
+    float4 sharpTxt = gRcResponseSharp.Sample(gSampler, sampleUV);
+    float4 blurTxt  = gRcResponseBlur.Sample(gSampler, sampleUV);
+    float4 textCol  = lerp(blurTxt, sharpTxt, blurToSharp) * (edgeFade * revealMask * gRcRespAlpha);
     return textCol * outerMask;
 }
 

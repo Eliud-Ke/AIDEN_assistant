@@ -334,6 +334,8 @@ private:
     SpringFloat m_responseFade;
     SpringFloat m_followupDeploy;
     SpringFloat m_liveBlend;
+    float m_responseReveal = 1.0f;
+    bool m_responseRevealBlurActive = false;
     float m_prevRenderedPillW = 0.0f;
     float m_prevRenderedPillH = 0.0f;
 

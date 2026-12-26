@@ -53,9 +53,11 @@ struct ResponseCompCB {
     float viewportTop;
     float viewportBottom;
     float hasBackdrop;
-    float pad;
+    float reveal;
+    float revealSpan;
+    float pad3[3];
 };
-static_assert(sizeof(ResponseCompCB) == 80, "ResponseCompCB must be 80 bytes");
+static_assert(sizeof(ResponseCompCB) == 96, "ResponseCompCB must be 96 bytes");
 
 struct alignas(16) LiveGlowCB {
     float canvasSize[2];
@@ -97,7 +99,21 @@ constexpr float kFollowupMaxPillH = 156.0f;
 constexpr float kInternalPillSidePad = 14.0f;
 constexpr float kInternalPillTopGap = 10.0f;
 constexpr float kInternalPillBottomPad = 12.0f;
+constexpr float kResponseRevealDurationSec = 0.56f;
 constexpr float kAnchorTopFraction = 0.243f; // Upper-quarter anchor matching reference window top edge
+
+inline float smoothstep01(float edge0, float edge1, float x) {
+    float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+// Smooth curtain progression with a brief ~56ms cushion so the glass pill opens
+// before the blurred wave glides top -> bottom across the open surface.
+inline float evalRevealProgress(float rawT) {
+    float u = std::clamp((rawT - 0.10f) / 0.90f, 0.0f, 1.0f);
+    float s = u * u * (3.0f - 2.0f * u);
+    return 0.50f * u + 0.50f * s;
+}
 
 float getDpiScaleForMonitor(HMONITOR monitor) {
     UINT dpiX = 96, dpiY = 96;
@@ -164,6 +180,7 @@ bool PillRenderer::init(HWND hwnd) {
     m_opacity.snap(0.0f);
     m_thinkingBlend.snap(0.0f);
     m_responseFade.snap(0.0f);
+    m_responseReveal = 1.0f;
     m_followupDeploy.snap(0.0f);
     m_liveBlend.snap(0.0f);
     m_liveMode = false;
@@ -1054,6 +1071,7 @@ void PillRenderer::hidePillWindow() {
     m_opacity.snap(0.0f);
     m_thinkingBlend.snap(0.0f);
     m_responseFade.snap(0.0f);
+    m_responseReveal = 1.0f;
     m_followupDeploy.snap(0.0f);
     m_liveBlend.snap(0.0f);
     m_liveMode = false;
@@ -1207,7 +1225,8 @@ void PillRenderer::revealBufferedResponse() {
 
     m_phase = PillPhase::Responding;
     m_thinkingBlend.target = 0.0f;
-    m_responseFade.target = 1.0f;
+    m_responseFade.snap(1.0f);
+    m_responseReveal = 0.0f;
     m_hoverFollowupZone = false;
     m_followupTypingOpen = false;
     m_followupDeploy.snap(0.0f);
@@ -2409,10 +2428,13 @@ void PillRenderer::renderResponseAndFloatingGlass(float pillW, float pillH, floa
                        (std::fabs(m_responseScrollY - m_cachedRespScrollY) > 0.15f);
     bool animCardTick = m_cards.hasAnimatedCard(m_elapsedTime) &&
                         ((m_lastAnimCardRedrawTime < 0.0f) || ((m_elapsedTime - m_lastAnimCardRedrawTime) >= 0.20f));
-    bool needRedrawLayer = m_responseLayerDirty || geomChanged || m_isStreaming || animCardTick;
+    bool revealBlurMode = (m_responseReveal < 0.999f);
+    bool revealBlurTransition = (revealBlurMode != m_responseRevealBlurActive);
+    bool needRedrawLayer = m_responseLayerDirty || geomChanged || m_isStreaming || animCardTick || revealBlurTransition;
 
     if (needRedrawLayer) {
         m_responseLayerDirty = false;
+        m_responseRevealBlurActive = revealBlurMode;
         m_cachedRespPillW = pillW;
         m_cachedRespPillH = pillH;
         m_cachedRespScrollY = m_responseScrollY;
@@ -2472,9 +2494,10 @@ void PillRenderer::renderResponseAndFloatingGlass(float pillW, float pillH, floa
         m_d2dContext->EndDraw();
         m_d2dContext->SetTarget(m_d2dTargetBitmap.Get());
 
-        // 2. Scissored 2-pass Gaussian edge-fade blur strictly over the top/bottom fade strips
-        //    (PS_ResponseComposite only reads m_responseBlurOut in [vpTop-13..vpTop+2] and [vpBot-2..vpBot+11])
-        auto blurPassStrips = [&](ID3D11ShaderResourceView* srcSRV, BlurTarget& dst, ID3D11PixelShader* ps, float offset,
+        // 2. Scissored blur of offscreen response layer:
+        //    - During top-down reveal: 1/2 -> 1/4 -> 1/2 Kawase + 1.35x Gaussian for lush ~12 DIP defocus
+        //    - Steady state: tight 2-pass Gaussian strictly over top/bottom viewport fade strips
+        auto blurPassStrips = [&](ID3D11ShaderResourceView* srcSRV, UINT srcW, UINT srcH, BlurTarget& dst, ID3D11PixelShader* ps, float offset,
                                   const D3D11_RECT& sc0, const D3D11_RECT& sc1, bool merged) {
             D3D11_VIEWPORT vp{};
             vp.Width = (float)dst.width;
@@ -2492,8 +2515,8 @@ void PillRenderer::renderResponseAndFloatingGlass(float pillW, float pillH, floa
             D3D11_MAPPED_SUBRESOURCE mapped{};
             if (SUCCEEDED(m_d3dContext->Map(m_cbBlur.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
                 auto* cb = static_cast<BlurCB*>(mapped.pData);
-                cb->texelSize[0] = 1.0f / (float)dst.width;
-                cb->texelSize[1] = 1.0f / (float)dst.height;
+                cb->texelSize[0] = 1.0f / (float)std::max(1u, srcW);
+                cb->texelSize[1] = 1.0f / (float)std::max(1u, srcH);
                 cb->offset = offset;
                 cb->pad = 0.0f;
                 m_d3dContext->Unmap(m_cbBlur.Get(), 0);
@@ -2544,14 +2567,36 @@ void PillRenderer::renderResponseAndFloatingGlass(float pillW, float pillH, floa
         int botBandT = (int)std::floor((viewportBottom - 2.0f) * m_dpiScale / 2.0f) - 2;
         int botBandB = (int)std::ceil((viewportBottom + 11.0f) * m_dpiScale / 2.0f) + 2;
 
-        // Pass 1 (H) includes +/-10 half-res vertical margin for Pass 2's 13-tap vertical Gaussian reach
-        D3D11_RECT topH = { scL, std::clamp(topBandT - 10, 0, hh), scR, std::clamp(topBandB + 10, 0, hh) };
-        D3D11_RECT botH = { scL, std::clamp(botBandT - 10, 0, hh), scR, std::clamp(botBandB + 10, 0, hh) };
-        D3D11_RECT topV = { scL, std::clamp(topBandT, 0, hh), scR, std::clamp(topBandB, 0, hh) };
-        D3D11_RECT botV = { scL, std::clamp(botBandT, 0, hh), scR, std::clamp(botBandB, 0, hh) };
+        if (revealBlurMode && m_psBackdropKawaseDown && m_psBackdropKawaseUp) {
+            // Cascading clean margins so m_blurHalf / m_blurQuarter never bleed stale desktop backdrop pixels
+            int qw = (int)m_blurQuarter.width;
+            int qh = (int)m_blurQuarter.height;
+            D3D11_RECT scHalf1 = { std::clamp(scL - 22, 0, hw), std::clamp(topBandT - 22, 0, hh),
+                                   std::clamp(scR + 22, 0, hw), std::clamp(botBandB + 22, 0, hh) };
+            D3D11_RECT scQuar  = { std::clamp(scL / 2 - 10, 0, qw), std::clamp(topBandT / 2 - 10, 0, qh),
+                                   std::clamp((scR + 1) / 2 + 10, 0, qw), std::clamp((botBandB + 1) / 2 + 10, 0, qh) };
+            D3D11_RECT scUp    = { std::clamp(scL - 14, 0, hw), std::clamp(topBandT - 14, 0, hh),
+                                   std::clamp(scR + 14, 0, hw), std::clamp(botBandB + 14, 0, hh) };
+            D3D11_RECT scGausH = { std::clamp(scL - 4,  0, hw), std::clamp(topBandT - 12, 0, hh),
+                                   std::clamp(scR + 4,  0, hw), std::clamp(botBandB + 12, 0, hh) };
+            D3D11_RECT scGausV = { std::clamp(scL,      0, hw), std::clamp(topBandT - 4,  0, hh),
+                                   std::clamp(scR,      0, hw), std::clamp(botBandB + 4,  0, hh) };
 
-        blurPassStrips(m_responseLayerSRV.Get(), m_blurHalf, m_psKawaseDown.Get(), 1.00f, topH, botH, topH.bottom >= botH.top);
-        blurPassStrips(m_blurHalf.srv.Get(), m_responseBlurOut, m_psKawaseUp.Get(), 1.00f, topV, botV, topV.bottom >= botV.top);
+            blurPassStrips(m_responseLayerSRV.Get(), m_canvasPhysW, m_canvasPhysH, m_blurHalf, m_psBackdropKawaseDown.Get(), 1.60f, scHalf1, scHalf1, true);
+            blurPassStrips(m_blurHalf.srv.Get(), m_blurHalf.width, m_blurHalf.height, m_blurQuarter, m_psBackdropKawaseDown.Get(), 1.60f, scQuar, scQuar, true);
+            blurPassStrips(m_blurQuarter.srv.Get(), m_blurQuarter.width, m_blurQuarter.height, m_responseBlurOut, m_psBackdropKawaseUp.Get(), 1.60f, scUp, scUp, true);
+            blurPassStrips(m_responseBlurOut.srv.Get(), m_responseBlurOut.width, m_responseBlurOut.height, m_blurHalf, m_psKawaseDown.Get(), 1.35f, scGausH, scGausH, true);
+            blurPassStrips(m_blurHalf.srv.Get(), m_blurHalf.width, m_blurHalf.height, m_responseBlurOut, m_psKawaseUp.Get(), 1.35f, scGausV, scGausV, true);
+        } else {
+            // Pass 1 (H) includes +/-10 half-res vertical margin for Pass 2's 13-tap vertical Gaussian reach
+            D3D11_RECT topH = { scL, std::clamp(topBandT - 10, 0, hh), scR, std::clamp(topBandB + 10, 0, hh) };
+            D3D11_RECT botH = { scL, std::clamp(botBandT - 10, 0, hh), scR, std::clamp(botBandB + 10, 0, hh) };
+            D3D11_RECT topV = { scL, std::clamp(topBandT, 0, hh), scR, std::clamp(topBandB, 0, hh) };
+            D3D11_RECT botV = { scL, std::clamp(botBandT, 0, hh), scR, std::clamp(botBandB, 0, hh) };
+
+            blurPassStrips(m_responseLayerSRV.Get(), m_blurHalf.width, m_blurHalf.height, m_blurHalf, m_psKawaseDown.Get(), 1.00f, topH, botH, topH.bottom >= botH.top);
+            blurPassStrips(m_blurHalf.srv.Get(), m_blurHalf.width, m_blurHalf.height, m_responseBlurOut, m_psKawaseUp.Get(), 1.00f, topV, botV, topV.bottom >= botV.top);
+        }
     }
     // Keep desktop blur clean inside m_blurOut (it wasn't overwritten; only m_blurHalf was used as scratch)
 
@@ -2598,7 +2643,9 @@ void PillRenderer::renderResponseAndFloatingGlass(float pillW, float pillH, floa
         cb->viewportTop = viewportTop * m_dpiScale;
         cb->viewportBottom = viewportBottom * m_dpiScale;
         cb->hasBackdrop = m_capture.hasValidFrame() ? 1.0f : 0.0f;
-        cb->pad = 0.0f;
+        cb->reveal = evalRevealProgress(m_responseReveal);
+        cb->revealSpan = std::clamp(totalResponseDocH(), kResponseMinViewportH, kResponseMaxViewportH) * m_dpiScale;
+        cb->pad3[0] = cb->pad3[1] = cb->pad3[2] = 0.0f;
         m_d3dContext->Unmap(m_cbResponseComp.Get(), 0);
     }
 
@@ -3201,8 +3248,19 @@ void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, floa
             float barR = std::min(barH * 0.5f, 25.0f);
             float barLeft = pillLeft + (pillW - barW) * 0.5f;
             float barTop = viewportTop - m_responseScrollY + followupSectionOffsetY();
+            float barAlpha = respAlpha;
+            if (m_responseReveal < 0.999f) {
+                float easedReveal = evalRevealProgress(m_responseReveal);
+                float spanH = std::max(1.0f, std::clamp(totalResponseDocH(), kResponseMinViewportH, kResponseMaxViewportH));
+                float barNorm = std::clamp(((barTop + barH * 0.5f) - viewportTop) / spanH, 0.0f, 1.0f);
+                float head = -0.28f + easedReveal * 1.80f;
+                float barReveal = 1.0f - smoothstep01(head - 0.28f, head + 0.04f, barNorm);
+                float barSharp  = 1.0f - smoothstep01(head - 0.46f, head - 0.04f, barNorm);
+                barTop += (1.0f - barSharp) * 15.0f;
+                barAlpha *= barReveal;
+            }
 
-            if (barTop < clipBot + 16.0f && (barTop + barH) > clipTop - 16.0f) {
+            if (barAlpha > 0.01f && barTop < clipBot + 16.0f && (barTop + barH) > clipTop - 16.0f) {
                 m_d2dContext->PushAxisAlignedClip(
                     D2D1::RectF(pillLeft + 6.0f, clipTop, pillLeft + pillW - 6.0f, clipBot),
                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE
@@ -3211,13 +3269,13 @@ void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, floa
                     D2D1::RectF(barLeft, barTop, barLeft + barW, barTop + barH),
                     barR, barR
                 );
-                m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (0.065f + 0.02f * liveAmt) * respAlpha));
+                m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (0.065f + 0.02f * liveAmt) * barAlpha));
                 m_d2dContext->FillRoundedRectangle(barRR, m_brush.Get());
-                m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (0.14f + 0.05f * liveAmt) * respAlpha));
+                m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (0.14f + 0.05f * liveAmt) * barAlpha));
                 m_d2dContext->DrawRoundedRectangle(barRR, m_brush.Get(), 1.0f);
 
-                float typingAlpha = std::clamp(1.0f - liveAmt * 1.3f, 0.0f, 1.0f) * respAlpha;
-                float listenAlpha = std::clamp((liveAmt - 0.12f) / 0.88f, 0.0f, 1.0f) * respAlpha;
+                float typingAlpha = std::clamp(1.0f - liveAmt * 1.3f, 0.0f, 1.0f) * barAlpha;
+                float listenAlpha = std::clamp((liveAmt - 0.12f) / 0.88f, 0.0f, 1.0f) * barAlpha;
                 if (typingAlpha > 0.01f) {
                     bool animateFollowupCaret = (!m_inputText.empty() || m_followupTypingOpen);
                     drawInputBar(barLeft, barTop, barW, barH, L"Ask a follow-up...", typingAlpha, animateFollowupCaret);
@@ -3225,7 +3283,7 @@ void PillRenderer::renderUiOverlay(float pillW, float pillH, float cornerR, floa
                 if (listenAlpha > 0.01f) {
                     drawListeningLabel(barLeft + 26.0f, barTop + barH * 0.5f, listenAlpha);
                 }
-                drawCmdActionButton(barLeft, barTop, barW, barH, respAlpha, m_hoverLiveBtn);
+                drawCmdActionButton(barLeft, barTop, barW, barH, barAlpha, m_hoverLiveBtn);
                 m_d2dContext->PopAxisAlignedClip();
             }
         }
@@ -3266,6 +3324,7 @@ bool PillRenderer::isCaretAnimating() const {
 bool PillRenderer::hasActiveMotionOrPhase() const {
     if (m_phase == PillPhase::Hidden) return m_windowShown;
     if (m_phase == PillPhase::Thinking) return true;
+    if (m_phase == PillPhase::Responding && m_responseReveal < 0.999f) return true;
     if (m_liveMode || m_liveBlend.value > 0.01f || m_liveUserLevel > 0.002f || m_liveAiLevel > 0.002f) return true;
     if (m_isStreaming || m_polishingResponse) return true;
 
@@ -3490,6 +3549,9 @@ bool PillRenderer::tickAndRender(bool* outPresented) {
     m_thinkingBlend.step(simDt, 240.0f, 22.0f);
     m_responseFade.step(simDt, 260.0f, 24.0f);
     m_liveBlend.step(simDt, 310.0f, 26.0f);
+    if (m_phase == PillPhase::Responding && m_responseReveal < 1.0f) {
+        m_responseReveal = std::min(1.0f, m_responseReveal + simDt / kResponseRevealDurationSec);
+    }
 
     // Smooth dual user/AI voice levels at 60/120Hz (fast attack, silky release)
     float uTarget = m_liveMode ? m_liveUserTarget : 0.0f;
