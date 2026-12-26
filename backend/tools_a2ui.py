@@ -1,16 +1,19 @@
 """
-AIDEN x Google A2UI v0.9 Engine (Backend Tool, Validator & Deterministic Builders).
+AIDEN x Google A2UI v0.9/v1.0 Engine (Express DSL Compiler, Validator & Builders).
 
-Produces declarative, catalog-allowlisted A2UI v0.9 JSON surfaces wrapped in
-`::a2ui-card[...]::` tags for the React Liquid-Glass renderer (`A2UISurface.tsx`).
-Zero raw HTML/JS is ever emitted; all components are validated against `aiden.glass.v1`.
+Compiles token-efficient A2UI Express DSL (or legacy flat component arrays) into
+declarative, catalog-allowlisted A2UI JSON surfaces for the native Direct2D HUD
+(`a2ui_renderer.cpp`) and React renderer (`A2UISurface.tsx`).
+Zero raw HTML/JS and zero `eval()` are ever executed; all components are validated
+against `aiden.glass.v1`.
 """
 
+import ast
 import json
 import re
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 A2UI_VERSION = "v0.9"
 A2UI_CATALOG_ID = "aiden.glass.v1"
@@ -246,23 +249,459 @@ def serialize_a2ui_card_tag(envelope: Dict[str, Any]) -> str:
     return f"::a2ui-card[{safe_json}]::"
 
 
+_EXPRESS_ALIASES: Dict[str, str] = {
+    "card": "Card",
+    "column": "Column",
+    "vstack": "Column",
+    "row": "Row",
+    "hstack": "Row",
+    "text": "Text",
+    "badge": "Badge",
+    "divider": "Divider",
+    "button": "Button",
+    "textfield": "TextField",
+    "input": "TextField",
+    "checkbox": "CheckBox",
+    "choicechips": "ChoiceChips",
+    "chips": "ChoiceChips",
+    "slider": "Slider",
+    "tabs": "Tabs",
+    "metric": "Metric",
+    "progress": "Progress",
+    "listitem": "ListItem",
+}
+
+_NODE_REF_KEY = "__a2ui_node_id__"
+_TAB_SPEC_KEY = "__a2ui_tab__"
+
+
+def _strip_express_wrapper(raw: str) -> str:
+    """Strips optional markdown code fences or <a2ui>...</a2ui> tags."""
+    s = (raw or "").strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```[a-zA-Z0-9_-]*\s*\n?", "", s)
+        s = re.sub(r"\n?```\s*$", "", s).strip()
+    m = re.match(r"^<a2ui(?:[-_]express)?>([\s\S]*)</a2ui(?:[-_]express)?>$", s, flags=re.IGNORECASE)
+    if m:
+        s = m.group(1).strip()
+    return s
+
+
+def _normalize_bind(val: Any) -> str:
+    s = str(val or "").strip()
+    if s and not s.startswith("/"):
+        s = "/" + s
+    return s
+
+
+def _is_node_ref(val: Any) -> bool:
+    return isinstance(val, dict) and _NODE_REF_KEY in val
+
+
+def _is_tab_spec(val: Any) -> bool:
+    return isinstance(val, dict) and _TAB_SPEC_KEY in val
+
+
+def compile_a2ui_express(express: str) -> Tuple[List[Dict[str, Any]], str]:
+    """
+    Safely compiles a compact A2UI Express DSL string into a flat adjacency list of
+    `aiden.glass.v1` component dicts and a resolved root_id.
+
+    Uses Python's `ast.parse` strictly as a static syntax parser (zero `eval`/`exec`).
+    Supports both nested tree calls:
+        Card(Row(Text("Title", "title"), Badge("Ready", "emerald"), spread=true), ...)
+    and multi-line variable assignments:
+        t1 = Column(Metric("Price", "$99"))
+        root = Card(Tabs("/tab", [("a", "Option A", t1)]))
+    as well as inline `Tab(id, label, *children)` sugar inside `Tabs(...)`.
+    """
+    code = _strip_express_wrapper(express)
+    if not code:
+        raise ValueError("Empty A2UI Express string.")
+    if len(code) > 12000:
+        raise ValueError("A2UI Express payload exceeds 12,000 char safety limit.")
+
+    try:
+        tree = ast.parse(code, mode="exec")
+    except SyntaxError as exc:
+        raise ValueError(f"Syntax error at line {exc.lineno}: {exc.msg}") from exc
+
+    components: List[Dict[str, Any]] = []
+    used_ids: set = set()
+    seq = [0]
+
+    def alloc_id(preferred: Optional[str] = None) -> str:
+        if preferred:
+            clean = re.sub(r"[^a-zA-Z0-9_-]", "", preferred)[:48]
+            if clean and clean not in used_ids:
+                used_ids.add(clean)
+                return clean
+        while True:
+            cid = f"n{seq[0]}"
+            seq[0] += 1
+            if cid not in used_ids:
+                used_ids.add(cid)
+                return cid
+
+    def eval_expr(node: ast.AST, env: Dict[str, Any], depth: int, preferred_id: Optional[str] = None) -> Any:
+        if depth > MAX_DEPTH + 4:
+            raise ValueError(f"Nesting exceeds max depth ({MAX_DEPTH}).")
+
+        if isinstance(node, ast.Constant):
+            return node.value
+
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            inner = eval_expr(node.operand, env, depth + 1)
+            if isinstance(inner, (int, float)):
+                return -inner if isinstance(node.op, ast.USub) else +inner
+            raise ValueError("Unary +/- is only valid on numbers.")
+
+        if isinstance(node, ast.Name):
+            low = node.id.lower()
+            if low == "true":
+                return True
+            if low == "false":
+                return False
+            if low in ("null", "none"):
+                return None
+            if node.id in env:
+                return env[node.id]
+            raise ValueError(f"Unknown identifier '{node.id}' (quote strings and /paths).")
+
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return [eval_expr(el, env, depth + 1) for el in node.elts]
+
+        if isinstance(node, ast.Dict):
+            out: Dict[str, Any] = {}
+            for k_node, v_node in zip(node.keys, node.values):
+                if k_node is None:
+                    continue
+                k_val = eval_expr(k_node, env, depth + 1)
+                out[str(k_val)] = eval_expr(v_node, env, depth + 1)
+            return out
+
+        if isinstance(node, ast.Call):
+            return compile_call(node, env, depth + 1, preferred_id=preferred_id)
+
+        raise ValueError(f"Unsupported expression node '{type(node).__name__}'.")
+
+    def compile_call(call: ast.Call, env: Dict[str, Any], depth: int, preferred_id: Optional[str] = None) -> Any:
+        if not isinstance(call.func, ast.Name):
+            raise ValueError("Only direct component calls like Card(...), Text(...) are allowed.")
+
+        raw_name = call.func.id
+        low_name = raw_name.lower()
+
+        # Inline Tab(id, label, *children) helper for ergonomic Tabs(...)
+        if low_name == "tab":
+            args = [eval_expr(a, env, depth + 1) for a in call.args]
+            kwargs = {kw.arg: eval_expr(kw.value, env, depth + 1) for kw in call.keywords if kw.arg}
+            tab_id = str(kwargs.get("id") or (args[0] if len(args) >= 1 and not _is_node_ref(args[0]) else f"t{len(components)}"))
+            tab_lbl = str(kwargs.get("label") or (args[1] if len(args) >= 2 and not _is_node_ref(args[1]) else tab_id))
+            child_refs: List[str] = []
+            for a in args[2:]:
+                if _is_node_ref(a):
+                    child_refs.append(a[_NODE_REF_KEY])
+                elif isinstance(a, list):
+                    for sub in a:
+                        if _is_node_ref(sub):
+                            child_refs.append(sub[_NODE_REF_KEY])
+            if "child" in kwargs and _is_node_ref(kwargs["child"]):
+                child_refs.append(kwargs["child"][_NODE_REF_KEY])
+            if "childId" in kwargs and isinstance(kwargs["childId"], str):
+                child_id = kwargs["childId"]
+            elif len(child_refs) == 1:
+                child_id = child_refs[0]
+            elif len(child_refs) > 1:
+                col_id = alloc_id()
+                components.append({"id": col_id, "component": "Column", "props": {"gap": 8}, "children": child_refs})
+                child_id = col_id
+            else:
+                child_id = ""
+            return {_TAB_SPEC_KEY: {"id": tab_id, "label": tab_lbl, "childId": child_id}}
+
+        comp_name = raw_name if raw_name in ALLOWED_CATALOG else _EXPRESS_ALIASES.get(low_name)
+        if not comp_name:
+            raise ValueError(
+                f"Unknown component '{raw_name}'. Allowed: {', '.join(sorted(ALLOWED_CATALOG))}."
+            )
+
+        if len(components) >= MAX_NODES:
+            raise ValueError(f"Component limit exceeded (max {MAX_NODES} nodes).")
+
+        # Allocate node ID early so container stays in clean order, then append after children
+        explicit_id = None
+        eval_kwargs: Dict[str, Any] = {}
+        for kw in call.keywords:
+            if not kw.arg:
+                continue
+            val = eval_expr(kw.value, env, depth + 1)
+            if kw.arg == "id" and isinstance(val, str):
+                explicit_id = val
+            else:
+                eval_kwargs[kw.arg] = val
+
+        node_id = alloc_id(explicit_id or preferred_id)
+        eval_args = [eval_expr(a, env, depth + 1) for a in call.args]
+
+        props: Dict[str, Any] = {}
+        children: List[str] = []
+
+        if comp_name in ("Card", "Column", "Row"):
+            for a in eval_args:
+                if _is_node_ref(a):
+                    children.append(a[_NODE_REF_KEY])
+                elif isinstance(a, list):
+                    for sub in a:
+                        if _is_node_ref(sub):
+                            children.append(sub[_NODE_REF_KEY])
+            props.update(eval_kwargs)
+
+        elif comp_name == "Text":
+            if len(eval_args) >= 1:
+                props["text"] = eval_args[0]
+            if len(eval_args) >= 2:
+                props["variant"] = eval_args[1]
+            props.update(eval_kwargs)
+
+        elif comp_name == "Badge":
+            if len(eval_args) >= 1:
+                props["text"] = eval_args[0]
+            if len(eval_args) >= 2:
+                props["tone"] = eval_args[1]
+            props.update(eval_kwargs)
+
+        elif comp_name == "Divider":
+            props.update(eval_kwargs)
+
+        elif comp_name == "Button":
+            if len(eval_args) >= 1:
+                props["label"] = eval_args[0]
+            if len(eval_args) >= 2:
+                props["variant"] = eval_args[1]
+            if len(eval_args) >= 3:
+                props["actionId"] = eval_args[2]
+            props.update(eval_kwargs)
+
+        elif comp_name == "TextField":
+            if len(eval_args) >= 1:
+                if isinstance(eval_args[0], str) and eval_args[0].startswith("/"):
+                    props["bind"] = eval_args[0]
+                    if len(eval_args) >= 2:
+                        props["placeholder"] = eval_args[1]
+                else:
+                    props["label"] = eval_args[0]
+                    if len(eval_args) >= 2:
+                        props["bind"] = eval_args[1]
+                    if len(eval_args) >= 3:
+                        props["placeholder"] = eval_args[2]
+            props.update(eval_kwargs)
+
+        elif comp_name == "CheckBox":
+            if len(eval_args) >= 1:
+                props["label"] = eval_args[0]
+            if len(eval_args) >= 2:
+                props["bind"] = eval_args[1]
+            if len(eval_args) >= 3:
+                props["strikeOnCheck"] = bool(eval_args[2])
+            if "strike" in eval_kwargs and "strikeOnCheck" not in eval_kwargs:
+                eval_kwargs["strikeOnCheck"] = bool(eval_kwargs.pop("strike"))
+            props.update(eval_kwargs)
+
+        elif comp_name == "ChoiceChips":
+            if len(eval_args) >= 1:
+                if isinstance(eval_args[0], str) and eval_args[0].startswith("/"):
+                    props["bind"] = eval_args[0]
+                    if len(eval_args) >= 2:
+                        props["options"] = eval_args[1]
+                else:
+                    props["label"] = eval_args[0]
+                    if len(eval_args) >= 2:
+                        props["bind"] = eval_args[1]
+                    if len(eval_args) >= 3:
+                        props["options"] = eval_args[2]
+            props.update(eval_kwargs)
+            if isinstance(props.get("options"), list):
+                norm_opts = []
+                for opt in props["options"]:
+                    if isinstance(opt, list) and len(opt) >= 2:
+                        norm_opts.append({"value": str(opt[0]), "label": str(opt[1])})
+                    else:
+                        norm_opts.append(opt)
+                props["options"] = norm_opts
+
+        elif comp_name == "Slider":
+            if len(eval_args) >= 1:
+                props["label"] = eval_args[0]
+            if len(eval_args) >= 2:
+                props["bind"] = eval_args[1]
+            if len(eval_args) >= 3:
+                props["min"] = eval_args[2]
+            if len(eval_args) >= 4:
+                props["max"] = eval_args[3]
+            if len(eval_args) >= 5:
+                props["step"] = eval_args[4]
+            props.update(eval_kwargs)
+
+        elif comp_name == "Metric":
+            if len(eval_args) >= 1:
+                props["label"] = eval_args[0]
+            if len(eval_args) >= 2:
+                props["value"] = eval_args[1]
+            if len(eval_args) >= 3:
+                props["sub"] = eval_args[2]
+            props.update(eval_kwargs)
+
+        elif comp_name == "Progress":
+            if len(eval_args) == 1:
+                props["value"] = eval_args[0]
+            elif len(eval_args) >= 2:
+                first = eval_args[0]
+                is_val_first = isinstance(first, (int, float, dict)) or (
+                    isinstance(first, str) and ("{{" in first or first.startswith("/"))
+                )
+                if is_val_first and len(eval_args) == 2:
+                    props["value"] = first
+                    props["tone"] = eval_args[1]
+                else:
+                    props["label"] = first
+                    props["value"] = eval_args[1]
+                    if len(eval_args) >= 3:
+                        props["tone"] = eval_args[2]
+            props.update(eval_kwargs)
+
+        elif comp_name == "ListItem":
+            if len(eval_args) >= 1:
+                props["left"] = eval_args[0]
+            if len(eval_args) >= 2:
+                props["right"] = eval_args[1]
+            if len(eval_args) >= 3:
+                props["tone"] = eval_args[2]
+            props.update(eval_kwargs)
+
+        elif comp_name == "Tabs":
+            tab_entries: List[Dict[str, str]] = []
+            arg_idx = 0
+            if eval_args and isinstance(eval_args[0], str):
+                props["bind"] = eval_args[0]
+                arg_idx = 1
+
+            raw_tabs: List[Any] = []
+            for a in eval_args[arg_idx:]:
+                if _is_tab_spec(a):
+                    raw_tabs.append(a[_TAB_SPEC_KEY])
+                elif isinstance(a, list):
+                    raw_tabs.extend(a)
+            if isinstance(eval_kwargs.get("tabs"), list):
+                raw_tabs.extend(eval_kwargs.pop("tabs"))
+
+            for item in raw_tabs:
+                if _is_tab_spec(item):
+                    tab_entries.append(item[_TAB_SPEC_KEY])
+                elif isinstance(item, dict):
+                    cid_val = item.get("childId") or item.get("child") or ""
+                    if _is_node_ref(cid_val):
+                        cid_val = cid_val[_NODE_REF_KEY]
+                    tab_entries.append({
+                        "id": str(item.get("id") or f"t{len(tab_entries)}"),
+                        "label": str(item.get("label") or item.get("id") or f"Tab {len(tab_entries) + 1}"),
+                        "childId": str(cid_val),
+                    })
+                elif isinstance(item, list) and len(item) >= 3:
+                    cid_val = item[2][_NODE_REF_KEY] if _is_node_ref(item[2]) else str(item[2])
+                    tab_entries.append({
+                        "id": str(item[0]),
+                        "label": str(item[1]),
+                        "childId": cid_val,
+                    })
+
+            props["tabs"] = tab_entries
+            props.update(eval_kwargs)
+
+        # Normalize bind path to leading '/' for cross-renderer consistency
+        if "bind" in props and isinstance(props["bind"], str):
+            props["bind"] = _normalize_bind(props["bind"])
+
+        node_dict: Dict[str, Any] = {"id": node_id, "component": comp_name}
+        if props:
+            node_dict["props"] = props
+        if children:
+            node_dict["children"] = children
+        components.append(node_dict)
+        return {_NODE_REF_KEY: node_id}
+
+    env: Dict[str, Any] = {}
+    last_node_id: Optional[str] = None
+    explicit_root_id: Optional[str] = None
+
+    for idx, stmt in enumerate(tree.body):
+        is_last = idx == len(tree.body) - 1
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            var_name = stmt.targets[0].id
+            val = eval_expr(stmt.value, env, 0, preferred_id=var_name)
+            env[var_name] = val
+            if _is_node_ref(val):
+                last_node_id = val[_NODE_REF_KEY]
+                if var_name == "root":
+                    explicit_root_id = last_node_id
+        elif isinstance(stmt, ast.Expr):
+            pref = "root" if (is_last and "root" not in used_ids) else None
+            val = eval_expr(stmt.value, env, 0, preferred_id=pref)
+            if _is_node_ref(val):
+                last_node_id = val[_NODE_REF_KEY]
+        else:
+            raise ValueError(f"Unsupported top-level statement '{type(stmt).__name__}'.")
+
+    resolved_root = explicit_root_id or last_node_id or (components[-1]["id"] if components else "root")
+    # Put root first for clean readability
+    components.sort(key=lambda c: 0 if c["id"] == resolved_root else 1)
+    return components, resolved_root
+
+
 def render_a2ui_surface(
-    components: List[Dict[str, Any]],
+    express: str = "",
+    components: Optional[List[Dict[str, Any]]] = None,
     data_model: Optional[Dict[str, Any]] = None,
     computed: Optional[Dict[str, Any]] = None,
     surface_id: str = "",
     root_id: str = "root",
 ) -> str:
     """
-    Core Tool: Validates and packages a declarative A2UI v0.9 surface into a
-    `::a2ui-card[...]::` tag ready for AIDEN to embed right below a crisp 1-sentence intro.
+    Core Tool: Compiles A2UI Express DSL (preferred, 3-4x fewer tokens) or validates
+    legacy flat `components` JSON into a declarative A2UI surface queued automatically
+    directly below AIDEN's short intro sentence.
     """
+    resolved_components: List[Dict[str, Any]] = []
+    resolved_root = root_id
+
+    if isinstance(express, str) and express.strip():
+        try:
+            resolved_components, resolved_root = compile_a2ui_express(express)
+            print(
+                f"⚡ [A2UI EXPRESS] Compiled {len(resolved_components)} nodes "
+                f"from {len(express)} chars (~{max(1, len(express) // 4)} tok)"
+            )
+        except ValueError as err:
+            return (
+                f"Error compiling A2UI Express DSL: {err}\n"
+                "Fix the syntax and retry `render_a2ui_surface`. Example: "
+                "Card(Row(Text('Title', 'title'), Badge('Ready', 'emerald'), spread=true), "
+                "CheckBox('Item 1', '/c1', true))"
+            )
+    elif isinstance(components, list) and components:
+        resolved_components = components
+    else:
+        return (
+            "Error: Provide `express` (preferred compact DSL string) or `components` array. "
+            f"Allowed components: {', '.join(sorted(ALLOWED_CATALOG))}."
+        )
+
     envelope = normalize_a2ui_payload(
-        components=components,
+        components=resolved_components,
         data_model=data_model,
         computed=computed,
         surface_id=surface_id,
-        root_id=root_id,
+        root_id=resolved_root,
     )
     comps = envelope["updateComponents"]["components"]
     if not comps:
