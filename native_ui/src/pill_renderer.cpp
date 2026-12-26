@@ -2582,7 +2582,18 @@ void PillRenderer::renderResponseAndFloatingGlass(float pillW, float pillH, floa
     m_d3dContext->PSSetConstantBuffers(0, 1, cbs);
     m_d3dContext->PSSetSamplers(0, 1, samps);
     m_d3dContext->PSSetShaderResources(0, 3, srvs);
+    if (m_scissorRS) {
+        float pad = 6.0f;
+        D3D11_RECT rcScissor{};
+        rcScissor.left   = std::clamp((int)std::floor((pillLeft - pad) * m_dpiScale), 0, (int)m_canvasPhysW);
+        rcScissor.top    = std::clamp((int)std::floor((pillTop - pad) * m_dpiScale), 0, (int)m_canvasPhysH);
+        rcScissor.right  = std::clamp((int)std::ceil((pillLeft + pillW + pad) * m_dpiScale), 0, (int)m_canvasPhysW);
+        rcScissor.bottom = std::clamp((int)std::ceil((pillTop + pillH + pad) * m_dpiScale), 0, (int)m_canvasPhysH);
+        m_d3dContext->RSSetState(m_scissorRS.Get());
+        m_d3dContext->RSSetScissorRects(1, &rcScissor);
+    }
     m_d3dContext->Draw(3, 0);
+    m_d3dContext->RSSetState(nullptr);
 
     ID3D11ShaderResourceView* nullSRVs[3] = { nullptr, nullptr, nullptr };
     m_d3dContext->PSSetShaderResources(0, 3, nullSRVs);
@@ -2883,7 +2894,24 @@ void PillRenderer::renderLiveGlowPass(
     m_d3dContext->VSSetShader(m_vsFullscreen.Get(), nullptr, 0);
     m_d3dContext->PSSetShader(m_psLiveGlow.Get(), nullptr, 0);
     m_d3dContext->PSSetConstantBuffers(0, 1, cbs);
-    m_d3dContext->Draw(3, 0);
+    if (m_scissorRS) {
+        float pad = 4.0f;
+        float effTop = std::max(top - pad, clipTop - 1.0f);
+        float effBot = std::min(top + h + pad, clipBot + 1.0f);
+        D3D11_RECT glowScissor{};
+        glowScissor.left   = std::clamp((int)std::floor((left - pad) * m_dpiScale), 0, (int)m_canvasPhysW);
+        glowScissor.top    = std::clamp((int)std::floor(effTop * m_dpiScale), 0, (int)m_canvasPhysH);
+        glowScissor.right  = std::clamp((int)std::ceil((left + w + pad) * m_dpiScale), 0, (int)m_canvasPhysW);
+        glowScissor.bottom = std::clamp((int)std::ceil(effBot * m_dpiScale), 0, (int)m_canvasPhysH);
+        if (glowScissor.right > glowScissor.left && glowScissor.bottom > glowScissor.top) {
+            m_d3dContext->RSSetState(m_scissorRS.Get());
+            m_d3dContext->RSSetScissorRects(1, &glowScissor);
+            m_d3dContext->Draw(3, 0);
+            m_d3dContext->RSSetState(nullptr);
+        }
+    } else {
+        m_d3dContext->Draw(3, 0);
+    }
 
     m_d3dContext->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
     ID3D11RenderTargetView* nullRTV[] = { nullptr };
