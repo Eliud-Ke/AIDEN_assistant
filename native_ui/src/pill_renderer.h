@@ -417,6 +417,9 @@ private:
     SpringFloat m_liveBlend;
     float m_responseReveal = 1.0f;
     bool m_responseRevealBlurActive = false;
+    bool m_liquidSquashHide = false;
+    bool m_liquidSquashRestore = false;
+    float m_hideTransitionTime = 0.0f;
 
     // Apple Liquid Glass Responding Live <-> Command Bar coupled springs
     SpringFloat m_respBarShell;

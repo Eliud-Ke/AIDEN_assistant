@@ -842,6 +842,9 @@ void PillRenderer::wakeToInput(HMONITOR targetMonitor, bool connectedToBackend) 
     m_softHidden = false;
     m_standbyPhase = PillPhase::Input;
     m_phase = PillPhase::Input;
+    m_liquidSquashHide = false;
+    m_liquidSquashRestore = false;
+    m_hideTransitionTime = 0.0f;
     m_inputText.clear();
     m_caretPos = 0;
     m_selectAll = false;
@@ -943,16 +946,33 @@ void PillRenderer::softHideAnimated() {
     m_liveMode = false;
     m_liveBlend.snap(0.0f);
     m_hoverLiveBtn = false;
+    bool wasResponding = (m_phase == PillPhase::Responding);
     m_standbyPhase = m_phase;
     m_softHidden = true;
     m_phase = PillPhase::Hidden;
 
-    m_opacity.target = 0.0f;
-    m_pillW.target = 36.0f;
-    m_pillH.target = 36.0f;
-    m_cornerR.target = 18.0f;
+    if (wasResponding) {
+        // Liquid Squash dismiss: brief horizontal puff -> supple capsule tuck (zero beach-ball pop!)
+        m_liquidSquashHide = true;
+        m_liquidSquashRestore = false;
+        m_hideTransitionTime = 0.0f;
+        m_pillW.velocity = 720.0f;
+        m_pillH.velocity = -520.0f;
+        m_pillW.target = kResponsePillW * 0.82f;
+        m_pillH.target = std::max(kInputPillH + 16.0f, m_pillH.value * 0.44f);
+        m_cornerR.target = 40.0f;
+        m_opacity.target = 1.0f; // Brief 75ms hold before dissolve so the squash reads clearly
+        m_responseFade.target = 1.0f;
+    } else {
+        m_liquidSquashHide = false;
+        m_liquidSquashRestore = false;
+        m_opacity.target = 0.0f;
+        m_pillW.target = 36.0f;
+        m_pillH.target = 36.0f;
+        m_cornerR.target = 18.0f;
+        m_responseFade.target = 0.0f;
+    }
     m_thinkingBlend.target = 0.0f;
-    m_responseFade.target = 0.0f;
     m_followupDeploy.target = 0.0f;
     m_hoverFollowupZone = false;
     m_followupTypingOpen = false;
@@ -1030,13 +1050,29 @@ void PillRenderer::restoreFromSoftHide(HMONITOR targetMonitor, bool connectedToB
         }
         updateResponseMetrics();
         float viewportH = std::clamp(totalResponseDocH(), kResponseMinViewportH, kResponseMaxViewportH);
+        float targetH = kResponseTopPad + viewportH + kResponseBottomPad;
+        m_liquidSquashHide = false;
+        m_liquidSquashRestore = true;
+        if (freshShow) {
+            m_pillW.snap(kResponsePillW * 0.80f);
+            m_pillH.snap(std::max(kInputPillH + 16.0f, targetH * 0.42f));
+            m_cornerR.snap(40.0f);
+            m_opacity.snap(0.0f);
+            m_responseFade.snap(0.88f);
+            m_prevRenderedPillW = m_pillW.value;
+            m_prevRenderedPillH = m_pillH.value;
+        }
+        m_pillW.velocity = 1040.0f;
+        m_pillH.velocity = 760.0f;
         m_pillW.target = kResponsePillW;
-        m_pillH.target = kResponseTopPad + viewportH + kResponseBottomPad;
+        m_pillH.target = targetH;
         m_cornerR.target = kResponseCornerR;
         m_opacity.target = 1.0f;
         m_thinkingBlend.target = 0.0f;
         m_responseFade.target = 1.0f;
     } else {
+        m_liquidSquashHide = false;
+        m_liquidSquashRestore = false;
         rebuildInputLayout();
         m_pillW.target = kInputPillW;
         m_pillH.target = targetInputPillH();
@@ -1062,13 +1098,29 @@ void PillRenderer::hideAnimated() {
     m_polishingResponse = false;
     m_responseReadyToReveal = false;
     m_polishRotateTimer = 0.0f;
+    bool wasResponding = (m_phase == PillPhase::Responding);
     m_phase = PillPhase::Hidden;
-    m_opacity.target = 0.0f;
-    m_pillW.target = 36.0f;
-    m_pillH.target = 36.0f;
-    m_cornerR.target = 18.0f;
+    if (wasResponding) {
+        m_liquidSquashHide = true;
+        m_liquidSquashRestore = false;
+        m_hideTransitionTime = 0.0f;
+        m_pillW.velocity = 720.0f;
+        m_pillH.velocity = -520.0f;
+        m_pillW.target = kResponsePillW * 0.82f;
+        m_pillH.target = std::max(kInputPillH + 16.0f, m_pillH.value * 0.44f);
+        m_cornerR.target = 40.0f;
+        m_opacity.target = 1.0f;
+        m_responseFade.target = 1.0f;
+    } else {
+        m_liquidSquashHide = false;
+        m_liquidSquashRestore = false;
+        m_opacity.target = 0.0f;
+        m_pillW.target = 36.0f;
+        m_pillH.target = 36.0f;
+        m_cornerR.target = 18.0f;
+        m_responseFade.target = 0.0f;
+    }
     m_thinkingBlend.target = 0.0f;
-    m_responseFade.target = 0.0f;
     m_followupDeploy.target = 0.0f;
     m_liveMode = false;
     m_liveBlend.target = 0.0f;
@@ -1092,6 +1144,9 @@ void PillRenderer::hidePillWindow() {
     m_hoverBottomGlow = false;
     m_hoverFollowupZone = false;
     m_followupTypingOpen = false;
+    m_liquidSquashHide = false;
+    m_liquidSquashRestore = false;
+    m_hideTransitionTime = 0.0f;
     resetRespondingLiveSprings(false);
     if (m_windowShown) {
         ShowWindow(m_hwnd, SW_HIDE);
@@ -1118,6 +1173,8 @@ void PillRenderer::hideImmediate() {
 
 void PillRenderer::enterThinking(const std::string& tag, const std::string& connector) {
     m_phase = PillPhase::Thinking;
+    m_liquidSquashHide = false;
+    m_liquidSquashRestore = false;
     m_inputText.clear();
     m_caretPos = 0;
     m_selectAll = false;
@@ -3118,7 +3175,8 @@ void PillRenderer::renderGlassPass(float pillW, float pillH, float cornerR, floa
 }
 
 void PillRenderer::renderResponseAndFloatingGlass(float pillW, float pillH, float cornerR, float opacity, const FollowupGeom& followup) {
-    if (m_phase != PillPhase::Responding || opacity <= 0.02f) return;
+    bool isSquashHiding = (m_phase == PillPhase::Hidden && m_liquidSquashHide);
+    if ((m_phase != PillPhase::Responding && !isSquashHiding) || opacity <= 0.02f) return;
     if (!m_responseLayerBitmap || !m_responseLayerSRV || !m_psResponseComp || !m_premulBlendState) return;
 
     float respAlpha = opacity * std::clamp(m_responseFade.value, 0.0f, 1.0f);
@@ -3146,7 +3204,7 @@ void PillRenderer::renderResponseAndFloatingGlass(float pillW, float pillH, floa
                         ((m_lastAnimCardRedrawTime < 0.0f) || ((m_elapsedTime - m_lastAnimCardRedrawTime) >= 0.20f));
     bool revealBlurMode = (m_responseReveal < 0.999f);
     bool revealBlurTransition = (revealBlurMode != m_responseRevealBlurActive);
-    bool needRedrawLayer = m_responseLayerDirty || geomChanged || m_isStreaming || animCardTick || revealBlurTransition;
+    bool needRedrawLayer = !isSquashHiding && (m_responseLayerDirty || geomChanged || m_isStreaming || animCardTick || revealBlurTransition);
 
     if (needRedrawLayer) {
         m_responseLayerDirty = false;
@@ -4477,16 +4535,41 @@ bool PillRenderer::tickAndRender(bool* outPresented) {
         m_cornerR.target = kResponseCornerR;
     }
 
-    // Step spring animations (lively underdamped stretch for Input bloom, smooth transitions for Thinking/Responding)
-    float wStiff = (m_phase == PillPhase::Input) ? 255.0f : (m_phase == PillPhase::Hidden ? 360.0f : 300.0f);
-    float wDamp  = (m_phase == PillPhase::Input) ? 12.5f  : (m_phase == PillPhase::Hidden ? 28.0f  : 21.0f);
-    float hStiff = (m_phase == PillPhase::Input) ? 270.0f : (m_phase == PillPhase::Hidden ? 360.0f : (m_liveMode ? 255.0f : 290.0f));
-    float hDamp  = (m_phase == PillPhase::Input) ? 14.0f  : (m_phase == PillPhase::Hidden ? 28.0f  : (m_liveMode ? 17.5f  : 17.0f));
+    // Step spring animations (lively underdamped stretch for Input bloom & Liquid Squash expanded transitions)
+    if (m_phase == PillPhase::Hidden && m_liquidSquashHide) {
+        m_hideTransitionTime += simDt;
+        if (m_hideTransitionTime >= 0.075f) {
+            m_opacity.target = 0.0f;
+        }
+    }
+
+    float wStiff = (m_phase == PillPhase::Input) ? 255.0f
+                 : (m_phase == PillPhase::Hidden ? (m_liquidSquashHide ? 320.0f : 360.0f)
+                 : (m_liquidSquashRestore ? 300.0f : 300.0f));
+    float wDamp  = (m_phase == PillPhase::Input) ? 12.5f
+                 : (m_phase == PillPhase::Hidden ? (m_liquidSquashHide ? 18.0f : 28.0f)
+                 : (m_liquidSquashRestore ? 13.0f : 21.0f));
+    float hStiff = (m_phase == PillPhase::Input) ? 270.0f
+                 : (m_phase == PillPhase::Hidden ? (m_liquidSquashHide ? 260.0f : 360.0f)
+                 : (m_liquidSquashRestore ? 235.0f : (m_liveMode ? 255.0f : 290.0f)));
+    float hDamp  = (m_phase == PillPhase::Input) ? 14.0f
+                 : (m_phase == PillPhase::Hidden ? (m_liquidSquashHide ? 17.5f : 28.0f)
+                 : (m_liquidSquashRestore ? 14.8f : (m_liveMode ? 17.5f : 17.0f)));
+    float rDamp  = (m_liquidSquashHide || m_liquidSquashRestore) ? (hDamp + 2.0f) : hDamp;
+    float opStiff = (m_phase == PillPhase::Hidden) ? 340.0f : (m_liquidSquashRestore ? 420.0f : 380.0f);
+    float opDamp  = (m_phase == PillPhase::Hidden) ? (m_liquidSquashHide ? 25.0f : 28.0f) : (m_liquidSquashRestore ? 26.0f : 30.0f);
 
     m_pillW.step(simDt, wStiff, wDamp);
     m_pillH.step(simDt, hStiff, hDamp);
-    m_cornerR.step(simDt, hStiff, hDamp);
-    m_opacity.step(simDt, (m_phase == PillPhase::Hidden) ? 340.0f : 380.0f, (m_phase == PillPhase::Hidden) ? 28.0f : 30.0f);
+    m_cornerR.step(simDt, hStiff, rDamp);
+    m_opacity.step(simDt, opStiff, opDamp);
+    if (m_liquidSquashRestore) {
+        m_pillH.value = std::min(m_pillH.value, kCanvasLogicalH - kShadowPadLogical * 2.0f);
+        m_cornerR.value = std::min(m_cornerR.value, std::min(m_pillW.value, m_pillH.value) * 0.5f);
+        if (m_pillW.isSettled() && m_pillH.isSettled() && m_cornerR.isSettled() && m_opacity.isSettled()) {
+            m_liquidSquashRestore = false;
+        }
+    }
     m_thinkingBlend.step(simDt, 240.0f, 22.0f);
     m_responseFade.step(simDt, 260.0f, 24.0f);
     m_liveBlend.step(simDt, 310.0f, 26.0f);
@@ -4532,7 +4615,12 @@ bool PillRenderer::tickAndRender(bool* outPresented) {
 
     // Ensure capsule/sphere corner radius never lags behind shrinking width/height on hide
     if (m_phase == PillPhase::Hidden) {
-        m_cornerR.value = std::min(m_pillW.value, m_pillH.value) * 0.5f;
+        if (m_liquidSquashHide) {
+            // Clamp downward ONLY so expanded card squashes cleanly as a supple capsule (never pops into a beach ball)
+            m_cornerR.value = std::min(m_cornerR.value, std::min(m_pillW.value, m_pillH.value) * 0.5f);
+        } else {
+            m_cornerR.value = std::min(m_pillW.value, m_pillH.value) * 0.5f;
+        }
     }
 
     // Smooth status label fade & connector icon morph
