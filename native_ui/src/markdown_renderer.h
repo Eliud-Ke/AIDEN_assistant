@@ -135,7 +135,7 @@ private:
     );
 
     std::vector<Block> m_blocks;
-    float m_contentWidth = 500.0f;
+    float m_contentWidth = 436.0f;
     float m_totalHeight = 0.0f;
     int m_hoverCodeBlock = -1;
     int m_hoverCopyBlock = -1;

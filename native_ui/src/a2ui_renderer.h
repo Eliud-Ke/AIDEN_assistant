@@ -178,7 +178,7 @@ private:
 
     std::vector<Surface> m_surfaces;
     std::vector<HitControl> m_hits;
-    float m_contentWidth = 500.0f;
+    float m_contentWidth = 436.0f;
     float m_totalHeight = 0.0f;
 
     int m_hoverHitIdx = -1;

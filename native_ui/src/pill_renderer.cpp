@@ -82,8 +82,8 @@ struct alignas(16) LiveGlowCB {
 };
 static_assert(sizeof(LiveGlowCB) == 96, "LiveGlowCB must be 96 bytes");
 
-constexpr float kInputPillW = 492.0f;
-constexpr float kInputLivePillW = 340.0f;
+constexpr float kInputPillW = 428.0f;
+constexpr float kInputLivePillW = 300.0f;
 constexpr float kInputPillH = 60.0f;
 constexpr float kInputMaxPillH = 180.0f;
 constexpr float kInputCornerR = 30.0f;
@@ -91,16 +91,16 @@ constexpr float kInputCornerR = 30.0f;
 constexpr float kThinkingPillH = 52.0f;
 constexpr float kThinkingCornerR = 26.0f;
 
-constexpr float kResponsePillW = 548.0f;
+constexpr float kResponsePillW = 480.0f;
 constexpr float kResponseHoverBonusW = 0.0f;
 constexpr float kResponseCornerR = 26.0f;
 constexpr float kResponseTopPad = 20.0f;
 constexpr float kResponseBottomPad = 18.0f;
-constexpr float kResponseSidePad = 24.0f;
+constexpr float kResponseSidePad = 22.0f;
 constexpr float kResponseMaxViewportH = 436.0f;
 constexpr float kResponseMinViewportH = 42.0f;
-constexpr float kFollowupPillW = 446.0f;
-constexpr float kFollowupLivePillW = 296.0f;
+constexpr float kFollowupPillW = 392.0f;
+constexpr float kFollowupLivePillW = 266.0f;
 constexpr float kFollowupBarH = 50.0f;
 constexpr float kFollowupMaxPillH = 156.0f;
 constexpr float kInternalPillSidePad = 14.0f;

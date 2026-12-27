@@ -297,7 +297,7 @@ private:
 
     std::vector<CardEntry> m_cards;
     std::vector<HitRegion> m_hits;
-    float m_contentWidth = 500.0f;
+    float m_contentWidth = 436.0f;
     float m_totalHeight = 0.0f;
     int m_hoverHitIdx = -1;
     int m_draggingSliderIdx = -1;
