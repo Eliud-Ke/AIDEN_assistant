@@ -363,27 +363,141 @@ class OpenAIWebSocketSession:
                 pass
         return self._conn
 
-    async def stream_events(self, client: AsyncOpenAI, api_kwargs: dict):
+    async def stream_events(self, client: AsyncOpenAI, api_kwargs: dict, steer_poller=None):
         """
         Streams Responses API events over the persistent WebSocket, with automatic
         HTTP+SSE fallback if the socket is unavailable or fails before first event.
+        When `steer_poller` is supplied (Live Voice delegated turns), polls for mid-flight
+        user steering instructions and dispatches native `response.steer` events live.
         """
         conn = await self._get_connection(client)
         if conn is not None:
             yielded_any = False
             finished_cleanly = False
+            recv_task: asyncio.Task | None = None
             try:
                 payload = {k: v for k, v in api_kwargs.items() if k != "stream"}
                 payload["type"] = "response.create"
                 await conn.send(payload)
 
-                async for event in conn:
+                current_resp_id: str | None = None
+                steer_accepted = False
+                steer_pending_tool = False
+                awaiting_successor = False
+                pending_steer_texts: list[str] = []
+
+                while True:
+                    if steer_poller is None:
+                        event = await conn.recv()
+                    else:
+                        if recv_task is None:
+                            recv_task = asyncio.create_task(conn.recv())
+                        done, _ = await asyncio.wait({recv_task}, timeout=0.05)
+                        if not done:
+                            # Poll for mid-flight Live steering while waiting for next server frame
+                            if current_resp_id and not awaiting_successor:
+                                steers = steer_poller()
+                                if steers:
+                                    combined = "\n".join(steers)
+                                    pending_steer_texts.append(combined)
+                                    print(f"🧭 [OPENAI WS] Sending response.steer on {current_resp_id[:20]}...")
+                                    await conn.send({
+                                        "type": "response.steer",
+                                        "previous_response_id": current_resp_id,
+                                        "input": f"[LIVE USER STEER / UPDATE]\n{combined}",
+                                    })
+                            continue
+                        event = recv_task.result()
+                        recv_task = None
+
                     etype = getattr(event, "type", "")
                     if etype == "error":
                         raise RuntimeError(f"OpenAI WS error: {event}")
+
+                    if etype == "response.steer.accepted":
+                        steer_accepted = True
+                        print("🧭 [OPENAI WS] Live steer accepted by gpt-6-luna!")
+                        continue
+                    if etype == "response.steer.pending":
+                        steer_pending_tool = True
+                        print("🧭 [OPENAI WS] Live steer queued behind client tool output (will apply on next step).")
+                        if awaiting_successor:
+                            finished_cleanly = True
+                            break
+                        continue
+                    if etype == "response.steer.failed":
+                        print(f"⚠️ [OPENAI WS] Live steer failed: {getattr(event, 'error', event)}")
+                        steer_accepted = False
+                        if awaiting_successor:
+                            finished_cleanly = True
+                            break
+                        continue
+
+                    if etype == "response.created":
+                        resp_obj = getattr(event, "response", None)
+                        new_rid = getattr(resp_obj, "id", None) if resp_obj else None
+                        if awaiting_successor and new_rid:
+                            print(f"🧭 [OPENAI WS] Steered successor response committed: {new_rid[:24]}...")
+                            awaiting_successor = False
+                            steer_accepted = False
+                            steer_pending_tool = False
+                            current_resp_id = new_rid
+                            yield {
+                                "_type": "steer_successor",
+                                "steer_texts": list(pending_steer_texts),
+                            }
+                            pending_steer_texts.clear()
+                        elif new_rid:
+                            current_resp_id = new_rid
+
                     yielded_any = True
                     yield event
+
+                    # Also check steers right after receiving a frame if we haven't sent yet
+                    if steer_poller is not None and current_resp_id and not awaiting_successor:
+                        steers = steer_poller()
+                        if steers:
+                            combined = "\n".join(steers)
+                            pending_steer_texts.append(combined)
+                            print(f"🧭 [OPENAI WS] Sending response.steer on {current_resp_id[:20]}...")
+                            await conn.send({
+                                "type": "response.steer",
+                                "previous_response_id": current_resp_id,
+                                "input": f"[LIVE USER STEER / UPDATE]\n{combined}",
+                            })
+
                     if etype in ("response.completed", "response.failed", "response.incomplete"):
+                        if (steer_accepted or pending_steer_texts) and not steer_pending_tool and etype != "response.failed":
+                            # Wait briefly for either the steered successor `response.created` or `response.steer.pending`
+                            awaiting_successor = True
+                            try:
+                                next_ev = await asyncio.wait_for(conn.recv(), timeout=3.0)
+                                next_type = getattr(next_ev, "type", "")
+                                if next_type == "response.steer.pending":
+                                    print("🧭 [OPENAI WS] Live steer queued behind client tool output.")
+                                    finished_cleanly = True
+                                    break
+                                if next_type == "response.created":
+                                    resp_obj = getattr(next_ev, "response", None)
+                                    new_rid = getattr(resp_obj, "id", None) if resp_obj else None
+                                    print(f"🧭 [OPENAI WS] Steered successor response committed: {(new_rid or '')[:24]}...")
+                                    awaiting_successor = False
+                                    steer_accepted = False
+                                    steer_pending_tool = False
+                                    current_resp_id = new_rid
+                                    yield {
+                                        "_type": "steer_successor",
+                                        "steer_texts": list(pending_steer_texts),
+                                    }
+                                    pending_steer_texts.clear()
+                                    yield next_ev
+                                    continue
+                                if next_type == "response.steer.accepted":
+                                    steer_accepted = True
+                                    continue
+                            except asyncio.TimeoutError:
+                                finished_cleanly = True
+                                break
                         finished_cleanly = True
                         break
                 return
@@ -393,6 +507,12 @@ class OpenAIWebSocketSession:
                     raise Exception(f"Brain WS Stream Failure: {ws_err}")
                 print(f"⚠️ [OPENAI WS] Falling back to HTTP SSE ({ws_err})")
             finally:
+                if recv_task is not None and not recv_task.done():
+                    recv_task.cancel()
+                    try:
+                        await recv_task
+                    except (asyncio.CancelledError, Exception):
+                        pass
                 if yielded_any and not finished_cleanly:
                     # Caller aborted mid-stream (sleep/cancel/stop) — drop socket so unread frames never leak
                     await self.close()
@@ -1086,7 +1206,8 @@ async def main_loop():
                     print(f"\n🧠 [BRAIN] Thinking (Turn {current_turn})...")
 
                     # Construct stateful or initial Responses API payload with 100% immutable `static_tools`
-                    # Note: OpenAI Responses API requires reasoning.effort="none" when passing `temperature`.
+                    # Note: OpenAI forbids automatic `context_management` compaction on requests that use
+                    # live `response.steer`, so omit compaction on Live-delegated turns where steering is active.
                     if current_turn == 1 or not last_response_id:
                         active_input = [
                             {k: v for k, v in m.items() if k != "_tool_name"}
@@ -1096,11 +1217,12 @@ async def main_loop():
                             "model": BRAIN_MODEL,
                             "input": active_input,
                             "prompt_cache_key": prompt_cache_key,
-                            "context_management": COMPACTION_CONFIG,
                             "stream": True,
                             "reasoning": {"effort": "none"},
                             "temperature": 0.8,
                         }
+                        if not is_live_delegated:
+                            api_kwargs["context_management"] = COMPACTION_CONFIG
                         if static_tools:
                             api_kwargs["tools"] = static_tools
                     else:
@@ -1112,16 +1234,28 @@ async def main_loop():
                             }
                             for r in pending_tool_outputs
                         ]
+                        # Layer B: inject any Live steering tweaks that arrived while a local tool was running
+                        if is_live_delegated:
+                            mid_steers = server.pop_pending_live_steers()
+                            if mid_steers:
+                                steer_msg = {
+                                    "role": "user",
+                                    "content": "[LIVE USER STEER / UPDATE]\n" + "\n".join(mid_steers),
+                                }
+                                messages.append(steer_msg)
+                                active_input.append(steer_msg)
+                                print(f"🧭 [LIVE STEER] Applied mid-tool steer before Turn {current_turn}.")
                         api_kwargs = {
                             "model": BRAIN_MODEL,
                             "previous_response_id": last_response_id,
                             "input": active_input,
                             "prompt_cache_key": prompt_cache_key,
-                            "context_management": COMPACTION_CONFIG,
                             "stream": True,
                             "reasoning": {"effort": "none"},
                             "temperature": 0.8,
                         }
+                        if not is_live_delegated:
+                            api_kwargs["context_management"] = COMPACTION_CONFIG
                         if static_tools:
                             api_kwargs["tools"] = static_tools
 
@@ -1135,10 +1269,30 @@ async def main_loop():
                     live_tool_names = []
                     full_ai_msg = ""
 
-                    async with aclosing(openai_ws.stream_events(brain_client, api_kwargs)) as response_stream:
+                    steer_poller_fn = server.pop_pending_live_steers if is_live_delegated else None
+                    async with aclosing(
+                        openai_ws.stream_events(brain_client, api_kwargs, steer_poller=steer_poller_fn)
+                    ) as response_stream:
                         async for event in response_stream:
                             if shortcut_sleep_event.is_set() or stop_event.is_set() or cancel_task_event.is_set():
                                 break
+
+                            if isinstance(event, dict) and event.get("_type") == "steer_successor":
+                                # Reset partial buffers cleanly so the steered successor replaces the abandoned draft
+                                steer_texts = event.get("steer_texts") or []
+                                if steer_texts:
+                                    messages.append({
+                                        "role": "user",
+                                        "content": "[LIVE USER STEER / UPDATE]\n" + "\n".join(steer_texts),
+                                    })
+                                first_token = True
+                                tool_calls_buffer.clear()
+                                step_server_items.clear()
+                                is_tool_call = False
+                                live_tool_names.clear()
+                                full_ai_msg = ""
+                                card_queue.clear_pending_cards()
+                                continue
 
                             event_type = getattr(event, "type", "")
 
