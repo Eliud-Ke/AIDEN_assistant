@@ -670,6 +670,7 @@ async def main_loop():
                     memory_manager.trigger_consolidation(session_history)
                     session_history.clear()
                 working_memory.clear()
+                system_ans.reset_prompt_delta()
 
                 base_persona = config.get_assembled_persona()
                 fresh_memory = memory_manager.get_memory_context()
@@ -749,13 +750,13 @@ async def main_loop():
                 await server.broadcast_ui_tag_async("Thinking")
 
             try:
-                # ⚡ DYNAMIC CONSCIOUSNESS READ (EVERY TURN) - Instant RAM Access
+                # ⚡ DYNAMIC CONSCIOUSNESS READ (EVERY TURN) - Full on Turn 1, Delta-only on Turns 2+
                 try:
-                    dynamic_consciousness = system_ans.get_consciousness_prompt()
+                    dynamic_consciousness = system_ans.get_consciousness_prompt(delta=bool(working_memory))
                 except Exception as e:
                     print(
                         f"⚠️ [SYSTEM] Failed to read RAM consciousness state: {e}")
-                    dynamic_consciousness = "\n[CURRENT CONSCIOUSNESS STATE]\nMOOD: Sassy\n"
+                    dynamic_consciousness = "[ANS]\nVIBE: Sassy"
 
                 # 1. Initialize Active Context Array with the FROZEN Vault
                 messages = [{"role": "developer", "content": static_system_rules}]
@@ -1195,19 +1196,36 @@ async def main_loop():
                         )
                         delegate_resolved = True
 
-                # ⚡ --- WORKING MEMORY SLIDING WINDOW GUARDRAIL --- ⚡
-                total_chars = sum(
-                    len(str(msg.get("content") or msg.get("output") or msg.get("arguments") or ""))
-                    for msg in working_memory
-                )
-                if total_chars > 18000:
+                # ⚡ --- WORKING MEMORY HYSTERESIS GUARDRAIL (CACHE-FRIENDLY) --- ⚡
+                # Allow append-only growth up to 32k chars (~8k tokens) for continuous KV cache hits,
+                # then prune cleanly ONCE down to <=12k chars on a user turn boundary (instead of
+                # slicing off the front on every turn and repeatedly busting the history cache).
+                def _msg_char_len(m: dict) -> int:
+                    if m.get("type") == "tool_search_output":
+                        return len(json.dumps(m.get("tools", []), ensure_ascii=False))
+                    return len(str(m.get("content") or m.get("output") or m.get("arguments") or ""))
+
+                WORKING_MEMORY_HIGH_CHARS = 32000
+                WORKING_MEMORY_LOW_CHARS = 12000
+                total_chars = sum(_msg_char_len(msg) for msg in working_memory)
+                if total_chars > WORKING_MEMORY_HIGH_CHARS:
                     print(
-                        f"\n>> [SYSTEM] Working memory threshold exceeded ({total_chars} chars). Consolidating securely...")
-                    working_memory = working_memory[-14:]
-                    while working_memory and working_memory[0].get("role") != "user":
-                        working_memory.pop(0)
+                        f"\n>> [SYSTEM] Working memory ceiling reached ({total_chars:,} chars). Pruning cleanly to <= {WORKING_MEMORY_LOW_CHARS:,} chars...")
+                    kept = []
+                    kept_chars = 0
+                    for msg in reversed(working_memory):
+                        c = _msg_char_len(msg)
+                        if kept and (kept_chars + c) > WORKING_MEMORY_LOW_CHARS:
+                            break
+                        kept.append(msg)
+                        kept_chars += c
+                    kept.reverse()
+                    while kept and kept[0].get("role") != "user":
+                        kept.pop(0)
+                    working_memory = kept
+                    system_ans.reset_prompt_delta()
                     print(
-                        ">> [SYSTEM] Short-term context successfully pruned and consolidated.")
+                        f">> [SYSTEM] Short-term context pruned cleanly ({len(working_memory)} items, {sum(_msg_char_len(m) for m in working_memory):,} chars).")
 
             except Exception as e:
                 print(f"\n🔴 [CRITICAL BRAIN ERROR]: {e}\n")

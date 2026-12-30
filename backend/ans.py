@@ -72,6 +72,13 @@ IGNORED_PROCESSES = frozenset({
     "powertoys.peek.ui.exe",
     "hpaudiocontrol.exe",
     "raycast.exe",
+    "rainmeter.exe",
+    "wallpaper32.exe",
+    "wallpaper64.exe",
+    "lively.exe",
+    "livelywpf.exe",
+    "widgets.exe",
+    "widgetservice.exe",
     "applicationframehost.exe",
     "textinputhost.exe",
     "searchhost.exe",
@@ -88,6 +95,7 @@ IGNORED_TITLES = (
     "windows input experience",
     "nxdock",
     "hp audio control",
+    "rainmeter",
 )
 
 AIDEN_OWN_TITLES = frozenset({
@@ -318,6 +326,9 @@ class AutonomicNervousSystem:
         self._cached_notifs_line = ""
         self._com_initialized = False
         self._cached_volume_endpoint = None
+        self._last_emitted_fields: dict[str, str] | None = None
+        self._last_emitted_vitals_meta: tuple[int, int, int, str, str] | None = None
+        self._latest_vitals_meta: tuple[int, int, int, str, str] = (0, 0, -1, "", "")
 
         # Lifecycle gating: ANS is ON while awake, parked (0 wakeups/sec) while asleep
         self._state_lock = threading.Lock()
@@ -555,34 +566,97 @@ class AutonomicNervousSystem:
             self.state["notifs_str"] = self._cached_notifs_line
             self.state["current_mood"] = mood
             self.state["vibe_str"] = vibe
+            bat_pct = int(round(battery.percent)) if battery else -1
+            pwr_str = ("AC" if battery.power_plugged else "Battery") if battery else "Desktop"
+            self._latest_vitals_meta = (cpu_usage, ram_usage, bat_pct, pwr_str, vol_str or "")
 
-    def get_consciousness_prompt(self) -> str:
-        """Returns the compact, structured consciousness block for main.py to inject."""
+    def reset_prompt_delta(self) -> None:
+        """Clears cached ANS delta state (call on sleep or working_memory prune so next turn sends full ANS)."""
         with self.lock:
-            lines = [
-                "\n[CURRENT CONSCIOUSNESS STATE]",
-                f"USER: {self.state['user_name']} | TIME: {self.state['time_str']}",
-                f"VITALS: {self.state['vitals_str']}",
-                f"FOCUS: {self.state['focus_str']}",
-            ]
-            if self.state.get("open_windows_str"):
-                lines.append(f"OPEN_WINDOWS: {self.state['open_windows_str']}")
-            if self.state.get("media_str"):
-                lines.append(f"MEDIA: {self.state['media_str']}")
-            if self.state.get("notifs_str"):
-                lines.append(f"NOTIFS: {self.state['notifs_str']}")
+            self._last_emitted_fields = None
+            self._last_emitted_vitals_meta = None
+
+    def _vitals_changed_significantly(self) -> bool:
+        """Suppresses noisy 1-2% CPU/RAM ticks on delta turns unless a meaningful change occurred."""
+        prev = self._last_emitted_vitals_meta
+        cur = self._latest_vitals_meta
+        if prev is None:
+            return True
+        p_cpu, p_ram, p_bat, p_pwr, p_vol = prev
+        c_cpu, c_ram, c_bat, c_pwr, c_vol = cur
+        if p_pwr != c_pwr or p_vol != c_vol:
+            return True
+        if c_bat != -1 and p_bat != -1 and abs(c_bat - p_bat) >= 5:
+            return True
+        if abs(c_cpu - p_cpu) >= 15 or (c_cpu >= 80 and p_cpu < 80) or (c_cpu < 80 and p_cpu >= 80):
+            return True
+        if abs(c_ram - p_ram) >= 5:
+            return True
+        return False
+
+    def get_consciousness_prompt(self, delta: bool = False) -> str:
+        """
+        Returns the compact consciousness block for main.py to inject.
+        When `delta=True` (Turns 2+ in an active session), emits ONLY fields that changed
+        since the previous turn (or `[ANS: unchanged]`) to keep working_memory lean
+        without mutating prior turns (100% KV-cache safe).
+        """
+        with self.lock:
+            work_line = ""
             try:
                 try:
                     import tools_antigravity
                 except ImportError:
                     from backend import tools_antigravity  # type: ignore
-                work_line = tools_antigravity.get_ans_work_jobs_line()
-                if work_line:
-                    lines.append(f"WORK_JOBS: {work_line}")
+                work_line = tools_antigravity.get_ans_work_jobs_line() or ""
             except Exception:
                 pass
-            lines.append(f"VIBE: {self.state['vibe_str']}\n")
-            return "\n".join(lines)
+
+            current_fields = {
+                "USER": self.state["user_name"],
+                "TIME": self.state["time_str"],
+                "VITALS": self.state["vitals_str"],
+                "FOCUS": self.state["focus_str"],
+                "OPEN_WINDOWS": self.state.get("open_windows_str", ""),
+                "MEDIA": self.state.get("media_str", ""),
+                "NOTIFS": self.state.get("notifs_str", ""),
+                "WORK_JOBS": work_line,
+                "VIBE": self.state["vibe_str"],
+            }
+
+            if not delta or self._last_emitted_fields is None:
+                lines = [
+                    "[ANS]",
+                    f"USER: {current_fields['USER']} | TIME: {current_fields['TIME']}",
+                    f"VITALS: {current_fields['VITALS']}",
+                    f"FOCUS: {current_fields['FOCUS']}",
+                ]
+                for opt_k in ("OPEN_WINDOWS", "MEDIA", "NOTIFS", "WORK_JOBS"):
+                    if current_fields[opt_k]:
+                        lines.append(f"{opt_k}: {current_fields[opt_k]}")
+                lines.append(f"VIBE: {current_fields['VIBE']}")
+                self._last_emitted_fields = dict(current_fields)
+                self._last_emitted_vitals_meta = self._latest_vitals_meta
+                return "\n".join(lines)
+
+            prev = self._last_emitted_fields
+            changed_lines = []
+            for key in ("USER", "TIME", "VITALS", "FOCUS", "OPEN_WINDOWS", "MEDIA", "NOTIFS", "WORK_JOBS", "VIBE"):
+                val = current_fields[key]
+                old = prev.get(key, "")
+                if key == "VITALS":
+                    if self._vitals_changed_significantly():
+                        changed_lines.append(f"VITALS: {val}")
+                        self._last_emitted_vitals_meta = self._latest_vitals_meta
+                        prev["VITALS"] = val
+                    continue
+                if val != old:
+                    changed_lines.append(f"{key}: {val if val else 'None'}")
+                    prev[key] = val
+
+            if not changed_lines:
+                return "[ANS: unchanged]"
+            return "[ANS Δ]\n" + "\n".join(changed_lines)
 
 
 system_ans = AutonomicNervousSystem()
