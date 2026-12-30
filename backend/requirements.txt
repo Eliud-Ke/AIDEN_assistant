@@ -25,7 +25,7 @@ more-itertools==11.2.1
 mss==10.2.0
 narwhals==2.27.1
 numpy==2.5.4
-openai==3.36.1
+openai==3.76.1
 packaging==26.3
 pefile==2024.8.26
 pillow==13.0.0
