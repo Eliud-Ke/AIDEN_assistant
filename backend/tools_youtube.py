@@ -432,21 +432,19 @@ YOUTUBE_TOOLS_SCHEMA = [
         "type": "function",
         "name": "search_youtube",
         "description": (
-            "Searches YouTube for up to 4 matching videos and automatically mounts an interactive "
-            "4-dot Hero Video Carousel Card below your reply. Use this whenever the user explicitly "
-            "asks to find, search, show, or watch YouTube videos on a topic. Always pass clean "
-            "search keywords without conversational filler."
+            "Searches YouTube (up to 4 videos) and auto-mounts a Hero Video Carousel Card. "
+            "Use when user explicitly asks to find/show videos."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "Clean YouTube search keywords (e.g. 'backpropagation explained visually', 'rust async tokio tutorial').",
+                    "description": "Clean search keywords.",
                 },
                 "max_results": {
                     "type": "integer",
-                    "description": "Number of videos to include in the carousel (1 to 4, default 4).",
+                    "description": "1-4 (default 4).",
                 },
             },
             "required": ["query"],
@@ -457,18 +455,16 @@ YOUTUBE_TOOLS_SCHEMA = [
         "type": "function",
         "name": "video_suggestion",
         "description": (
-            "Quietly fetches ONE relevant YouTube walkthrough or explainer video and mounts a "
-            "clean Hero Video Card beneath your explanation. Call this selectively when answering "
-            "conceptual learning questions, how-to tutorials, DIY/hardware guides, troubleshooting, "
-            "or visual topics where a video genuinely deepens understanding — NEVER on casual "
-            "small talk, simple factual lookups, or OS/email/calendar/Spotify tasks."
+            "Quietly mounts 1 helpful YouTube walkthrough card below your reply for complex how-to, "
+            "DIY, conceptual, or visual topics. Never call on small talk, quick facts, or "
+            "OS/email/calendar/Spotify tasks."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "Targeted search keywords for a clear walkthrough or tutorial video on the topic being explained.",
+                    "description": "Tutorial search keywords.",
                 },
             },
             "required": ["query"],
