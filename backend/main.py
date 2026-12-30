@@ -43,6 +43,7 @@ import threading
 import time
 import asyncio
 from contextlib import aclosing
+import hashlib
 import json
 import re
 import os
@@ -149,13 +150,46 @@ except ImportError:
 # 1. SETUP & AUTH
 SECURE_API_KEY = ensure_api_key()
 brain_client = AsyncOpenAI(api_key=SECURE_API_KEY or "missing-key")
+BRAIN_MODEL = "gpt-5.6-luna"
+
+
+def build_prompt_cache_key() -> str:
+    """Builds a stable per-user/PC cache routing key (no raw PII) to keep wakes pinned to the same warm GPU shard."""
+    try:
+        user_id = os.getlogin()
+    except Exception:
+        user_id = "user"
+    host_id = os.environ.get("COMPUTERNAME") or os.environ.get("HOSTNAME") or "pc"
+    digest = hashlib.sha256(f"{user_id}:{host_id}".encode("utf-8")).hexdigest()[:12]
+    return f"aiden-desktop-{digest}"
+
+
+def build_developer_message(base_persona: str, fresh_memory: str, recent_episodes: str) -> dict:
+    """
+    Builds the frozen developer prompt with 2 explicit OpenAI prompt cache breakpoints:
+      - Breakpoint #1 after `base_persona + [LONG TERM FACTS]`: survives sleep-time episode updates!
+      - Breakpoint #2 after `[PAST EPISODES]`: survives working_memory pruning & fresh wakes!
+    """
+    blocks = [
+        {
+            "type": "input_text",
+            "text": f"{base_persona}\n\n[LONG TERM FACTS]\n{fresh_memory}",
+            "prompt_cache_breakpoint": {"mode": "explicit"},
+        },
+        {
+            "type": "input_text",
+            "text": f"\n\n[PAST EPISODES]\n{recent_episodes}",
+            "prompt_cache_breakpoint": {"mode": "explicit"},
+        },
+    ]
+    return {"role": "developer", "content": blocks}
 
 
 class OpenAIWebSocketSession:
     """
     Manages a persistent OpenAI Responses API WebSocket (`client.responses.connect()`).
-    - Pre-warms in the background the instant AIDEN wakes via shortcut so Turn 1 rides
-      an already-open socket (eliminating ~1.4s handshake latency).
+    - On Wake shortcut, opens the socket AND fires `prompt_cache_options={'prewarm': True}`
+      in the background while the user types Turn 1 (zero output tokens; Turn 1 hits ~99% cache!).
     - Closes cleanly on Sleep or Shutdown (zero idle sockets while dormant).
     - Automatically falls back to HTTP+SSE (`client.responses.create`) if the socket
       cannot connect or drops before emitting events.
@@ -167,34 +201,90 @@ class OpenAIWebSocketSession:
         self._client: AsyncOpenAI | None = None
         self._connect_task: asyncio.Task | None = None
 
-    def prewarm(self, client: AsyncOpenAI) -> None:
-        """Non-blocking background handshake triggered on Wake shortcut."""
+    def prewarm(
+        self,
+        client: AsyncOpenAI,
+        *,
+        static_tools: list | None = None,
+        developer_message: dict | None = None,
+        prompt_cache_key: str = "",
+    ) -> None:
+        """Non-blocking background WS connect + optional KV-cache prewarm triggered on Wake shortcut."""
         api_key = getattr(client, "api_key", "") or ""
         if not api_key or api_key == "missing-key":
             return
-        if self._conn is not None and self._client is client:
+        if self._conn is not None and self._client is client and developer_message is None:
             return
         if self._connect_task is not None and not self._connect_task.done() and self._client is client:
             return
         self._client = client
-        self._connect_task = asyncio.create_task(self._connect_bg(client))
+        self._connect_task = asyncio.create_task(
+            self._connect_bg(
+                client,
+                static_tools=static_tools,
+                developer_message=developer_message,
+                prompt_cache_key=prompt_cache_key,
+            )
+        )
 
-    async def _connect_bg(self, client: AsyncOpenAI) -> None:
+    async def _connect_bg(
+        self,
+        client: AsyncOpenAI,
+        *,
+        static_tools: list | None = None,
+        developer_message: dict | None = None,
+        prompt_cache_key: str = "",
+    ) -> None:
         t0 = time.perf_counter()
         try:
-            if self._cm is not None:
-                await self._close_internal()
-            cm = client.responses.connect()
-            conn = await cm.__aenter__()
-            self._cm = cm
-            self._conn = conn
-            self._client = client
-            print(f"🔌 [OPENAI WS] Persistent socket warm ({time.perf_counter() - t0:.2f}s)")
+            if self._conn is None or self._client is not client:
+                if self._cm is not None:
+                    await self._close_internal()
+                cm = client.responses.connect()
+                conn = await cm.__aenter__()
+                self._cm = cm
+                self._conn = conn
+                self._client = client
+                print(f"🔌 [OPENAI WS] Persistent socket warm ({time.perf_counter() - t0:.2f}s)")
+
+            # Run GPU KV-cache prewarm over the freshly opened socket while user types Turn 1
+            if developer_message is not None and self._conn is not None:
+                t_pw = time.perf_counter()
+                pw_payload: dict = {
+                    "type": "response.create",
+                    "model": BRAIN_MODEL,
+                    "input": [developer_message],
+                    "prompt_cache_options": {"prewarm": True},
+                    "reasoning": {"effort": "none"},
+                    "temperature": 0.8,
+                }
+                if static_tools:
+                    pw_payload["tools"] = static_tools
+                if prompt_cache_key:
+                    pw_payload["prompt_cache_key"] = prompt_cache_key
+
+                await self._conn.send(pw_payload)
+                async for ev in self._conn:
+                    et = getattr(ev, "type", "")
+                    if et == "error":
+                        raise RuntimeError(f"Prewarm WS error: {ev}")
+                    if et in ("response.completed", "response.failed", "response.incomplete"):
+                        resp_obj = getattr(ev, "response", None)
+                        usage = getattr(resp_obj, "usage", None) if resp_obj else None
+                        det = getattr(usage, "input_tokens_details", None) if usage else None
+                        cached_t = int(getattr(det, "cached_tokens", 0) or 0) if det else 0
+                        write_t = int(getattr(det, "cache_write_tokens", 0) or 0) if det else 0
+                        print(
+                            f"🧊 [OPENAI CACHE] Pre-warmed in {time.perf_counter() - t_pw:.2f}s "
+                            f"(cached: {cached_t:,} | written: {write_t:,})"
+                        )
+                        break
         except asyncio.CancelledError:
+            # If cancelled mid-prewarm (e.g. user slept immediately), close socket to avoid stale frames
+            await self._close_internal()
             raise
         except Exception as e:
-            self._cm = None
-            self._conn = None
+            await self._close_internal()
             print(f"⚠️ [OPENAI WS] Pre-warm failed (will use HTTP fallback): {e}")
 
     async def _close_internal(self) -> None:
@@ -208,7 +298,7 @@ class OpenAIWebSocketSession:
                 pass
 
     async def close(self) -> None:
-        """Cancels any pending handshake and closes the persistent WebSocket cleanly."""
+        """Cancels any pending handshake/prewarm and closes the persistent WebSocket cleanly."""
         task = self._connect_task
         self._connect_task = None
         if task is not None and not task.done():
@@ -222,26 +312,29 @@ class OpenAIWebSocketSession:
         if was_open:
             print("🔌 [OPENAI WS] Persistent socket closed (sleep/shutdown).")
 
-    async def _get_connection(self, client: AsyncOpenAI, timeout: float = 3.0):
+    async def _get_connection(self, client: AsyncOpenAI, timeout: float = 4.5):
         if self._client is not None and self._client is not client:
             await self.close()
+
+        # Always await any in-flight connect/prewarm task before reusing self._conn
+        # so Turn 1 never collides with prewarm frames and immediately hits the warm cache.
+        if self._connect_task is not None and not self._connect_task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(self._connect_task), timeout=timeout)
+            except asyncio.TimeoutError:
+                await self.close()
+                return None
+            except Exception:
+                pass
 
         if self._conn is not None:
             return self._conn
 
-        if self._connect_task is not None and not self._connect_task.done():
-            try:
-                await asyncio.wait_for(asyncio.shield(self._connect_task), timeout=timeout)
-            except Exception:
-                pass
-            if self._conn is not None:
-                return self._conn
-
-        # Socket wasn't pre-warmed or dropped earlier; try a quick on-demand connect
+        # Socket wasn't pre-warmed or dropped earlier; try a quick on-demand connect (without extra prewarm)
         self.prewarm(client)
         if self._connect_task is not None:
             try:
-                await asyncio.wait_for(asyncio.shield(self._connect_task), timeout=timeout)
+                await asyncio.wait_for(asyncio.shield(self._connect_task), timeout=3.0)
             except Exception:
                 pass
         return self._conn
@@ -715,12 +808,13 @@ async def main_loop():
     # ⚡ Load assembled persona & 100% immutable Responses API tools (server tool_search + deferred namespaces)
     base_persona = config.get_assembled_persona()
     static_tools = build_static_responses_tools()
+    prompt_cache_key = build_prompt_cache_key()
 
-    # ⚡ Initial Long-Term Memory Load
+    # ⚡ Initial Long-Term Memory Load (with 2 explicit cache breakpoints)
     print(">> [SYSTEM] Loading long-term memory into RAM...")
     fresh_memory = memory_manager.get_memory_context()
     recent_episodes = memory_manager.get_recent_episodes()
-    static_system_rules = f"{base_persona}\n\n[LONG TERM FACTS]\n{fresh_memory}\n\n[PAST EPISODES]\n{recent_episodes}"
+    static_developer_msg = build_developer_message(base_persona, fresh_memory, recent_episodes)
 
     chat_history = []      # Legacy Memory: Keeps the last 20 messages
     working_memory = []    # Native Memory: Multi-step OpenAI context
@@ -766,13 +860,18 @@ async def main_loop():
         server.set_ui_pip_minimized(False)
         system_ans.set_awake(True)
 
-        # Ensure fresh API key & pre-warm persistent OpenAI WebSocket while user types Turn 1
+        # Ensure fresh API key & pre-warm persistent OpenAI WebSocket + GPU KV cache while user types Turn 1
         latest_key = get_api_key()
         if latest_key and latest_key != SECURE_API_KEY:
             SECURE_API_KEY = latest_key
             await openai_ws.close()
             brain_client = AsyncOpenAI(api_key=SECURE_API_KEY)
-        openai_ws.prewarm(brain_client)
+        openai_ws.prewarm(
+            brain_client,
+            static_tools=static_tools,
+            developer_message=static_developer_msg,
+            prompt_cache_key=prompt_cache_key,
+        )
 
         if detector:
             detector.set_state("awake")
@@ -828,7 +927,7 @@ async def main_loop():
                 base_persona = config.get_assembled_persona()
                 fresh_memory = memory_manager.get_memory_context()
                 recent_episodes = memory_manager.get_recent_episodes()
-                static_system_rules = f"{base_persona}\n\n[LONG TERM FACTS]\n{fresh_memory}\n\n[PAST EPISODES]\n{recent_episodes}"
+                static_developer_msg = build_developer_message(base_persona, fresh_memory, recent_episodes)
                 print("🟢 [SYSTEM] Memory consolidated. Aiden is now asleep.")
                 is_awake = False
                 break
@@ -913,8 +1012,8 @@ async def main_loop():
                         f"⚠️ [SYSTEM] Failed to read RAM consciousness state: {e}")
                     dynamic_consciousness = "[ANS]\nVIBE: Sassy"
 
-                # 1. Initialize Active Context Array with the FROZEN Vault
-                messages = [{"role": "developer", "content": static_system_rules}]
+                # 1. Initialize Active Context Array with the FROZEN Vault (2 explicit cache breakpoints)
+                messages = [static_developer_msg]
 
                 # 2. CLEAN WORKING MEMORY: Inject past turns
                 if working_memory:
@@ -968,8 +1067,9 @@ async def main_loop():
                             for m in messages
                         ]
                         api_kwargs = {
-                            "model": "gpt-5.6-luna",
+                            "model": BRAIN_MODEL,
                             "input": active_input,
+                            "prompt_cache_key": prompt_cache_key,
                             "stream": True,
                             "reasoning": {"effort": "none"},
                             "temperature": 0.8,
@@ -986,9 +1086,10 @@ async def main_loop():
                             for r in pending_tool_outputs
                         ]
                         api_kwargs = {
-                            "model": "gpt-5.6-luna",
+                            "model": BRAIN_MODEL,
                             "previous_response_id": last_response_id,
                             "input": active_input,
+                            "prompt_cache_key": prompt_cache_key,
                             "stream": True,
                             "reasoning": {"effort": "none"},
                             "temperature": 0.8,
