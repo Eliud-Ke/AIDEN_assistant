@@ -575,7 +575,7 @@ async def main_loop():
     # ⚡ Initial Long-Term Memory Load
     print(">> [SYSTEM] Loading long-term memory into RAM...")
     fresh_memory = memory_manager.get_memory_context()
-    recent_episodes = memory_manager.get_recent_episodes(limit=10)
+    recent_episodes = memory_manager.get_recent_episodes()
     static_system_rules = f"{base_persona}\n\n[LONG TERM FACTS]\n{fresh_memory}\n\n[PAST EPISODES]\n{recent_episodes}"
 
     chat_history = []      # Legacy Memory: Keeps the last 20 messages
@@ -673,7 +673,7 @@ async def main_loop():
 
                 base_persona = config.get_assembled_persona()
                 fresh_memory = memory_manager.get_memory_context()
-                recent_episodes = memory_manager.get_recent_episodes(limit=10)
+                recent_episodes = memory_manager.get_recent_episodes()
                 static_system_rules = f"{base_persona}\n\n[LONG TERM FACTS]\n{fresh_memory}\n\n[PAST EPISODES]\n{recent_episodes}"
                 print("🟢 [SYSTEM] Memory consolidated. Aiden is now asleep.")
                 is_awake = False

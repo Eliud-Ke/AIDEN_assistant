@@ -76,7 +76,8 @@ def _clean_text_for_context(text: str, max_chars: int = 0) -> str:
     cleaned = re.sub(r"::system-slider\[.*?\]::", "", cleaned, flags=re.DOTALL)
     cleaned = re.sub(r"::location-card\[.*?\]::", "", cleaned, flags=re.DOTALL)
     cleaned = re.sub(r"::weather-card\[.*?\]::", "", cleaned, flags=re.DOTALL)
-    cleaned = re.sub(r"::spotify-(?:artist|tracks|albums)-card\[.*?\]::", "", cleaned, flags=re.DOTALL)
+    cleaned = re.sub(r"::spotify-(?:artist|tracks|albums|playlists|library-playlists)-card\[.*?\]::", "", cleaned, flags=re.DOTALL)
+    cleaned = re.sub(r"::youtube-card\[.*?\]::", "", cleaned, flags=re.DOTALL)
     cleaned = re.sub(r"::media-gallery\[.*?\]::", "", cleaned, flags=re.DOTALL)
     cleaned = re.sub(r"\[([^\]]+)\]\(https?://[^\)]+\)", r"[\1]", cleaned)
     cleaned = re.sub(r"https?://\S+", "", cleaned)
@@ -108,8 +109,8 @@ def get_memory_context():
         return f"Error loading memories: {e}"
 
 
-def get_recent_episodes(limit=10):
-    """LEVEL 0 MEMORY: Injects L1 (Last 5 Messages) and L2 (Next 15 Summaries) into the prompt."""
+def get_recent_episodes(limit=7):
+    """LEVEL 0 MEMORY: Injects compact L1 (Last 3 Messages) and L2 (Recent Session Summaries)."""
     init_memory()
     try:
         with episodic_lock:
@@ -119,32 +120,34 @@ def get_recent_episodes(limit=10):
         if not ledger:
             return ""
 
-        recent_l1_episodes = ledger[:5]
-        recent_l2 = ledger[5:limit]
+        recent_l1_episodes = ledger[:3]
+        recent_l2 = ledger[3:limit]
 
-        context_str = "\n[LEVEL 0 MEMORY: YOUR CONTINUOUS CONVERSATION CACHE]\n"
+        parts = []
 
         if recent_l1_episodes:
             flattened_turns = []
             for ep in reversed(recent_l1_episodes):
                 flattened_turns.extend(ep.get("actual_context", []))
 
-            last_5_messages = flattened_turns[-5:]
+            last_turns = flattened_turns[-3:]
 
-            if last_5_messages:
-                context_str += "--- L1 CACHE: EXACT TRANSCRIPT (LAST 5 MESSAGES) ---\n"
-                for turn in last_5_messages:
-                    clean_aiden = _clean_text_for_context(turn.get('aiden', ''), max_chars=650)
-                    context_str += f"USER: {turn.get('user', '')}\n"
-                    context_str += f"AIDEN: {clean_aiden}\n\n"
+            if last_turns:
+                l1_lines = ["Recent turns:"]
+                for turn in last_turns:
+                    clean_user = _clean_text_for_context(turn.get('user', ''), max_chars=200)
+                    clean_aiden = _clean_text_for_context(turn.get('aiden', ''), max_chars=280)
+                    l1_lines.append(f"U: {clean_user}\nA: {clean_aiden}")
+                parts.append("\n".join(l1_lines))
 
         if recent_l2:
-            context_str += "--- L2 CACHE: SUMMARIES ONLY (PREVIOUS SESSIONS) ---\n"
-            for i, ep in enumerate(recent_l2):
-                context_str += f"{i+6}. DATE: {ep.get('date', 'Unknown')} | TOPIC: {ep.get('main_agenda', 'Unknown')}\n"
-                context_str += f"   SUMMARY: {ep.get('details', '')}\n\n"
+            l2_lines = ["Earlier sessions:"]
+            for ep in recent_l2:
+                details = _clean_text_for_context(ep.get('details', ''), max_chars=220)
+                l2_lines.append(f"- {ep.get('date', '?')} | {ep.get('main_agenda', '?')}: {details}")
+            parts.append("\n".join(l2_lines))
 
-        return context_str + "\n"
+        return "\n\n".join(parts)
     except Exception as e:
         print(f"⚠️ [SYSTEM] Failed to load recent episodes: {e}")
         return ""
