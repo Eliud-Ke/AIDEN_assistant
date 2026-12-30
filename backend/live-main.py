@@ -10,6 +10,8 @@ Run from the repo root:
 Optional flags:
     --model gemini-4-live       Model ID (default: gemini-4-live)
     --voice Puck                Prebuilt Gemini voice name (optional)
+    --screen [monitor|active_window]  Start with live delta-gated screen sharing enabled
+    --proactive-video           Allow unprompted visual commentary while screen sharing
     --list-devices              Show available mic/speaker devices and exit
 """
 
@@ -43,6 +45,12 @@ from google.genai import types
 from auth_manager import get_gemini_api_key
 from configuration import AGENT_NAME, config
 import memory_manager
+try:
+    from live_screen import LiveScreenStreamer, ScreenFramePacket
+except Exception as _screen_import_err:
+    LiveScreenStreamer = None  # type: ignore
+    ScreenFramePacket = None  # type: ignore
+    print(f"[AIDEN Live] Notice: live_screen unavailable ({_screen_import_err})", flush=True)
 
 # Gemini Live native audio format:
 # - Input:  16 kHz, mono, 16-bit signed PCM (little-endian)
@@ -54,6 +62,11 @@ INPUT_BLOCK_SIZE = 1600   # 100 ms chunks (Google Live recommended — ~38% lowe
 OUTPUT_BLOCK_SIZE = 2048  # ~85 ms playback chunks for stutter-free PortAudio headroom
 DEFAULT_MODEL = os.environ.get("GEMINI_LIVE_MODEL", "gemini-4-live")
 MAIN_WS_URL = os.environ.get("AIDEN_WS_URL", "ws://127.0.0.1:8765")
+
+# Context window compression & seamless session resumption defaults
+COMPRESSION_TRIGGER_TOKENS = 80_000
+COMPRESSION_TARGET_TOKENS = 32_000
+MAX_RECONNECT_ATTEMPTS = 5
 
 LIVE_TOOLS = types.Tool(
     function_declarations=[
@@ -70,9 +83,9 @@ LIVE_TOOLS = types.Tool(
             name="delegate_task",
             description=(
                 "Delegates an action, search, or PC/service task to Aiden's supporting main agent, "
-                "which has full access to desktop apps, browser, files, screen vision, web search, "
-                "weather, location, system controls, YouTube, Spotify, Gmail, Calendar, Obsidian notes, "
-                "Antigravity coding/work mode, and interactive glass UI cards. "
+                "which has full access to desktop apps, browser, files, web search, weather, location, "
+                "system controls, YouTube, Spotify, Gmail, Calendar, Obsidian notes, Antigravity coding/work "
+                "mode, and interactive glass UI cards. "
                 "Only ONE delegated task can run at a time: returns status='started' immediately, or "
                 "busy=true if another task is already running. Progress and final completion signals "
                 "are pushed automatically into this conversation."
@@ -137,7 +150,7 @@ SUPPORTING_AGENT_CAPABILITIES = (
     "A supporting Aiden agent running directly on the user's PC has tools for the following capabilities "
     "(accessible by calling `delegate_task` with a clear natural-language request):\n"
     "- Apps & Websites: Launch or close installed desktop/Store apps, list installed apps, and open any website or URL (e.g., YouTube, Gmail, docs) in the browser.\n"
-    "- Screen Vision & Windows: Inspect active/open windows and visually look at the user's screen or a specific window to read text, code, errors, or UI.\n"
+    "- Screen Vision & Windows: Inspect open windows or take a deep high-detail inspection when explicitly needed (for everyday visual questions, use your own live 1080p video feed directly!).\n"
     "- System Hardware Controls: Adjust system volume and display brightness, open Windows Settings pages (Wi-Fi, Bluetooth, Display, etc.), and trigger system power actions (lock, sleep, restart, shutdown).\n"
     "- Live Web Search, Weather & Location: Grounded real-time web search for news/facts/docs, live weather forecasts with visual cards, and current GPS/Wi-Fi location.\n"
     "- Media, YouTube & Spotify: Universal playback controls (play, pause, skip, previous, restart, currently playing), YouTube video search & visual walkthrough cards, and Spotify search/playlists/playback/shuffle/repeat/liking tracks.\n"
@@ -196,7 +209,7 @@ class AudioOutputBuffer:
         return bytes(out), lvl
 
 
-def build_voice_system_instruction() -> str:
+def build_voice_system_instruction(proactive_video: bool = False) -> str:
     """Builds a voice-first system instruction with Aiden's persona, custom rules, and memory (no ANS)."""
     try:
         config._load_user_preferences()
@@ -220,11 +233,16 @@ def build_voice_system_instruction() -> str:
 
     voice_rules = [
         "VOICE STYLE: You are currently in a live real-time audio-to-audio voice conversation. Keep responses natural, conversational, punchy, and concise. Strictly NEVER use markdown, code fences, LaTeX, emojis, URLs, bullet symbols, em dashes, or special card tags because your reply is spoken aloud.",
+        "LIVE REAL-TIME 1080p SCREEN VISION: You continuously see the user's full 1080p desktop screen in real time every second! Answer visual questions about what is on their screen (code, errors, layouts, websites, apps, designs) directly yourself from your live video feed without delegating `look_at_screen`.",
         "CONSCIOUSNESS TOOL: Use `get_consciousness_state` whenever you need the current time or date, want to understand the user's PC environment (focused app, open windows, system vitals, playing media, or mood/vibe), or before planning/delegating a task where live context is relevant. Never guess the time, open apps, or what's playing.",
-        "DELEGATION & TASK MANAGEMENT (`delegate_task`, `steer_task`, `check_task_progress`, `stop_task`): For casual conversation, jokes, ideas, explanations, or memory recall, answer directly yourself without delegating. Whenever the user asks to perform ANY action or lookup listed under [SUPPORTING AGENT CAPABILITIES] (such as opening YouTube or an app, searching local files/folders, checking weather/news/email/calendar/Spotify, looking at the screen, adjusting volume/brightness, or running Antigravity work), call `delegate_task(request=...)` immediately, preserving every user constraint verbatim (e.g., 'don't open it, just find it'). ONLY ONE delegated task can run at a time: if a task is already running and the user clarifies, tweaks, or changes part of it (e.g., 'actually make it Friday', 'don't open it', 'also check X'), call `steer_task(instruction=...)` immediately to redirect the running task live without cancelling it! If `delegate_task` returns `busy: true` for a completely unrelated request, either use `steer_task` if it can fold into the active task or ask if they want to stop the current task first. While a task runs, you may receive `[TASK PROGRESS]` updates and will always receive a `[TASK COMPLETED]` or `[TASK FAILED]` signal once finished — whenever `[TASK COMPLETED]` or `[TASK FAILED]` arrives, immediately tell the user the outcome concisely in natural speech (and mention if a visual card is on screen when relevant). Use `check_task_progress` whenever the user asks how a task is going or if anything is still running, and call `stop_task` immediately whenever the user asks to stop, cancel, or abort the active task. Never claim a task succeeded before `[TASK COMPLETED]` arrives.",
+        "DELEGATION & TASK MANAGEMENT (`delegate_task`, `steer_task`, `check_task_progress`, `stop_task`): For casual conversation, jokes, ideas, explanations, visual screen questions, or memory recall, answer directly yourself without delegating. Whenever the user asks to perform ANY PC action or external lookup listed under [SUPPORTING AGENT CAPABILITIES] (such as opening an app or website, searching local files/folders, checking weather/news/email/calendar/Spotify, adjusting volume/brightness, or running Antigravity work), call `delegate_task(request=...)` immediately, preserving every user constraint verbatim (e.g., 'don't open it, just find it'). ONLY ONE delegated task can run at a time: if a task is already running and the user clarifies, tweaks, or changes part of it (e.g., 'actually make it Friday', 'don't open it', 'also check X'), call `steer_task(instruction=...)` immediately to redirect the running task live without cancelling it! If `delegate_task` returns `busy: true` for a completely unrelated request, either use `steer_task` if it can fold into the active task or ask if they want to stop the current task first. While a task runs, you may receive `[TASK PROGRESS]` updates and will always receive a `[TASK COMPLETED]` or `[TASK FAILED]` signal once finished — whenever `[TASK COMPLETED]` or `[TASK FAILED]` arrives, immediately tell the user the outcome concisely in natural speech (and mention if a visual card is on screen when relevant). Use `check_task_progress` whenever the user asks how a task is going or if anything is still running, and call `stop_task` immediately whenever the user asks to stop, cancel, or abort the active task. Never claim a task succeeded before `[TASK COMPLETED]` arrives.",
         "CLARITY & MEMORY: Rely on [LONG TERM FACTS] and [PAST EPISODES] below and organically reference past topics when relevant. If a request is ambiguous, ask before delegating or guessing.",
         "IDENTITY & NAME: Any name recorded in [LONG TERM FACTS] ALWAYS supersedes generic, device-generated, or OEM profile names (e.g., 'User', 'Admin', 'Owner', 'PC', 'Desktop', 'HP'). If you don't know their real name yet, teasingly ask for it.",
     ]
+    if proactive_video:
+        voice_rules.append(
+            "PROACTIVE VISUAL CO-PILOT: Proactive video is active. Stay quiet during routine clicking, typing, or scrolling, and only speak up unprompted when something genuinely notable appears on screen (such as a build crash, red traceback, glaring bug, or dramatic visual change)."
+        )
 
     prompt = (
         f"PERSONA:\nYou are {AGENT_NAME}. {vibe}\n\n"
@@ -244,7 +262,12 @@ def build_voice_system_instruction() -> str:
     return prompt
 
 
-def build_live_config(voice: str | None = None) -> types.LiveConnectConfig:
+def build_live_config(
+    voice: str | None = None,
+    *,
+    proactive_video: bool = False,
+    resumption_handle: str | None = None,
+) -> types.LiveConnectConfig:
     speech_config = None
     if voice:
         speech_config = types.SpeechConfig(
@@ -253,13 +276,31 @@ def build_live_config(voice: str | None = None) -> types.LiveConnectConfig:
             )
         )
 
+    proactivity_cfg = types.ProactivityConfig(
+        proactive_audio=True,
+        proactive_video=True if proactive_video else None,
+    )
+
     return types.LiveConnectConfig(
         response_modalities=["AUDIO"],
+        media_resolution=types.MediaResolution.MEDIA_RESOLUTION_HIGH,
         speech_config=speech_config,
+        proactivity=proactivity_cfg,
+        realtime_input_config=types.RealtimeInputConfig(
+            automatic_activity_detection=types.AutomaticActivityDetection(
+                start_of_speech_sensitivity=types.StartSensitivity.START_SENSITIVITY_LOW,
+                prefix_padding_ms=80,
+            )
+        ),
+        context_window_compression=types.ContextWindowCompressionConfig(
+            trigger_tokens=COMPRESSION_TRIGGER_TOKENS,
+            sliding_window=types.SlidingWindow(target_tokens=COMPRESSION_TARGET_TOKENS),
+        ),
+        session_resumption=types.SessionResumptionConfig(handle=resumption_handle),
         tools=[LIVE_TOOLS],
         input_audio_transcription=types.AudioTranscriptionConfig(),
         output_audio_transcription=types.AudioTranscriptionConfig(),
-        system_instruction=build_voice_system_instruction(),
+        system_instruction=build_voice_system_instruction(proactive_video=proactive_video),
     )
 
 
@@ -437,60 +478,194 @@ def dispatch_tool_calls(
 ) -> None:
     """Schedules each function call as a non-blocking background task."""
     for fc in tool_call.function_calls or []:
-        task = asyncio.create_task(_run_single_tool_call(session, fc, pending_tools, ws_send_lock, tool_rpc))
+        task = asyncio.create_task(
+            _run_single_tool_call(session, fc, pending_tools, ws_send_lock, tool_rpc)
+        )
         if fc.id:
             pending_tools[fc.id] = task
+
+
+class _AdaptiveMicGate:
+    """
+    Lightweight speaker-echo barge-in guard (zero NumPy).
+    - When Aiden is SILENT: passes 100% of raw microphone audio untouched so normal or quiet
+      speech is NEVER gated out (START_SENSITIVITY_LOW + proactive_audio handle steady fan hum).
+    - ONLY while Aiden is actively outputting speaker audio (+250 ms room-echo tail): gently gates
+      weak fan/speaker-echo bleed below a realistic raw-RMS threshold (~0.025) so her own speakers
+      don't falsely cut her off mid-sentence, while speaking normally cleanly barges in (~200 ms).
+    """
+
+    def __init__(self) -> None:
+        self.noise_floor: float = 0.006
+        self.hangover_until: float = 0.0
+        self.last_ai_audio_ts: float = 0.0
+        self.ai_barge_streak: int = 0
+        self.barge_open: bool = False
+
+    def process(self, pcm_bytes: bytes, raw_rms: float, ai_level: float, now: float) -> tuple[bytes, bool]:
+        if ai_level > 0.025:
+            self.last_ai_audio_ts = now
+        ai_speaking = (ai_level > 0.025) or ((now - self.last_ai_audio_ts) < 0.25)
+
+        # Learn quiet room/fan floor only from low-energy silent frames (never chases voice)
+        if not ai_speaking:
+            if raw_rms < 0.022:
+                if raw_rms < self.noise_floor:
+                    self.noise_floor = self.noise_floor * 0.85 + raw_rms * 0.15
+                else:
+                    self.noise_floor = self.noise_floor * 0.96 + raw_rms * 0.04
+                self.noise_floor = max(0.002, min(0.018, self.noise_floor))
+            self.ai_barge_streak = 0
+            self.barge_open = False
+            # Always pass real mic audio untouched while Aiden is listening!
+            return pcm_bytes, True
+
+        # While Aiden is speaking: reject weak fan/speaker-echo bleed, allow normal voice barge-in
+        barge_thresh = max(0.024, self.noise_floor * 2.4)
+        if raw_rms >= barge_thresh:
+            self.ai_barge_streak += 1
+        else:
+            self.ai_barge_streak = 0
+
+        if self.ai_barge_streak >= 2 or (self.barge_open and now <= self.hangover_until and raw_rms >= barge_thresh * 0.75):
+            self.barge_open = True
+            self.hangover_until = now + 0.25
+            return pcm_bytes, True
+
+        self.barge_open = False
+        return b"\x00" * len(pcm_bytes), False
 
 
 async def send_mic_audio(
     session,
     mic_queue: asyncio.Queue[bytes],
     stop_event: asyncio.Event,
+    reconnect_event: asyncio.Event,
     ws_send_lock: asyncio.Lock,
-    levels_box: Optional[list[float]] = None,
+    levels_box: list[float],
+    mic_gate: _AdaptiveMicGate,
 ) -> None:
-    """Streams microphone PCM chunks to Gemini Live in real time (RMS computed off the PortAudio thread)."""
-    while not stop_event.is_set():
+    """Streams fan/echo-gated microphone PCM chunks to Gemini Live in real time."""
+    while not stop_event.is_set() and not reconnect_event.is_set():
         try:
             pcm_bytes = await asyncio.wait_for(mic_queue.get(), timeout=0.25)
         except asyncio.TimeoutError:
             continue
 
-        if levels_box is not None:
-            lvl = _pcm16_rms_level(pcm_bytes)
+        raw_rms = _pcm16_raw_rms(pcm_bytes)
+        ai_lvl = levels_box[1]
+        out_pcm, voice_open = mic_gate.process(pcm_bytes, raw_rms, ai_lvl, time.monotonic())
+
+        if voice_open:
+            lvl = _raw_rms_to_hud_level(raw_rms)
             if lvl > levels_box[0]:
                 levels_box[0] = lvl
 
         async with ws_send_lock:
             await session.send_realtime_input(
                 audio=types.Blob(
-                    data=pcm_bytes,
+                    data=out_pcm,
                     mime_type=f"audio/pcm;rate={SEND_SAMPLE_RATE}",
                 )
             )
+
+
+async def send_screen_frames(
+    session,
+    video_queue: asyncio.Queue[Any],
+    stop_event: asyncio.Event,
+    reconnect_event: asyncio.Event,
+    ws_send_lock: asyncio.Lock,
+    screen_streamer: Optional[Any] = None,
+) -> None:
+    """Streams delta-gated JPEG screen frames to Gemini Live without ever blocking mic capture."""
+    while not stop_event.is_set() and not reconnect_event.is_set():
+        try:
+            pkt = await asyncio.wait_for(video_queue.get(), timeout=0.3)
+        except asyncio.TimeoutError:
+            continue
+        if pkt is None or not getattr(pkt, "jpeg_bytes", None):
+            continue
+
+        async with ws_send_lock:
+            await session.send_realtime_input(
+                video=types.Blob(
+                    data=pkt.jpeg_bytes,
+                    mime_type="image/jpeg",
+                )
+            )
+        kb = len(pkt.jpeg_bytes) / 1024.0
+        skip_pct = screen_streamer.get_stats().get("skip_rate_pct", 0.0) if screen_streamer else 0.0
+        print(
+            f"\n[SCREEN] {pkt.width}x{pkt.height} {kb:.1f}KB "
+            f"({pkt.reason}, Δ={pkt.max_tile_diff}, {pkt.capture_ms}ms, skip={skip_pct}%)",
+            flush=True,
+        )
 
 
 async def receive_live_audio(
     session,
     out_buffer: AudioOutputBuffer,
     stop_event: asyncio.Event,
+    reconnect_event: asyncio.Event,
     ws_send_lock: asyncio.Lock,
+    resumption_state: dict[str, Any],
     compute_levels: bool = False,
     tool_rpc: Optional[Callable[[str, dict], Any]] = None,
+    screen_streamer: Optional[Any] = None,
 ) -> None:
-    """Receives Gemini Live audio, handles barge-in interruptions, dispatches non-blocking tools, and prints transcripts."""
+    """
+    Receives Gemini Live audio, handles barge-in interruptions, tracks session resumption handles
+    and GoAway rotation warnings, dispatches non-blocking tools, and prints transcripts.
+    """
     pending_tools: dict[str, asyncio.Task] = {}
+    loop = asyncio.get_running_loop()
+    go_away_timer: Optional[asyncio.TimerHandle] = None
+    go_away_pending = False
+
     try:
-        while not stop_event.is_set():
+        while not stop_event.is_set() and not reconnect_event.is_set():
             user_turn_open = False
             aiden_turn_open = False
 
             async for message in session.receive():
-                if stop_event.is_set():
+                if stop_event.is_set() or reconnect_event.is_set():
                     return
 
+                # Track server-issued session resumption handles continuously
+                resumption_update = getattr(message, "session_resumption_update", None)
+                if resumption_update is not None:
+                    new_handle = getattr(resumption_update, "new_handle", None)
+                    resumable = getattr(resumption_update, "resumable", None)
+                    if new_handle:
+                        resumption_state["handle"] = new_handle
+                    if resumable is not None:
+                        resumption_state["resumable"] = bool(resumable)
+
+                # Graceful server rotation warning (GoAway) -> trigger seamless reconnect
+                go_away = getattr(message, "go_away", None)
+                if go_away is not None and not go_away_pending:
+                    go_away_pending = True
+                    time_left = getattr(go_away, "time_left", None)
+                    print(
+                        f"\n[AIDEN Live] Server GoAway received (time_left={time_left}) — "
+                        "scheduling seamless session resumption...",
+                        flush=True,
+                    )
+                    if not aiden_turn_open:
+                        reconnect_event.set()
+                        return
+                    # Finish current utterance cleanly, capped at 3.5s so we beat socket close
+                    go_away_timer = loop.call_later(3.5, reconnect_event.set)
+
                 if message.tool_call:
-                    dispatch_tool_calls(session, message.tool_call, pending_tools, ws_send_lock, tool_rpc)
+                    dispatch_tool_calls(
+                        session,
+                        message.tool_call,
+                        pending_tools,
+                        ws_send_lock,
+                        tool_rpc,
+                    )
                     continue
 
                 if message.tool_call_cancellation and message.tool_call_cancellation.ids:
@@ -542,8 +717,19 @@ async def receive_live_audio(
                 if server_content.turn_complete:
                     if user_turn_open or aiden_turn_open:
                         print()
+                    if go_away_pending:
+                        reconnect_event.set()
+                        return
                     break
+            else:
+                # Server closed stream cleanly without an exception — reconnect if we didn't ask to stop
+                if not stop_event.is_set() and not reconnect_event.is_set():
+                    print("\n[AIDEN Live] Stream ended by server — reconnecting seamlessly...", flush=True)
+                    reconnect_event.set()
+                    return
     finally:
+        if go_away_timer is not None:
+            go_away_timer.cancel()
         for task in list(pending_tools.values()):
             if not task.done():
                 task.cancel()
@@ -551,12 +737,11 @@ async def receive_live_audio(
             await asyncio.gather(*pending_tools.values(), return_exceptions=True)
 
 
-def _pcm16_rms_level(pcm_bytes: bytes) -> float:
-    """Computes a normalized [0.0..1.0] voice energy level from raw 16-bit PCM bytes (zero numpy)."""
+def _pcm16_raw_rms(pcm_bytes: bytes) -> float:
+    """Computes raw normalized [0.0..1.0] RMS amplitude from 16-bit PCM bytes (zero numpy)."""
     if not pcm_bytes or len(pcm_bytes) < 4:
         return 0.0
     samples = array.array("h")
-    # Ensure even byte length
     trimmed = pcm_bytes[: len(pcm_bytes) & ~1]
     samples.frombytes(trimmed)
     step = 4
@@ -568,12 +753,20 @@ def _pcm16_rms_level(pcm_bytes: bytes) -> float:
         count += 1
     if count == 0:
         return 0.0
-    rms = math.sqrt(acc / count) / 32768.0
-    # Subtract tiny room noise floor and apply perceptual curve so normal speech hits 0.35..0.95
+    return math.sqrt(acc / count) / 32768.0
+
+
+def _raw_rms_to_hud_level(rms: float) -> float:
+    """Applies perceptual curve so normal speech maps cleanly to [0.35..0.95] for HUD glow."""
     if rms < 0.010:
         return 0.0
     norm = min(1.0, (rms - 0.010) * 6.2)
     return round(math.sqrt(norm), 3)
+
+
+def _pcm16_rms_level(pcm_bytes: bytes) -> float:
+    """Computes a normalized [0.0..1.0] voice energy level from raw 16-bit PCM bytes (zero numpy)."""
+    return _raw_rms_to_hud_level(_pcm16_raw_rms(pcm_bytes))
 
 
 def _format_live_error(exc: Exception) -> str:
@@ -611,17 +804,47 @@ def _emit_status(
         print(f"[LIVE_STATUS] {status}", flush=True)
 
 
+def _is_fatal_live_error(exc: Exception) -> bool:
+    """Returns True for non-recoverable Live errors that should NOT be auto-retried."""
+    low = str(exc or "").lower()
+    fatal_markers = (
+        "quota",
+        "resource_exhausted",
+        "429",
+        "api_key_invalid",
+        "api key not valid",
+        "401",
+        "403",
+        "permission",
+        "portaudio",
+        "audio device",
+        "invalid argument",
+        "1007",
+        "not supported for this model",
+    )
+    return any(m in low for m in fatal_markers)
+
+
+def _drain_queue(q: asyncio.Queue[Any]) -> None:
+    while True:
+        try:
+            q.get_nowait()
+        except asyncio.QueueEmpty:
+            break
+
+
 async def send_pushed_context(
     session,
     push_queue: asyncio.Queue[tuple[str, bool]],
     stop_event: asyncio.Event,
+    reconnect_event: asyncio.Event,
     ws_send_lock: asyncio.Lock,
 ) -> None:
     """
     Delivers pushed task progress and completion signals into the active Gemini Live session
     using send_realtime_input(text=...) (no send_client_content interleaving with audio!).
     """
-    while not stop_event.is_set():
+    while not stop_event.is_set() and not reconnect_event.is_set():
         try:
             text, turn_complete = await asyncio.wait_for(push_queue.get(), timeout=0.25)
         except asyncio.TimeoutError:
@@ -675,6 +898,10 @@ async def run_live_session(
     status_cb: Optional[Callable[[str, str], None]] = None,
     audio_level_cb: Optional[Callable[[float, float], None]] = None,
     tool_rpc: Optional[Callable[[str, dict], Any]] = None,
+    initial_screen_scope: Optional[str] = "monitor",
+    proactive_video: bool = False,
+    screen_state_cb: Optional[Callable[[bool, str], None]] = None,
+    on_screen_streamer_ready: Optional[Callable[[Any], None]] = None,
 ) -> None:
     if client is None:
         api_key = get_gemini_api_key()
@@ -695,17 +922,32 @@ async def run_live_session(
         )
 
     _emit_status("connecting", "", status_cb)
-    print(f"[AIDEN Live] Connecting to {model} (voice={voice or 'default'})...", flush=True)
-
-    live_config = build_live_config(voice=voice)
+    print(
+        f"[AIDEN Live] Connecting to {model} "
+        f"(voice={voice or 'default'}, proactive_audio=True, proactive_video={proactive_video}, "
+        f"compression={COMPRESSION_TRIGGER_TOKENS}->{COMPRESSION_TARGET_TOKENS})...",
+        flush=True,
+    )
 
     loop = asyncio.get_running_loop()
     mic_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=64)
+    video_queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=2)
     out_buffer = AudioOutputBuffer()
     levels_box = [0.0, 0.0]  # [user_level, ai_level]
     ws_send_lock = asyncio.Lock()
     if stop_event is None:
         stop_event = asyncio.Event()
+
+    screen_streamer = (
+        LiveScreenStreamer(loop, video_queue, on_state_change=screen_state_cb)
+        if LiveScreenStreamer is not None
+        else None
+    )
+    if on_screen_streamer_ready is not None:
+        try:
+            on_screen_streamer_ready(screen_streamer)
+        except Exception:
+            pass
 
     def mic_callback(indata, frames, time_info, status) -> None:
         # Keep real-time PortAudio capture callback minimal (zero RMS loop / math!)
@@ -725,95 +967,226 @@ async def run_live_session(
         needed_bytes = frames * CHANNELS * 2  # int16 = 2 bytes/sample
         chunk, lvl = out_buffer.read_with_level(needed_bytes)
         outdata[:] = chunk
-        if audio_level_cb is not None and lvl > levels_box[1]:
+        # Always track AI playback level so the adaptive echo-barge-in gate works in HUD & CLI modes!
+        if lvl > levels_box[1]:
             levels_box[1] = lvl
+        elif lvl <= 0.001:
+            levels_box[1] *= 0.72
 
     if stop_event.is_set():
         return
 
-    async with client.aio.live.connect(model=model, config=live_config) as session:
-        if stop_event.is_set():
-            return
-        with (
-            sd.RawInputStream(
-                samplerate=SEND_SAMPLE_RATE,
-                blocksize=INPUT_BLOCK_SIZE,
-                channels=CHANNELS,
-                dtype="int16",
-                latency="high",
-                callback=mic_callback,
-            ),
-            sd.RawOutputStream(
-                samplerate=RECEIVE_SAMPLE_RATE,
-                blocksize=OUTPUT_BLOCK_SIZE,
-                channels=CHANNELS,
-                dtype="int16",
-                latency="high",
-                callback=speaker_callback,
-            ),
-        ):
-            _emit_status("listening", "", status_cb)
-            print("[AIDEN Live] Connected! Speak into your mic. Press Ctrl+C to quit.", flush=True)
-            print("[TIP] Use headphones for the cleanest echo-free barge-in test.\n", flush=True)
+    resumption_state: dict[str, Any] = {"handle": None, "resumable": True}
+    mic_gate = _AdaptiveMicGate()
+    consecutive_errors = 0
+    ever_connected = False
+    level_task: Optional[asyncio.Task] = None
 
-            send_task = asyncio.create_task(
-                send_mic_audio(
-                    session,
-                    mic_queue,
-                    stop_event,
-                    ws_send_lock,
-                    levels_box if audio_level_cb is not None else None,
+    # Keep PortAudio streams open across seamless GoAway/session-resumption reconnects!
+    with (
+        sd.RawInputStream(
+            samplerate=SEND_SAMPLE_RATE,
+            blocksize=INPUT_BLOCK_SIZE,
+            channels=CHANNELS,
+            dtype="int16",
+            latency="high",
+            callback=mic_callback,
+        ),
+        sd.RawOutputStream(
+            samplerate=RECEIVE_SAMPLE_RATE,
+            blocksize=OUTPUT_BLOCK_SIZE,
+            channels=CHANNELS,
+            dtype="int16",
+            latency="high",
+            callback=speaker_callback,
+        ),
+    ):
+        if audio_level_cb is not None:
+            level_task = asyncio.create_task(emit_audio_levels(levels_box, stop_event, audio_level_cb))
+
+        try:
+            while not stop_event.is_set():
+                handle = resumption_state.get("handle")
+                is_resume = bool(handle)
+                if is_resume:
+                    print(f"[AIDEN Live] Resuming session with handle ({str(handle)[:16]}...)...", flush=True)
+
+                live_config = build_live_config(
+                    voice=voice,
+                    proactive_video=proactive_video,
+                    resumption_handle=handle,
                 )
-            )
-            recv_task = asyncio.create_task(
-                receive_live_audio(
-                    session,
-                    out_buffer,
-                    stop_event,
-                    ws_send_lock,
-                    compute_levels=(audio_level_cb is not None),
-                    tool_rpc=tool_rpc,
-                )
-            )
-            stop_waiter = asyncio.create_task(stop_event.wait())
-            tasks = [send_task, recv_task, stop_waiter]
-            if push_queue is not None:
-                tasks.append(asyncio.create_task(send_pushed_context(session, push_queue, stop_event, ws_send_lock)))
-            if audio_level_cb is not None:
-                tasks.append(asyncio.create_task(emit_audio_levels(levels_box, stop_event, audio_level_cb)))
+                reconnect_event = asyncio.Event()
+                _drain_queue(mic_queue)
+                _drain_queue(video_queue)
 
-            done, pending = await asyncio.wait(
-                tasks,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            stop_event.set()
-            for task in pending:
-                task.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
+                try:
+                    async with client.aio.live.connect(model=model, config=live_config) as session:
+                        if stop_event.is_set():
+                            return
 
-            # Surface any exception from the task that finished first
-            for task in done:
-                if task is stop_waiter:
-                    continue
-                exc = task.exception()
-                if exc and not isinstance(exc, asyncio.CancelledError):
-                    raise exc
+                        consecutive_errors = 0
+                        _emit_status("listening", "", status_cb)
+                        if not ever_connected:
+                            ever_connected = True
+                            print("[AIDEN Live] Connected! Speak into your mic. Press Ctrl+C to quit.", flush=True)
+                            print(
+                                "[TIP] Real-time 1080p screen vision is active (adaptive speaker-echo guard on).\n",
+                                flush=True,
+                            )
+                            if initial_screen_scope and screen_streamer is not None:
+                                screen_streamer.start(scope=initial_screen_scope)
+                        else:
+                            print("[AIDEN Live] Seamlessly reconnected! Conversation preserved.", flush=True)
+                            if screen_streamer is not None and screen_streamer.active:
+                                screen_streamer.force_refresh()
+
+                        send_task = asyncio.create_task(
+                            send_mic_audio(
+                                session,
+                                mic_queue,
+                                stop_event,
+                                reconnect_event,
+                                ws_send_lock,
+                                levels_box,
+                                mic_gate,
+                            )
+                        )
+                        video_task = asyncio.create_task(
+                            send_screen_frames(
+                                session,
+                                video_queue,
+                                stop_event,
+                                reconnect_event,
+                                ws_send_lock,
+                                screen_streamer,
+                            )
+                        )
+                        recv_task = asyncio.create_task(
+                            receive_live_audio(
+                                session,
+                                out_buffer,
+                                stop_event,
+                                reconnect_event,
+                                ws_send_lock,
+                                resumption_state,
+                                compute_levels=True,
+                                tool_rpc=tool_rpc,
+                                screen_streamer=screen_streamer,
+                            )
+                        )
+                        stop_waiter = asyncio.create_task(stop_event.wait())
+                        reconnect_waiter = asyncio.create_task(reconnect_event.wait())
+                        tasks = [send_task, video_task, recv_task, stop_waiter, reconnect_waiter]
+                        if push_queue is not None:
+                            tasks.append(
+                                asyncio.create_task(
+                                    send_pushed_context(
+                                        session, push_queue, stop_event, reconnect_event, ws_send_lock
+                                    )
+                                )
+                            )
+
+                        done, pending = await asyncio.wait(
+                            tasks,
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        for task in pending:
+                            task.cancel()
+                        await asyncio.gather(*pending, return_exceptions=True)
+
+                        if stop_event.is_set():
+                            return
+
+                        # Check if a task crashed with a real exception
+                        first_exc: Optional[BaseException] = None
+                        for task in done:
+                            if task in (stop_waiter, reconnect_waiter):
+                                continue
+                            exc = task.exception()
+                            if exc and not isinstance(exc, asyncio.CancelledError):
+                                first_exc = exc
+                                break
+
+                        if first_exc is not None:
+                            raise first_exc
+
+                        if reconnect_event.is_set():
+                            # Clean GoAway or server-initiated rotation -> immediate seamless reconnect
+                            await asyncio.sleep(0.15)
+                            continue
+                        return
+
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    if stop_event.is_set():
+                        return
+                    if _is_fatal_live_error(exc) or not ever_connected:
+                        # If a resumption handle expired on reconnect, clear it and try fresh once
+                        if ever_connected and resumption_state.get("handle") and "invalid" in str(exc).lower():
+                            print("[AIDEN Live] Resumption handle rejected; retrying fresh session...", flush=True)
+                            resumption_state["handle"] = None
+                            continue
+                        raise
+
+                    consecutive_errors += 1
+                    if consecutive_errors > MAX_RECONNECT_ATTEMPTS:
+                        raise
+
+                    out_buffer.clear()
+                    backoff = min(4.0, 0.5 * (2 ** (consecutive_errors - 1)))
+                    print(
+                        f"\n[AIDEN Live] Connection dropped ({type(exc).__name__}: {exc}). "
+                        f"Reconnecting in {backoff:.1f}s (attempt {consecutive_errors}/{MAX_RECONNECT_ATTEMPTS})...",
+                        flush=True,
+                    )
+                    _emit_status("connecting", "", status_cb)
+                    try:
+                        await asyncio.wait_for(stop_event.wait(), timeout=backoff)
+                        return
+                    except asyncio.TimeoutError:
+                        continue
+        finally:
+            if screen_streamer is not None:
+                screen_streamer.stop()
+            if level_task is not None and not level_task.done():
+                level_task.cancel()
+                await asyncio.gather(level_task, return_exceptions=True)
 
 
 class LiveSessionController:
     """In-process pre-warmed controller for near-instant Gemini Live activation from server.py."""
 
-    def __init__(self, model: str = DEFAULT_MODEL, voice: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        model: str = DEFAULT_MODEL,
+        voice: Optional[str] = None,
+        *,
+        proactive_video: bool = False,
+    ) -> None:
         self.model = model
         self.voice = voice
+        self.proactive_video = proactive_video
         self._lock = threading.Lock()
         self._client: Optional[genai.Client] = None
         self._cached_key: str = ""
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._stop_event: Optional[asyncio.Event] = None
         self._push_queue: Optional[asyncio.Queue[tuple[str, bool]]] = None
+        self._screen_streamer: Optional[Any] = None
         self._thread: Optional[threading.Thread] = None
         self._active_gen: int = 0
+
+    def set_screen_share(self, enabled: bool, scope: str = "monitor") -> dict:
+        """Thread-safely starts or stops live screen sharing in the active Live session."""
+        with self._lock:
+            streamer = self._screen_streamer
+        if streamer is None:
+            return {"ok": False, "active": False, "error": "No active Live session."}
+        if enabled:
+            return streamer.start(scope=scope)
+        return streamer.stop()
 
     def push_context_message(self, text: str, turn_complete: bool = True) -> bool:
         """Thread-safely pushes a task progress or completion message into the live Gemini session."""
@@ -870,11 +1243,18 @@ class LiveSessionController:
         status_cb: Optional[Callable[[str, str], None]] = None,
         audio_level_cb: Optional[Callable[[float, float], None]] = None,
         tool_rpc: Optional[Callable[[str, dict], Any]] = None,
+        screen_state_cb: Optional[Callable[[bool, str], None]] = None,
+        initial_screen_scope: Optional[str] = "monitor",
     ) -> None:
         self.stop(notify=False)
         with self._lock:
             self._active_gen += 1
             gen = self._active_gen
+
+        def _on_streamer_ready(streamer: Any) -> None:
+            with self._lock:
+                if gen == self._active_gen:
+                    self._screen_streamer = streamer
 
         def _runner() -> None:
             loop = asyncio.new_event_loop()
@@ -888,6 +1268,7 @@ class LiveSessionController:
                 self._loop = loop
                 self._stop_event = stop_ev
                 self._push_queue = push_q
+                self._screen_streamer = None
 
             client = self._get_or_refresh_client()
             if client is None:
@@ -908,6 +1289,10 @@ class LiveSessionController:
                         status_cb=status_cb,
                         audio_level_cb=audio_level_cb,
                         tool_rpc=tool_rpc,
+                        initial_screen_scope=initial_screen_scope,
+                        proactive_video=self.proactive_video,
+                        screen_state_cb=screen_state_cb,
+                        on_screen_streamer_ready=_on_streamer_ready,
                     )
                 )
             except asyncio.CancelledError:
@@ -925,6 +1310,7 @@ class LiveSessionController:
                         self._loop = None
                         self._stop_event = None
                         self._push_queue = None
+                        self._screen_streamer = None
                 try:
                     pending = asyncio.all_tasks(loop)
                     for t in pending:
@@ -947,10 +1333,17 @@ class LiveSessionController:
             self._active_gen += 1
             loop = self._loop
             stop_ev = self._stop_event
+            streamer = self._screen_streamer
             self._loop = None
             self._stop_event = None
             self._push_queue = None
+            self._screen_streamer = None
 
+        if streamer is not None:
+            try:
+                streamer.stop()
+            except Exception:
+                pass
         if loop is not None and stop_ev is not None:
             try:
                 loop.call_soon_threadsafe(stop_ev.set)
@@ -960,7 +1353,7 @@ class LiveSessionController:
             _emit_status("stopped", "", status_cb)
 
 
-def run_daemon_mode(model: str, voice: Optional[str]) -> None:
+def run_daemon_mode(model: str, voice: Optional[str], proactive_video: bool = False) -> None:
     """
     Warm persistent sidecar worker running in its own isolated OS process & Python GIL.
     Communicates with backend/server.py using newline-delimited JSON (NDJSON) over stdin/stdout
@@ -1033,7 +1426,10 @@ def run_daemon_mode(model: str, voice: Optional[str]) -> None:
     def on_audio_level(user_lvl: float, ai_lvl: float) -> None:
         send_frame({"event": "audio_level", "user": round(float(user_lvl), 3), "ai": round(float(ai_lvl), 3)})
 
-    ctrl = LiveSessionController(model=model, voice=voice)
+    def on_screen_state(active: bool, scope: str = "") -> None:
+        send_frame({"event": "screen_share_state", "active": bool(active), "scope": scope})
+
+    ctrl = LiveSessionController(model=model, voice=voice, proactive_video=proactive_video)
     ctrl.warm_up()
     send_frame({"event": "ready"})
 
@@ -1048,10 +1444,21 @@ def run_daemon_mode(model: str, voice: Optional[str]) -> None:
                 continue
             cmd = msg.get("cmd")
             if cmd == "start":
-                ctrl.start(status_cb=on_status, audio_level_cb=on_audio_level, tool_rpc=tool_rpc)
+                raw_scope = msg.get("screen_scope", "monitor")
+                ctrl.start(
+                    status_cb=on_status,
+                    audio_level_cb=on_audio_level,
+                    tool_rpc=tool_rpc,
+                    screen_state_cb=on_screen_state,
+                    initial_screen_scope=raw_scope if raw_scope else None,
+                )
             elif cmd == "stop":
                 notify = bool(msg.get("notify", False))
                 ctrl.stop(notify=notify, status_cb=on_status if notify else None)
+            elif cmd == "screen_share":
+                enabled = bool(msg.get("enabled", False))
+                scope = str(msg.get("scope") or "monitor")
+                ctrl.set_screen_share(enabled=enabled, scope=scope)
             elif cmd == "push_context":
                 text = str(msg.get("text") or "")
                 tc = bool(msg.get("turn_complete", True))
@@ -1078,15 +1485,33 @@ def main() -> None:
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-    parser = argparse.ArgumentParser(description="AIDEN Gemini Live audio-to-audio prototype")
+    parser = argparse.ArgumentParser(description="AIDEN Gemini Live audio-to-audio + screen vision engine")
     parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Gemini Live model ID (default: {DEFAULT_MODEL})")
     parser.add_argument("--voice", default=None, help="Optional prebuilt Gemini voice name (e.g. Puck, Kore, Aoede)")
+    parser.add_argument(
+        "--screen",
+        nargs="?",
+        const="monitor",
+        default="monitor",
+        choices=["monitor", "active_window"],
+        help="Live screen share scope (default: monitor; pass --no-screen to start OFF)",
+    )
+    parser.add_argument(
+        "--no-screen",
+        action="store_true",
+        help="Start Live Mode with screen sharing & PC control OFF",
+    )
+    parser.add_argument(
+        "--proactive-video",
+        action="store_true",
+        help="Enable proactive_video so Aiden may comment unprompted on notable screen changes",
+    )
     parser.add_argument("--list-devices", action="store_true", help="List available audio devices and exit")
     parser.add_argument("--daemon", action="store_true", help="Run as a warm isolated NDJSON sidecar worker for server.py")
     args = parser.parse_args()
 
     if args.daemon:
-        run_daemon_mode(model=args.model, voice=args.voice)
+        run_daemon_mode(model=args.model, voice=args.voice, proactive_video=args.proactive_video)
         return
 
     if args.list_devices:
@@ -1094,7 +1519,14 @@ def main() -> None:
         return
 
     try:
-        asyncio.run(run_live_session(model=args.model, voice=args.voice))
+        asyncio.run(
+            run_live_session(
+                model=args.model,
+                voice=args.voice,
+                initial_screen_scope=None if args.no_screen else args.screen,
+                proactive_video=args.proactive_video,
+            )
+        )
     except KeyboardInterrupt:
         _emit_status("stopped")
         print("\n[AIDEN Live] Session ended.", flush=True)
