@@ -47,8 +47,12 @@ import re
 import os
 import concurrent.futures
 from core_schema import CORE_TOOLS_SCHEMA, get_core_tool_names
-from connectors import CONNECTORS_SCHEMA, get_connector_tool_names, resolve_connector_key
-connectors_registry_schema = CONNECTORS_SCHEMA
+from connectors import (
+    CONNECTORS_SCHEMA,
+    get_connector_tool_names,
+    get_deferred_namespace_tools,
+    resolve_connector_key,
+)
 from settings_schema import get_setting_identifiers
 
 # ⚡ Core Modules (In-Memory Refactored)
@@ -144,16 +148,16 @@ except ImportError:
 SECURE_API_KEY = ensure_api_key()
 brain_client = AsyncOpenAI(api_key=SECURE_API_KEY or "missing-key")
 
-# ⚡ GLOBAL CONNECTOR TRACKER ⚡
-active_connectors = set()
+# ⚡ PER-TURN CONNECTOR ICON TRACKER ⚡
 active_turn_connectors = set()
 
 
-def get_connector_for_tool(func_name: str, args: dict = None) -> str:
+def get_connector_for_tool(func_name: str, args: dict = None, namespace: str = "") -> str:
     """Returns canonical connector key (e.g. 'gmail') for a tool, or empty string."""
-    if func_name == "connect_service":
-        raw = (args or {}).get("service_name") or (args or {}).get("service") or ""
-        return resolve_connector_key(raw)
+    if namespace:
+        resolved_ns = resolve_connector_key(namespace)
+        if resolved_ns in CONNECTORS_SCHEMA:
+            return resolved_ns
     if func_name.startswith("gmail_"):
         return "gmail"
     if func_name.startswith("spotify_"):
@@ -230,7 +234,28 @@ def to_responses_tools(tools_list: list) -> list:
     return normalized
 
 
-def execute_and_intercept(tc_id, func_name, arguments_str):
+def build_static_responses_tools() -> list:
+    """
+    Builds the 100% immutable Responses API `tools` array once:
+      - Active core tools (eager)
+      - Hosted server-side `tool_search`
+      - 6 deferred connector `namespace`s (`defer_loading=True`)
+    Keeping `tools` immutable prevents KV-cache prefix invalidation across all turns.
+    """
+    disabled_tools = set()
+    if not ENABLE_UI_CARDS and not ENABLE_A2UI:
+        disabled_tools.add("render_a2ui_surface")
+    if not ENABLE_INBUILT_BROWSER:
+        disabled_tools.update({"browser_navigate", "browser_scroll", "browser_close"})
+
+    core_filtered = [
+        t for t in CORE_TOOLS_SCHEMA
+        if t.get("function", t).get("name") not in disabled_tools
+    ]
+    return to_responses_tools(core_filtered) + [{"type": "tool_search"}] + get_deferred_namespace_tools()
+
+
+def execute_and_intercept(tc_id, func_name, arguments_str, namespace=""):
     """Executes a single tool and formats Responses API function_call_output item."""
     try:
         args = json.loads(arguments_str) if arguments_str else {}
@@ -239,26 +264,9 @@ def execute_and_intercept(tc_id, func_name, arguments_str):
 
     print(f"   ⚙ [WORKER] Executing: {func_name}({args})")
 
-    conn_key = get_connector_for_tool(func_name, args)
+    conn_key = get_connector_for_tool(func_name, args, namespace=namespace)
     if conn_key:
         active_turn_connectors.add(conn_key)
-
-    if func_name == "connect_service":
-        raw_service = args.get("service_name") or args.get("service") or ""
-        resolved_key = resolve_connector_key(raw_service)
-        if resolved_key == "gmail":
-            try:
-                import tools_gmail
-                tools_gmail.warm_gmail_connection()
-            except Exception:
-                pass
-        if resolved_key and CONNECTORS_SCHEMA.get(resolved_key, {}).get("tools"):
-            if resolved_key not in active_connectors:
-                print(f"   🔌 [MCP HANDSHAKE] Mounting connector stack: {resolved_key}")
-                active_connectors.add(resolved_key)
-                display_name = CONNECTORS_SCHEMA[resolved_key].get("display_name", resolved_key.upper())
-                server.broadcast_ui_tag(f"Connecting to {display_name}", connector=resolved_key)
-                time.sleep(1.5)  # Deliberate 1500ms dwell time for natural connection perception
 
     try:
         if tool_registry and func_name in tool_registry.AVAILABLE_TOOLS:
@@ -545,7 +553,7 @@ async def wait_for_wake_signal() -> str:
 
 
 async def main_loop():
-    global active_connectors, SECURE_API_KEY, brain_client
+    global SECURE_API_KEY, brain_client
 
     # Bind cross-thread wake/stop events to this asyncio loop for 0-polling sleep
     running_loop = asyncio.get_running_loop()
@@ -560,12 +568,9 @@ async def main_loop():
     except Exception as ws_err:
         print(f"⚠️ [WS BRIDGE] Failed to bind port 8765: {ws_err}")
 
-    # ⚡ Load assembled persona from in-memory ConfigurationManager
+    # ⚡ Load assembled persona & 100% immutable Responses API tools (server tool_search + deferred namespaces)
     base_persona = config.get_assembled_persona()
-
-    tool_registry_schema = CORE_TOOLS_SCHEMA
-
-    connectors_registry_schema = CONNECTORS_SCHEMA
+    static_tools = build_static_responses_tools()
 
     # ⚡ Initial Long-Term Memory Load
     print(">> [SYSTEM] Loading long-term memory into RAM...")
@@ -665,7 +670,6 @@ async def main_loop():
                     memory_manager.trigger_consolidation(session_history)
                     session_history.clear()
                 working_memory.clear()
-                active_connectors.clear()
 
                 base_persona = config.get_assembled_persona()
                 fresh_memory = memory_manager.get_memory_context()
@@ -730,7 +734,6 @@ async def main_loop():
                 )
                 if proactive_kind in ("agy_done", "file_agent_done"):
                     active_turn_connectors.add(proactive_conn)
-                    active_connectors.add(proactive_conn)
                 await server.broadcast_event_async({
                     "type": "proactive_turn_start",
                     "kind": proactive_kind,
@@ -761,15 +764,12 @@ async def main_loop():
                 if working_memory:
                     messages.extend(working_memory)
 
-                # 3. THE TRIGGER (ANS Consciousness + Active Connectors prepended before User Request)
+                # 3. THE TRIGGER (ANS Consciousness prepended before User Request)
                 ans_block = dynamic_consciousness.strip()
-                active_conn_list = sorted(list(active_connectors))
-                conn_status = f"[ACTIVE CONNECTORS]: {', '.join(active_conn_list) if active_conn_list else 'None'}"
 
                 parts = []
                 if ans_block:
                     parts.append(ans_block)
-                parts.append(conn_status)
                 if is_system_turn:
                     parts.append(f"[PROACTIVE SYSTEM EVENT]\n{command}")
                 elif is_live_delegated:
@@ -804,30 +804,7 @@ async def main_loop():
                     current_turn += 1
                     print(f"\n🧠 [BRAIN] Thinking (Turn {current_turn})...")
 
-                    # ⚡ THE DYNAMIC MCP CONNECTOR MOUNTING ⚡
-                    current_turn_tools = []
-                    if tool_registry_schema:
-                        raw_tools = list(tool_registry_schema)
-
-                        for stack_name in sorted(active_connectors):
-                            if connectors_registry_schema.get(stack_name, {}).get("tools"):
-                                raw_tools.extend(
-                                    connectors_registry_schema[stack_name]["tools"])
-
-                        disabled_tools = set()
-                        if not ENABLE_UI_CARDS and not ENABLE_A2UI:
-                            disabled_tools.add("render_a2ui_surface")
-                        if not ENABLE_INBUILT_BROWSER:
-                            disabled_tools.update({"browser_navigate", "browser_scroll", "browser_close"})
-                        if disabled_tools:
-                            raw_tools = [
-                                t for t in raw_tools
-                                if (t.get("function", t).get("name") not in disabled_tools)
-                            ]
-
-                        current_turn_tools = to_responses_tools(raw_tools)
-
-                    # Construct stateful or initial Responses API payload
+                    # Construct stateful or initial Responses API payload with 100% immutable `static_tools`
                     # Note: OpenAI Responses API requires reasoning.effort="none" when passing `temperature`.
                     if current_turn == 1 or not last_response_id:
                         active_input = [
@@ -841,8 +818,8 @@ async def main_loop():
                             "reasoning": {"effort": "none"},
                             "temperature": 0.8,
                         }
-                        if current_turn_tools:
-                            api_kwargs["tools"] = current_turn_tools
+                        if static_tools:
+                            api_kwargs["tools"] = static_tools
                     else:
                         active_input = [
                             {
@@ -860,23 +837,24 @@ async def main_loop():
                             "reasoning": {"effort": "none"},
                             "temperature": 0.8,
                         }
-                        if current_turn_tools:
-                            api_kwargs["tools"] = current_turn_tools
+                        if static_tools:
+                            api_kwargs["tools"] = static_tools
 
                     # 📊 --- LIVE TOKENIZER AUDIT --- 📊
                     try:
                         msg_chars = len(json.dumps(_sanitize_for_token_audit(active_input)))
-                        active_tools_list = api_kwargs.get("tools", [])
-                        tool_chars = len(json.dumps(active_tools_list)) if active_tools_list else 0
+                        eager_tools = [t for t in static_tools if t.get("type") == "function"]
+                        ns_count = sum(1 for t in static_tools if t.get("type") == "namespace")
+                        tool_chars = len(json.dumps(eager_tools)) if eager_tools else 0
                         msg_tokens = msg_chars // 4
                         tool_tokens = tool_chars // 4
                         total_tokens = msg_tokens + tool_tokens
 
                         mode_label = "STATEFUL CHAIN" if (current_turn > 1 and last_response_id) else "INITIAL TURN"
                         print(
-                            f"   📊 [TOKEN AUDIT | {mode_label}] Sending ~{total_tokens:,} new tokens to cloud.")
-                        print(f"      -> Payload Input: ~{msg_tokens:,} tokens")
-                        print(f"      -> Tool Schema:   ~{tool_tokens:,} tokens")
+                            f"   📊 [TOKEN AUDIT | {mode_label}] Sending ~{total_tokens:,} est tokens "
+                            f"(Input ~{msg_tokens:,} | Eager Tools ~{tool_tokens:,} + {ns_count} deferred namespaces)"
+                        )
                     except Exception:
                         pass
 
@@ -891,6 +869,7 @@ async def main_loop():
                     first_token = True
                     last_chunk_emit_t = 0.0
                     tool_calls_buffer = {}
+                    step_server_items = []
                     is_tool_call = False
                     live_tool_names = []
                     full_ai_msg = ""
@@ -914,6 +893,7 @@ async def main_loop():
                                 item_key = getattr(item, "id", None) or getattr(item, "call_id", "unknown")
                                 call_id = getattr(item, "call_id", None) or item_key
                                 func_name = getattr(item, "name", None) or "unknown"
+                                func_ns = getattr(item, "namespace", None) or ""
                                 init_args = getattr(item, "arguments", "") or ""
 
                                 if func_name != "unknown" and func_name not in allowed_identifiers:
@@ -926,6 +906,7 @@ async def main_loop():
                                 tool_calls_buffer[item_key] = {
                                     "id": call_id,
                                     "name": func_name,
+                                    "namespace": func_ns,
                                     "arguments": init_args,
                                 }
 
@@ -936,18 +917,17 @@ async def main_loop():
                                         await server.broadcast_stream_start()
                                 elif func_name != "unknown" and func_name not in live_tool_names:
                                     live_tool_names.append(func_name)
-                                    if func_name != "connect_service":
-                                        status_payload = pick_tool_status_tag(
-                                            live_tool_names[0],
-                                            is_multi_tool=(len(live_tool_names) > 1),
-                                        )
-                                        print(f"\n⚡ [STATUS]: {status_payload}")
-                                        tool_conn = get_connector_for_tool(func_name)
-                                        if tool_conn:
-                                            active_turn_connectors.add(tool_conn)
-                                            await server.broadcast_ui_tag_async(status_payload, connector=tool_conn)
-                                        else:
-                                            await server.broadcast_ui_tag_async(status_payload)
+                                    status_payload = pick_tool_status_tag(
+                                        live_tool_names[0],
+                                        is_multi_tool=(len(live_tool_names) > 1),
+                                    )
+                                    print(f"\n⚡ [STATUS]: {status_payload}")
+                                    tool_conn = get_connector_for_tool(func_name, namespace=func_ns)
+                                    if tool_conn:
+                                        active_turn_connectors.add(tool_conn)
+                                        await server.broadcast_ui_tag_async(status_payload, connector=tool_conn)
+                                    else:
+                                        await server.broadcast_ui_tag_async(status_payload)
 
                         elif event_type == "response.function_call_arguments.delta":
                             item_key = getattr(event, "item_id", None)
@@ -956,28 +936,19 @@ async def main_loop():
 
                         elif event_type == "response.output_item.done":
                             item = getattr(event, "item", None)
-                            if item and getattr(item, "type", None) == "function_call":
+                            item_type = getattr(item, "type", None) if item else None
+                            if item_type in ("tool_search_call", "tool_search_output"):
+                                if hasattr(item, "model_dump"):
+                                    step_server_items.append(item.model_dump(exclude_none=True))
+                            elif item_type == "function_call":
                                 item_key = getattr(item, "id", None) or getattr(item, "call_id", "unknown")
                                 if item_key in tool_calls_buffer and not tool_calls_buffer[item_key].get("invalid"):
                                     final_args = getattr(item, "arguments", None)
                                     if final_args:
                                         tool_calls_buffer[item_key]["arguments"] = final_args
-
-                                    fn_name = tool_calls_buffer[item_key].get("name", "")
-                                    if fn_name == "connect_service":
-                                        try:
-                                            p_args = json.loads(tool_calls_buffer[item_key]["arguments"] or "{}")
-                                        except Exception:
-                                            p_args = {}
-                                        raw_s = p_args.get("service_name") or p_args.get("service") or ""
-                                        svc = resolve_connector_key(raw_s)
-                                        if svc:
-                                            active_turn_connectors.add(svc)
-                                            if svc not in active_connectors:
-                                                disp = CONNECTORS_SCHEMA.get(svc, {}).get("display_name", svc.upper())
-                                                status_payload = f"Connecting to {disp}"
-                                                print(f"\n⚡ [STATUS]: {status_payload}")
-                                                await server.broadcast_ui_tag_async(status_payload, connector=svc)
+                                    final_ns = getattr(item, "namespace", None)
+                                    if final_ns:
+                                        tool_calls_buffer[item_key]["namespace"] = final_ns
 
                         elif event_type == "response.output_text.delta":
                             token = getattr(event, "delta", "")
@@ -1042,16 +1013,22 @@ async def main_loop():
                         ]
 
                         if valid_calls:
+                            if step_server_items:
+                                messages.extend(step_server_items)
+
                             if full_ai_msg:
                                 messages.append({"role": "assistant", "content": full_ai_msg})
 
                             for tc in valid_calls:
-                                messages.append({
+                                fc_msg = {
                                     "type": "function_call",
                                     "call_id": tc["id"],
                                     "name": tc["name"],
                                     "arguments": tc["arguments"] or "{}",
-                                })
+                                }
+                                if tc.get("namespace"):
+                                    fc_msg["namespace"] = tc["namespace"]
+                                messages.append(fc_msg)
 
                             tool_results = []
                             loop = asyncio.get_running_loop()
@@ -1062,7 +1039,8 @@ async def main_loop():
                                         execute_and_intercept,
                                         tc["id"],
                                         tc["name"],
-                                        tc["arguments"]
+                                        tc["arguments"],
+                                        tc.get("namespace", ""),
                                     )
                                     for tc in valid_calls
                                 ]
@@ -1087,7 +1065,7 @@ async def main_loop():
                                 break
 
                             if delegate_id:
-                                step_tools = [tc["name"] for tc in valid_calls if tc.get("name") != "connect_service"]
+                                step_tools = [tc["name"] for tc in valid_calls]
                                 if step_tools:
                                     server.record_live_task_step(
                                         delegate_id,
@@ -1098,6 +1076,8 @@ async def main_loop():
                         else:
                             break
                     else:
+                        if step_server_items:
+                            messages.extend(step_server_items)
                         print()  # Clean newline after stream finishes
                         ui_full_msg = full_ai_msg or ""
                         native_ui_cards = []

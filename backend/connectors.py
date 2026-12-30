@@ -1,7 +1,8 @@
 """
 MCP-Style Dynamic Connector Registry loaded directly into RAM.
-AIDEN discovers and mounts connector tool stacks on-demand via `connect_service`
-without fragile keyword regex matching.
+Uses OpenAI Responses API native server-side `tool_search` + deferred `namespace`
+blocks so the `tools` prefix stays 100% immutable across turns (zero KV-cache
+invalidation and zero manual `connect_service` round-trips).
 """
 
 import tools_gmail
@@ -14,32 +15,32 @@ import tools_files
 CONNECTORS_SCHEMA = {
     "gmail": {
         "display_name": "Gmail",
-        "description": "Read, search, draft, send, reply, mark as read, and archive emails in the user's Gmail inbox.",
+        "description": "Gmail inbox: list unread, search, read, draft, send, reply, mark read, archive emails. Use ONLY when user explicitly mentions emails, mail, inbox, drafts, or senders.",
         "tools": tools_gmail.GMAIL_TOOLS_SCHEMA,
     },
     "spotify": {
         "display_name": "Spotify",
-        "description": "Search songs, albums, and artists, stream specific tracks, toggle shuffle/repeat, and manage your library.",
+        "description": "Spotify: search tracks/artists/albums/public playlists/user library playlists, start playlists or items, devices, shuffle/repeat, like/unlike. Core media_* tools handle play/pause/skip/restart/volume.",
         "tools": tools_spotify.SPOTIFY_TOOLS_SCHEMA,
     },
     "google_calendar": {
         "display_name": "Google Calendar",
-        "description": "View, schedule, update, and manage calendar events and agenda reminders.",
+        "description": "Google Calendar: view daily/weekly agenda, check conflicts/availability, search, create, update, and delete events.",
         "tools": tools_calendar.CALENDAR_TOOLS_SCHEMA,
     },
     "antigravity_work": {
         "display_name": "Antigravity Work",
-        "description": "Fast, lightweight persistent background task worker powered by the local Antigravity CLI (Gemini Helium Low). Spawns a single persistent `agy.exe` session that locates directories if needed, inspects and proposes what it will do, runs on approval in the same process, and stays warm in the background for instant follow-up tasks.",
+        "description": "Antigravity Work: persistent background coding/PC task worker (plan -> explicit user approval -> execute -> warm follow-ups, status, cancel).",
         "tools": tools_antigravity.ANTIGRAVITY_TOOLS_SCHEMA,
     },
     "notes_vault": {
         "display_name": "Notes Vault",
-        "description": "Discover Obsidian vaults, scan folders, search, read, create, edit, open, and map [[wikilink]] graphs across Markdown notes.",
+        "description": "Obsidian Notes Vault: discover vaults, scan folders, search, read, create, edit, open notes, and map [[wikilink]] graphs.",
         "tools": tools_obsidian.OBSIDIAN_TOOLS_SCHEMA,
     },
     "file_system": {
         "display_name": "Local Files",
-        "description": "Zero-read privacy-first local file locator (Tier 1 instant Everything index + Tier 2 async parallel Hive-Mind Swarm) and everyday file management (list, open, reveal, create, move/rename, copy, Recycle Bin trash).",
+        "description": "Local Files (zero-read metadata-only): Tier 1 instant search, Tier 2 async swarm search, list, open/reveal, create, move/rename, copy, and Recycle Bin trash.",
         "tools": tools_files.FILES_TOOLS_SCHEMA,
     },
 }
@@ -75,40 +76,52 @@ def resolve_connector_key(service_name: str) -> str:
     return _ALIASES.get(clean, clean)
 
 
+def _normalize_deferred_tool(tool: dict) -> dict:
+    """Converts a connector function schema into Responses API deferred function format."""
+    if "function" in tool and isinstance(tool["function"], dict):
+        fn = tool["function"]
+        return {
+            "type": "function",
+            "name": fn.get("name", ""),
+            "description": fn.get("description", ""),
+            "parameters": fn.get("parameters", {"type": "object", "properties": {}}),
+            "defer_loading": True,
+        }
+    out = dict(tool)
+    if out.get("type") == "function":
+        out["defer_loading"] = True
+    return out
+
+
+def get_deferred_namespace_tools() -> list:
+    """
+    Returns static OpenAI Responses API `namespace` definitions with `defer_loading=True`
+    for all connectors so server-side `tool_search` loads individual tools on-demand at
+    the tail without mutating the cached prompt prefix.
+    """
+    namespaces = []
+    for key, stack in CONNECTORS_SCHEMA.items():
+        tools = stack.get("tools", [])
+        if not tools:
+            continue
+        namespaces.append({
+            "type": "namespace",
+            "name": key,
+            "description": stack.get("description", key),
+            "tools": [_normalize_deferred_tool(t) for t in tools],
+        })
+    return namespaces
+
+
 def connect_service(service_name: str) -> str:
-    """
-    MCP-style handshake tool: Mounts the requested connector stack and returns
-    its available tool schemas/names so the Brain can invoke them immediately.
-    """
+    """Legacy fallback stub retained for backward compatibility with tool_registry."""
     key = resolve_connector_key(service_name)
     stack = CONNECTORS_SCHEMA.get(key)
-
     if not stack:
         available = ", ".join(CONNECTORS_SCHEMA.keys())
         return f"Error: Unknown connector '{service_name}'. Available connectors: {available}."
-
     display_name = stack.get("display_name", key)
-    tools = stack.get("tools", [])
-    if not tools:
-        return (
-            f"Connector '{display_name}' ({key}) is registered, but its tool module is not yet active."
-        )
-
-    tool_summaries = []
-    for t in tools:
-        fn = t.get("function", t)
-        t_name = fn.get("name", "")
-        t_desc = fn.get("description", "")
-        if t_name:
-            tool_summaries.append(f"- {t_name}: {t_desc}")
-
-    joined_tools = "\n".join(tool_summaries)
-    return (
-        f"[CONNECTOR MOUNTED: {display_name.upper()}]\n"
-        f"Successfully connected to {display_name}. The following specialized tools are now unlocked and mounted in your toolset:\n"
-        f"{joined_tools}\n\n"
-        f"Call the appropriate {display_name} tool now to complete the user's request. Do NOT call connect_service('{key}') again because its tools are already active in your toolset."
-    )
+    return f"{display_name} tools are loaded automatically via native tool_search."
 
 
 def get_connector_tool_names() -> list:

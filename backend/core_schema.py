@@ -445,31 +445,6 @@ CORE_TOOLS_SCHEMA = [
     {
         "type": "function",
         "function": {
-            "name": "connect_service",
-            "description": "Mounts tools for an external connector not yet in [ACTIVE CONNECTORS].",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "service_name": {
-                        "type": "string",
-                        "enum": [
-                            "gmail",
-                            "spotify",
-                            "google_calendar",
-                            "antigravity_work",
-                            "notes_vault",
-                            "file_system",
-                        ],
-                    },
-                },
-                "required": ["service_name"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "render_a2ui_surface",
             "description": (
                 "Renders an interactive Liquid-Glass A2UI card (checklists, 60fps calculators, tabbed comparisons, "
