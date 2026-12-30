@@ -460,11 +460,7 @@ OBSIDIAN_TOOLS_SCHEMA = [
     {
         "type": "function",
         "name": "get_obsidian_vaults",
-        "description": (
-            "Instantly discovers all local Obsidian vaults on the user's PC from Obsidian's "
-            "AppData config and returns their absolute paths. Call this first when you don't "
-            "already know the user's vault_path."
-        ),
+        "description": "Discovers local Obsidian vaults and their absolute paths. Call first if vault_path is unknown (prefer [ACTIVE_TARGET] vault).",
         "parameters": {
             "type": "object",
             "properties": {},
@@ -474,21 +470,12 @@ OBSIDIAN_TOOLS_SCHEMA = [
     {
         "type": "function",
         "name": "scan_obsidian_vault",
-        "description": (
-            "Scans a local Obsidian vault (or an optional subfolder) and returns a complete index "
-            "of folders ([DIR]) and Markdown (.md) notes ([FILE]) inside it."
-        ),
+        "description": "Lists folders ([DIR]) and notes ([FILE]) in a vault or subfolder.",
         "parameters": {
             "type": "object",
             "properties": {
-                "vault_path": {
-                    "type": "string",
-                    "description": "The absolute path to the Obsidian vault directory on disk.",
-                },
-                "subfolder": {
-                    "type": "string",
-                    "description": "Optional relative subfolder inside the vault to scope the scan.",
-                },
+                "vault_path": {"type": "string"},
+                "subfolder": {"type": "string"},
             },
             "required": ["vault_path"],
         },
@@ -496,24 +483,15 @@ OBSIDIAN_TOOLS_SCHEMA = [
     {
         "type": "function",
         "name": "search_obsidian_notes",
-        "description": (
-            "Performs a fast case-insensitive search across all Markdown filenames and note "
-            "contents inside an Obsidian vault, returning matching relative paths and line snippets."
-        ),
+        "description": "Case-insensitive search across note filenames and contents.",
         "parameters": {
             "type": "object",
             "properties": {
-                "vault_path": {
-                    "type": "string",
-                    "description": "The absolute path to the Obsidian vault directory.",
-                },
-                "query": {
-                    "type": "string",
-                    "description": "Keyword or phrase to search for in note titles and bodies.",
-                },
+                "vault_path": {"type": "string"},
+                "query": {"type": "string"},
                 "max_results": {
                     "type": "integer",
-                    "description": "Maximum number of matching notes to return (default 10, max 25).",
+                    "description": "Default 10, max 25.",
                 },
             },
             "required": ["vault_path", "query"],
@@ -522,17 +500,14 @@ OBSIDIAN_TOOLS_SCHEMA = [
     {
         "type": "function",
         "name": "read_obsidian_note",
-        "description": "Reads the full raw Markdown content of a specific Obsidian note.",
+        "description": "Reads raw Markdown content of a note.",
         "parameters": {
             "type": "object",
             "properties": {
-                "vault_path": {
-                    "type": "string",
-                    "description": "Absolute path to the Obsidian vault.",
-                },
+                "vault_path": {"type": "string"},
                 "relative_path": {
                     "type": "string",
-                    "description": "Relative path to the note inside the vault (e.g. 'Projects/Roadmap.md').",
+                    "description": "e.g., 'Projects/Roadmap.md'.",
                 },
             },
             "required": ["vault_path", "relative_path"],
@@ -541,37 +516,20 @@ OBSIDIAN_TOOLS_SCHEMA = [
     {
         "type": "function",
         "name": "modify_obsidian_note",
-        "description": (
-            "Creates or edits an Obsidian Markdown note. Supports 'overwrite' (creates file/folders "
-            "if missing), 'append' (adds to the end, creating if missing), 'insert_after_text', "
-            "and 'replace_text'. Always read the note first before using insert_after_text or replace_text."
-        ),
+        "description": "Creates/edits a note. Always read note first before 'insert_after_text' or 'replace_text'.",
         "parameters": {
             "type": "object",
             "properties": {
-                "vault_path": {
-                    "type": "string",
-                    "description": "Absolute path to the Obsidian vault.",
-                },
-                "relative_path": {
-                    "type": "string",
-                    "description": "Relative path to the note inside the vault (e.g. 'Daily/2026-11-26.md').",
-                },
+                "vault_path": {"type": "string"},
+                "relative_path": {"type": "string"},
                 "mode": {
                     "type": "string",
                     "enum": ["overwrite", "append", "insert_after_text", "replace_text"],
-                    "description": "Editing mode to apply to the note.",
                 },
-                "new_content": {
-                    "type": "string",
-                    "description": "The Markdown text to write, append, insert, or substitute.",
-                },
+                "new_content": {"type": "string"},
                 "target_text": {
                     "type": "string",
-                    "description": (
-                        "Exact existing text snippet to anchor against. Required for "
-                        "'insert_after_text' and 'replace_text' modes."
-                    ),
+                    "description": "Anchor snippet (required for insert_after_text/replace_text).",
                 },
             },
             "required": ["vault_path", "relative_path", "mode", "new_content"],
@@ -580,18 +538,12 @@ OBSIDIAN_TOOLS_SCHEMA = [
     {
         "type": "function",
         "name": "open_obsidian_note",
-        "description": "Deep-links directly into the native Obsidian desktop app and opens the specified note on screen.",
+        "description": "Opens a note in the Obsidian desktop app.",
         "parameters": {
             "type": "object",
             "properties": {
-                "vault_path": {
-                    "type": "string",
-                    "description": "Absolute path to the Obsidian vault.",
-                },
-                "relative_path": {
-                    "type": "string",
-                    "description": "Relative path to the note inside the vault.",
-                },
+                "vault_path": {"type": "string"},
+                "relative_path": {"type": "string"},
             },
             "required": ["vault_path", "relative_path"],
         },
@@ -599,17 +551,11 @@ OBSIDIAN_TOOLS_SCHEMA = [
     {
         "type": "function",
         "name": "map_obsidian_graph",
-        "description": (
-            "Analyzes an Obsidian vault and returns a JSON relational adjacency map of how notes "
-            "connect via [[wikilinks]]. Use this to explore connected topics across the vault."
-        ),
+        "description": "Returns JSON [[wikilink]] adjacency map across a vault.",
         "parameters": {
             "type": "object",
             "properties": {
-                "vault_path": {
-                    "type": "string",
-                    "description": "Absolute path to the Obsidian vault.",
-                },
+                "vault_path": {"type": "string"},
             },
             "required": ["vault_path"],
         },

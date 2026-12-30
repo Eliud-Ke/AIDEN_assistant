@@ -1068,13 +1068,13 @@ GMAIL_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "gmail_list_unread_emails",
-            "description": "Lists recent unread emails from the user's Gmail inbox with subject, sender, date, preview snippet, and permanent UID, returning a ::gmail-card[...]:: tag. Summarize conversationally and always embed the card tag.",
+            "description": "Lists recent unread emails with UIDs and ::gmail-card.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "max_results": {
                         "type": "integer",
-                        "description": "Maximum number of unread emails to retrieve (default is 5, max 15).",
+                        "description": "Default 5, max 15.",
                     }
                 },
                 "additionalProperties": False,
@@ -1085,17 +1085,17 @@ GMAIL_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "gmail_search_emails",
-            "description": "Searches the user's Gmail inbox using keywords, sender name or email (e.g., 'from:amazon'), or subject (e.g., 'subject:receipt'). Returns matching email summaries with their permanent UIDs.",
+            "description": "Searches Gmail by keyword, sender ('from:...'), or subject ('subject:...'). Returns UIDs and ::gmail-card.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "The search term, sender, or subject to look for (e.g. 'Amazon delivery', 'from:boss@company.com', 'invoice').",
+                        "description": "Search query (e.g., 'from:amazon', 'invoice').",
                     },
                     "max_results": {
                         "type": "integer",
-                        "description": "Maximum number of matching emails to retrieve (default is 5).",
+                        "description": "Default 5.",
                     },
                 },
                 "required": ["query"],
@@ -1107,17 +1107,17 @@ GMAIL_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "gmail_read_email",
-            "description": "Fetches and reads the full body text and metadata of a specific email using its permanent UID, returning a card template. Synthesize an executive 1-2 sentence human summary and always embed the ::gmail-card[...]:: tag.",
+            "description": "Reads full body/metadata of an email by UID. Summarize warmly in 1-2 sentences and embed ::gmail-card if returned.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "email_id": {
                         "type": "string",
-                        "description": "The permanent UID of the email to read (e.g., '7921').",
+                        "description": "Email UID.",
                     },
                     "mark_as_read": {
                         "type": "boolean",
-                        "description": "Whether to mark the email as read in Gmail (defaults to False to avoid un-notifying the user without consent).",
+                        "description": "Default false.",
                     },
                 },
                 "required": ["email_id"],
@@ -1129,26 +1129,14 @@ GMAIL_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "gmail_draft_email",
-            "description": "Creates a draft email in the user's Gmail Drafts folder without sending it immediately. Use this when the user asks to compose, write, or prepare an email for later review.",
+            "description": "Saves a draft email without sending.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "to_email": {
-                        "type": "string",
-                        "description": "The recipient's email address.",
-                    },
-                    "subject": {
-                        "type": "string",
-                        "description": "The subject line of the email.",
-                    },
-                    "body": {
-                        "type": "string",
-                        "description": "The full text content of the email.",
-                    },
-                    "cc": {
-                        "type": "string",
-                        "description": "Optional CC recipient email address.",
-                    },
+                    "to_email": {"type": "string"},
+                    "subject": {"type": "string"},
+                    "body": {"type": "string"},
+                    "cc": {"type": "string"},
                 },
                 "required": ["to_email", "subject", "body"],
                 "additionalProperties": False,
@@ -1159,26 +1147,14 @@ GMAIL_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "gmail_send_email",
-            "description": "Sends an email immediately to a recipient from the user's Gmail account and saves a copy in their Sent Mail folder. Use when the user explicitly instructs to send an email.",
+            "description": "Sends an email immediately (only when explicitly instructed).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "to_email": {
-                        "type": "string",
-                        "description": "The recipient's email address.",
-                    },
-                    "subject": {
-                        "type": "string",
-                        "description": "The subject line of the email.",
-                    },
-                    "body": {
-                        "type": "string",
-                        "description": "The full text content of the email.",
-                    },
-                    "cc": {
-                        "type": "string",
-                        "description": "Optional CC recipient email address.",
-                    },
+                    "to_email": {"type": "string"},
+                    "subject": {"type": "string"},
+                    "body": {"type": "string"},
+                    "cc": {"type": "string"},
                 },
                 "required": ["to_email", "subject", "body"],
                 "additionalProperties": False,
@@ -1189,21 +1165,18 @@ GMAIL_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "gmail_reply_email",
-            "description": "Sends a direct threaded reply to an existing email by its permanent UID. Automatically formats 'Re:' subject line and preserves email threading.",
+            "description": "Sends a threaded reply to an email by UID.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "email_id": {
                         "type": "string",
-                        "description": "The permanent UID of the email being replied to.",
+                        "description": "Email UID.",
                     },
-                    "body": {
-                        "type": "string",
-                        "description": "The reply message content to send.",
-                    },
+                    "body": {"type": "string"},
                     "reply_all": {
                         "type": "boolean",
-                        "description": "Whether to reply to all participants in CC as well (default is False).",
+                        "description": "Default false.",
                     },
                 },
                 "required": ["email_id", "body"],
@@ -1215,21 +1188,21 @@ GMAIL_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "gmail_mark_emails_as_read",
-            "description": "Marks unread emails in the user's Gmail inbox as read. Use this when the user asks to mark all emails as read ('inbox zero'), clear unread notifications, or mark specific unread emails or senders as read.",
+            "description": "Marks unread emails as read (all, by query, or by UIDs).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "all_unread": {
                         "type": "boolean",
-                        "description": "Set to True to mark ALL unread emails in the inbox as read (default True).",
+                        "description": "Mark all unread (default true).",
                     },
                     "query": {
                         "type": "string",
-                        "description": "Optional search query to only mark matching unread emails (e.g., 'Canva', 'from:google', 'newsletters').",
+                        "description": "Filter query (e.g., 'from:google').",
                     },
                     "email_ids": {
                         "type": "string",
-                        "description": "Optional comma-separated list of specific email UIDs to mark as read (e.g., '7921, 7823').",
+                        "description": "Comma-separated UIDs.",
                     },
                 },
                 "additionalProperties": False,
@@ -1240,17 +1213,17 @@ GMAIL_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "gmail_archive_email",
-            "description": "Archives one or more emails from the user's Gmail inbox by removing them from the inbox while safely preserving them in All Mail. Accepts specific email_ids (comma-separated UIDs) or a search query (e.g. 'Canva', 'from:google').",
+            "description": "Archives emails out of Inbox into All Mail by UIDs or query.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "email_ids": {
                         "type": "string",
-                        "description": "Optional comma-separated list of permanent email UIDs to archive (e.g. '7921').",
+                        "description": "Comma-separated UIDs.",
                     },
                     "query": {
                         "type": "string",
-                        "description": "Optional search term or sender to archive all matching emails from the inbox (e.g. 'newsletter', 'from:marketing@engage.canva.com').",
+                        "description": "Filter query (e.g., 'newsletter', 'from:canva').",
                     },
                 },
                 "additionalProperties": False,

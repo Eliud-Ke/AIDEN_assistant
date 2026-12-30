@@ -723,31 +723,26 @@ FILES_TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "type": "function",
         "name": "file_search",
-        "description": (
-            "Tier 1 instant local index search (Voidtools Everything) returning up to 6 clean options "
-            "(top 3 files + top 3 folders) with exact full paths and metadata. NEVER reads file contents. "
-            "ALWAYS call this FIRST when locating a local file or folder. If it returns [TIER 1 MISS] or "
-            "[TIER 1 OFFLINE/UNAVAILABLE], delegate to `file_agent_search`."
-        ),
+        "description": "Tier 1 instant metadata-only search (up to 3 files + 3 folders; never reads contents). Call FIRST; if clear match appears, execute requested action immediately; on [TIER 1 MISS/OFFLINE] delegate to file_agent_search.",
         "parameters": {
             "type": "object",
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "Filename or folder keywords (e.g. 'calendar', 'DS4 windows', 'resume').",
+                    "description": "Filename/folder keywords.",
                 },
                 "extension": {
                     "type": "string",
-                    "description": "Optional file extension filter without dot (e.g. 'pdf', 'mp4', 'docx'). Leave empty if searching folders or unknown type.",
+                    "description": "No dot (e.g., 'pdf'); omit for folders/unknown.",
                 },
                 "location_hint": {
                     "type": "string",
-                    "description": "Optional folder hint (e.g. 'Desktop', 'Downloads', 'Documents', 'My Projects').",
+                    "description": "e.g., 'Desktop', 'Downloads', 'My Projects'.",
                 },
                 "item_type": {
                     "type": "string",
                     "enum": ["both", "files", "folders"],
-                    "description": "Filter by 'both' (default: top 3 files + 3 folders), 'files', or 'folders'.",
+                    "description": "Default 'both'.",
                 },
             },
             "required": ["query"],
@@ -757,31 +752,26 @@ FILES_TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "type": "function",
         "name": "file_agent_search",
-        "description": (
-            "Tier 2 asynchronous parallel Hive-Mind Swarm file explorer. Use ONLY when `file_search` "
-            "misses, is offline, or the user gave a vague/conceptual description. Dispatches parallel "
-            "metadata-only sub-agents across directories with a live branching glass UI and wakes you "
-            "automatically when found. NEVER reads file contents."
-        ),
+        "description": "Tier 2 async metadata-only swarm search (never reads contents). Use ONLY if file_search misses/is offline or query is vague. Always pass any requested follow-up into pending_action; on [FILE AGENT FOUND] execute pending_action immediately.",
         "parameters": {
             "type": "object",
             "properties": {
                 "goal": {
                     "type": "string",
-                    "description": "Natural description of the target file or folder to hunt for (e.g. '2026 calendar PDF', 'DS4 controller setup folder').",
+                    "description": "Target file/folder description.",
                 },
                 "extensions": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional list of file extensions ONLY if user specified them (e.g. ['pdf']). Pass [] for folders or unspecified types.",
+                    "description": "Only if specified (else []).",
                 },
                 "start_root": {
                     "type": "string",
-                    "description": "Starting root drive or folder (defaults to 'C:\\'; use 'D:\\' or 'Documents' only if user specified).",
+                    "description": "Default 'C:\\'.",
                 },
                 "pending_action": {
                     "type": "string",
-                    "description": "Optional follow-up action requested by the user once found (e.g. 'move it to Desktop', 'open it', 'copy to Downloads').",
+                    "description": "Follow-up action once found (e.g., 'move it to Desktop').",
                 },
             },
             "required": ["goal"],
@@ -791,13 +781,13 @@ FILES_TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "type": "function",
         "name": "file_agent_stop",
-        "description": "Immediately stops an active background File Explorer Swarm search.",
+        "description": "Stops an active background File Explorer search.",
         "parameters": {
             "type": "object",
             "properties": {
                 "job_id": {
                     "type": "string",
-                    "description": "Optional job_id to stop (leave empty to stop the currently running search).",
+                    "description": "Omit for active search.",
                 },
             },
             "additionalProperties": False,
@@ -806,21 +796,14 @@ FILES_TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "type": "function",
         "name": "file_list_dir",
-        "description": (
-            "Lists folder and file names (plus sizes and modified dates) inside a known local directory. "
-            "Supports Windows shorthand like 'Desktop', 'Downloads', 'Documents', 'Pictures', 'My Projects'. "
-            "Strictly metadata-only — never reads file contents."
-        ),
+        "description": "Lists metadata (names, sizes, dates) in a directory or shorthand ('Desktop', 'Downloads', etc.).",
         "parameters": {
             "type": "object",
             "properties": {
-                "folder_path": {
-                    "type": "string",
-                    "description": "Full path or shorthand folder name (e.g. 'Desktop', 'Downloads', 'C:\\My Projects').",
-                },
+                "folder_path": {"type": "string"},
                 "max_items": {
                     "type": "integer",
-                    "description": "Max entries to return (default 50, max 120).",
+                    "description": "Default 50, max 120.",
                 },
             },
             "required": ["folder_path"],
@@ -830,18 +813,15 @@ FILES_TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "type": "function",
         "name": "file_open",
-        "description": "Opens a local folder in File Explorer or launches a file with its default app ('open'), OR highlights a specific file inside its parent folder in Windows File Explorer ('reveal').",
+        "description": "Opens a file/folder ('open') or highlights it in Explorer ('reveal').",
         "parameters": {
             "type": "object",
             "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "Full path (or shorthand like 'Desktop/report.pdf') to open or reveal.",
-                },
+                "path": {"type": "string"},
                 "mode": {
                     "type": "string",
                     "enum": ["open", "reveal"],
-                    "description": "'open' launches with default app; 'reveal' opens Windows File Explorer highlighting the item.",
+                    "description": "Default 'open'.",
                 },
             },
             "required": ["path"],
@@ -851,18 +831,15 @@ FILES_TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "type": "function",
         "name": "file_create",
-        "description": "Creates a new folder (default) or an empty placeholder file. Never overwrites existing items.",
+        "description": "Creates a folder (default) or empty file without overwriting.",
         "parameters": {
             "type": "object",
             "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "Full path or shorthand path to create (e.g. 'Desktop/Receipts', 'Documents/Todo.txt').",
-                },
+                "path": {"type": "string"},
                 "item_type": {
                     "type": "string",
                     "enum": ["folder", "file"],
-                    "description": "'folder' (default) to create a directory, or 'file' for an empty placeholder file.",
+                    "description": "Default 'folder'.",
                 },
             },
             "required": ["path"],
@@ -872,20 +849,14 @@ FILES_TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "type": "function",
         "name": "file_move",
-        "description": (
-            "Moves or renames a local file or folder. Automatically resolves shorthand destinations "
-            "like 'Desktop', 'Downloads', or 'Documents'. Refuses to overwrite existing files."
-        ),
+        "description": "Moves/renames a file or folder (supports shorthand destinations; never overwrites).",
         "parameters": {
             "type": "object",
             "properties": {
-                "source_path": {
-                    "type": "string",
-                    "description": "Exact path of the existing file or folder to move or rename.",
-                },
+                "source_path": {"type": "string"},
                 "destination": {
                     "type": "string",
-                    "description": "Target folder shorthand ('Desktop', 'Downloads'), full target path, or new filename to rename in place.",
+                    "description": "Target path, shorthand, or new name.",
                 },
             },
             "required": ["source_path", "destination"],
@@ -895,17 +866,14 @@ FILES_TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "type": "function",
         "name": "file_copy",
-        "description": "Copies a local file or folder to a destination path or shorthand folder (e.g. 'Desktop'). Refuses to overwrite existing items.",
+        "description": "Copies a file or folder (supports shorthand destinations; never overwrites).",
         "parameters": {
             "type": "object",
             "properties": {
-                "source_path": {
-                    "type": "string",
-                    "description": "Exact path of the file or folder to copy.",
-                },
+                "source_path": {"type": "string"},
                 "destination": {
                     "type": "string",
-                    "description": "Target folder shorthand ('Desktop', 'Documents'), full destination path, or new filename.",
+                    "description": "Target path, shorthand, or new name.",
                 },
             },
             "required": ["source_path", "destination"],
@@ -915,14 +883,11 @@ FILES_TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "type": "function",
         "name": "file_trash",
-        "description": "Safely deletes a file or folder by moving it to the Windows Recycle Bin (100% recoverable; never permanently deletes).",
+        "description": "Moves a file/folder to Windows Recycle Bin (recoverable; never permanently deletes).",
         "parameters": {
             "type": "object",
             "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "Exact path of the file or folder to move to the Recycle Bin.",
-                },
+                "path": {"type": "string"},
             },
             "required": ["path"],
             "additionalProperties": False,

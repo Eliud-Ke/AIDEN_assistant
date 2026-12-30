@@ -1079,18 +1079,18 @@ CALENDAR_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "calendar_get_agenda",
-            "description": "Retrieves agenda and scheduled events from Google Calendar for today, tomorrow, this week, a day of week (e.g. 'saturday'), or a specific date ('YYYY-MM-DD'). ALWAYS use this tool when the user asks what events are on a specific day or asks to clear/inspect a day. Returns a ::calendar-card[...]:: tag.",
+            "description": "Lists events for a specific day or week (returns ::calendar-card). ALWAYS use this when inspecting or clearing a specific day.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "date": {
                         "type": "string",
-                        "description": "Target date or day: 'today', 'tomorrow', 'saturday', 'this_week', or 'YYYY-MM-DD'. Defaults to 'today'.",
+                        "description": "'today' (default), 'tomorrow', weekday, 'this_week', or 'YYYY-MM-DD'.",
                     },
                     "time_range": {
                         "type": "string",
                         "enum": ["day", "week"],
-                        "description": "Scope of the query: 'day' (default) or 'week'.",
+                        "description": "Default 'day'.",
                     },
                 },
                 "required": [],
@@ -1101,41 +1101,35 @@ CALENDAR_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "calendar_create_event",
-            "description": "Schedules a new event on Google Calendar. Automatically checks for overlapping scheduling conflicts: if a conflict is found and force=false, it returns a conflict availability card so the user can choose. Returns a ::calendar-card[...]:: tag.",
+            "description": "Schedules a new event (returns ::calendar-card). Checks conflicts when force=false; if conflicting, present the conflict card and ask before forcing.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "summary": {
                         "type": "string",
-                        "description": "Title or summary of the event (e.g. 'Lunch with Sarah', 'Dentist appointment').",
+                        "description": "Event title.",
                     },
                     "start_time": {
                         "type": "string",
-                        "description": "Start time (e.g. 'tomorrow at 2pm', 'saturday 3pm', or ISO timestamp).",
+                        "description": "e.g., 'tomorrow at 2pm' or ISO.",
                     },
                     "end_time": {
                         "type": "string",
-                        "description": "Optional end time. If omitted, duration_minutes is added to start_time.",
+                        "description": "Optional; else start + duration_minutes.",
                     },
                     "duration_minutes": {
                         "type": "integer",
-                        "description": "Duration in minutes if end_time is not provided (default 60).",
+                        "description": "Default 60.",
                     },
-                    "description": {
-                        "type": "string",
-                        "description": "Optional notes or details for the event.",
-                    },
-                    "location": {
-                        "type": "string",
-                        "description": "Optional location or room name.",
-                    },
+                    "description": {"type": "string"},
+                    "location": {"type": "string"},
                     "add_meet_link": {
                         "type": "boolean",
-                        "description": "Whether to generate a Google Meet video conference link for the event.",
+                        "description": "Add Google Meet link.",
                     },
                     "force": {
                         "type": "boolean",
-                        "description": "Set to true to override and schedule even if there are overlapping conflicts. Defaults to false.",
+                        "description": "Override conflicts (default false).",
                     },
                 },
                 "required": ["summary", "start_time"],
@@ -1146,17 +1140,14 @@ CALENDAR_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "calendar_search_events",
-            "description": "Searches events on Google Calendar by keyword, title, person, or notes (e.g. 'dentist', 'football', 'meeting with Alex'). NOTE: To inspect or view all events on a specific day (e.g. 'Saturday', 'tomorrow'), use calendar_get_agenda instead. Returns a ::calendar-card[...]:: tag.",
+            "description": "Searches events by title/keyword/person (use calendar_get_agenda for a specific day).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "Search keyword or name to locate in calendar events.",
-                    },
+                    "query": {"type": "string"},
                     "max_results": {
                         "type": "integer",
-                        "description": "Maximum number of matching events to return (default 10).",
+                        "description": "Default 10.",
                     },
                 },
                 "required": ["query"],
@@ -1167,34 +1158,16 @@ CALENDAR_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "calendar_update_event",
-            "description": "Updates or reschedules an existing event on Google Calendar, returning a ::calendar-card[...]:: tag. Always preserve and embed the card tag.",
+            "description": "Updates or reschedules an event by event_id (returns ::calendar-card).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "event_id": {
-                        "type": "string",
-                        "description": "Unique Google Calendar event ID to update.",
-                    },
-                    "summary": {
-                        "type": "string",
-                        "description": "New title for the event (optional).",
-                    },
-                    "start_time": {
-                        "type": "string",
-                        "description": "New start time (optional, e.g. 'tomorrow at 4pm').",
-                    },
-                    "end_time": {
-                        "type": "string",
-                        "description": "New end time (optional).",
-                    },
-                    "location": {
-                        "type": "string",
-                        "description": "New location (optional).",
-                    },
-                    "description": {
-                        "type": "string",
-                        "description": "New description or notes (optional).",
-                    },
+                    "event_id": {"type": "string"},
+                    "summary": {"type": "string"},
+                    "start_time": {"type": "string"},
+                    "end_time": {"type": "string"},
+                    "location": {"type": "string"},
+                    "description": {"type": "string"},
                 },
                 "required": ["event_id"],
             },
@@ -1204,13 +1177,13 @@ CALENDAR_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "calendar_delete_event",
-            "description": "Deletes or cancels a single event from Google Calendar using either the event ID or the event title. Returns a ::calendar-card[...]:: tag.",
+            "description": "Deletes an event by event_id or exact title/keyword (returns ::calendar-card).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "event_id": {
                         "type": "string",
-                        "description": "Unique Google Calendar event ID or exact title/keyword of the event to delete.",
+                        "description": "Event ID or title/keyword.",
                     },
                 },
                 "required": ["event_id"],
@@ -1221,26 +1194,26 @@ CALENDAR_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "calendar_check_availability",
-            "description": "Checks if the user has conflicting events or is free during a time window, OR scans an entire day or week to detect any overlapping double-bookings between scheduled events. Returns a ::calendar-card[...]:: tag.",
+            "description": "Checks free/busy window OR scans a day/week for overlapping double-bookings (returns ::calendar-card).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "start_time": {
                         "type": "string",
-                        "description": "Start of window (e.g. 'tomorrow 2pm') or target day/range (e.g. 'saturday', 'this_week').",
+                        "description": "Window start or day/range.",
                     },
                     "end_time": {
                         "type": "string",
-                        "description": "End of window (e.g. 'tomorrow 5pm'). Leave empty when checking a full day or week for mutual overlaps.",
+                        "description": "Window end (omit for full day/week overlap scan).",
                     },
                     "date": {
                         "type": "string",
-                        "description": "Target date or range to scan: 'today', 'tomorrow', 'saturday', 'this_week', or 'YYYY-MM-DD'.",
+                        "description": "'today', 'tomorrow', weekday, 'this_week', or 'YYYY-MM-DD'.",
                     },
                     "time_range": {
                         "type": "string",
                         "enum": ["day", "week"],
-                        "description": "Scope of the query: 'day' (default) or 'week'.",
+                        "description": "Default 'day'.",
                     },
                 },
                 "required": [],

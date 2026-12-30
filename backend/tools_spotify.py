@@ -1130,18 +1130,13 @@ SPOTIFY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "spotify_check_active_device",
-            "description": (
-                "Verifies that an active Spotify playback device is ready for streaming. "
-                "If no device is active, automatically launches the Spotify desktop client "
-                "minimized in the background and waits up to 10 seconds for it to connect. "
-                "Also used to transfer playback to a specific device (e.g. target_device='phone' or 'laptop')."
-            ),
+            "description": "Ensures an active Spotify device is ready (auto-launches desktop client if needed) or transfers playback to target_device. Report friendly device name in speech only (never emit ::spotify-device tags).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "target_device": {
                         "type": "string",
-                        "description": "Optional name or type of device to connect to (e.g. 'phone', 'laptop', 'desktop'). Leave empty for automatic resolution.",
+                        "description": "Device name/type (e.g., 'phone', 'laptop'); omit for auto.",
                     }
                 },
                 "additionalProperties": False,
@@ -1152,24 +1147,17 @@ SPOTIFY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "spotify_search_tracks",
-            "description": (
-                "Searches Spotify specifically for songs/tracks matching the query. "
-                "Returns up to 5 top track results with an interactive visual track card (::spotify-tracks-card[...]::), "
-                "song title, artist, album, duration, and Spotify ID."
-            ),
+            "description": "Searches Spotify songs/tracks (returns ::spotify-tracks-card + IDs). Never recite raw IDs.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": (
-                            "Clean search keywords: song title, or song title + artist name (e.g. 'Starboy', 'Sexy For Me Jason Derulo', 'Talk Yeat'). "
-                            "Do NOT include conversational filler like 'play', 'music', 'search for', or prepositions like 'by' unless they are part of the song's actual title."
-                        ),
+                        "description": "Clean song/artist keywords (e.g., 'Zero Chris Brown'; omit filler and 'by' unless part of title).",
                     },
                     "limit": {
                         "type": "integer",
-                        "description": "Number of tracks to return (1 to 5). Default is 5.",
+                        "description": "1-5 (default 5).",
                     },
                 },
                 "required": ["query"],
@@ -1181,19 +1169,13 @@ SPOTIFY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "spotify_search_artists",
-            "description": (
-                "Searches Spotify for a music artist. Returns a minimal interactive visual artist card "
-                "(::spotify-artist-card[...]::) with their verified profile, monthly listeners, primary genre, and Spotify ID."
-            ),
+            "description": "Searches Spotify for an artist (returns ::spotify-artist-card + ID).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": (
-                            "Clean artist name (e.g. 'Yeat', 'The Weeknd', 'Kendrick Lamar', 'Travis Scott'). "
-                            "Do NOT include conversational filler like 'who is', 'artist', 'musician', or 'search for'."
-                        ),
+                        "description": "Clean artist name.",
                     },
                 },
                 "required": ["query"],
@@ -1205,24 +1187,17 @@ SPOTIFY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "spotify_search_albums",
-            "description": (
-                "Searches Spotify specifically for music albums matching the query. "
-                "Returns up to 5 top matching albums with an interactive visual album card (::spotify-albums-card[...]::), "
-                "album title, artist, total tracks, release year, and Spotify ID."
-            ),
+            "description": "Searches Spotify albums (returns ::spotify-albums-card + IDs).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": (
-                            "Clean album name or album + artist name (e.g. 'After Hours', 'DAMN', 'Discovery Daft Punk'). "
-                            "Do NOT include conversational filler like 'album', 'listen to', or 'search for'."
-                        ),
+                        "description": "Clean album/artist keywords.",
                     },
                     "limit": {
                         "type": "integer",
-                        "description": "Number of albums to return (1 to 5). Default is 5.",
+                        "description": "1-5 (default 5).",
                     },
                 },
                 "required": ["query"],
@@ -1234,24 +1209,17 @@ SPOTIFY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "spotify_search_playlists",
-            "description": (
-                "Searches Spotify's public catalog specifically for playlists matching the query "
-                "(NOT the user's personal saved library). Returns up to 5 top matching playlists with "
-                "an interactive visual playlist card (::spotify-playlists-card[...]::) and Spotify playlist IDs."
-            ),
+            "description": "Searches public Spotify playlists (not user library; returns ::spotify-playlists-card + IDs).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": (
-                            "Clean playlist name, mood, activity, or genre keywords (e.g. 'late night chill', "
-                            "'Today\\'s Top Hits', 'workout hype'). Do NOT include conversational filler like 'search for' or 'on spotify'."
-                        ),
+                        "description": "Clean playlist/mood/genre keywords.",
                     },
                     "limit": {
                         "type": "integer",
-                        "description": "Number of playlists to return (1 to 5). Default is 5.",
+                        "description": "1-5 (default 5).",
                     },
                 },
                 "required": ["query"],
@@ -1263,21 +1231,13 @@ SPOTIFY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "spotify_search_my_playlists",
-            "description": (
-                "Searches ONLY the user's personal Spotify library (playlists they created or saved) "
-                "for a playlist name they know or partly remember. Returns an interactive visual card "
-                "(::spotify-library-playlists-card[...]::) with the best match featured at the top and "
-                "the rest of their library playlists listed underneath."
-            ),
+            "description": "Searches ONLY user's saved/created library playlists by name/keyword (returns ::spotify-library-playlists-card).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": (
-                            "Name or partial keywords of the user's saved/created playlist "
-                            "(e.g. 'gym', 'late night drive', 'chill vibes'). Do NOT include filler like 'my playlist' or 'search'."
-                        ),
+                        "description": "Playlist keywords (e.g., 'gym', 'chill').",
                     },
                 },
                 "required": ["query"],
@@ -1289,17 +1249,13 @@ SPOTIFY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "spotify_list_my_playlists",
-            "description": (
-                "Lists all saved and created playlists in the user's personal Spotify library when they "
-                "want to browse or don't know the exact playlist name. Returns a scrollable list visual card "
-                "(::spotify-library-playlists-card[...]::)."
-            ),
+            "description": "Lists all saved/created playlists in user's library (returns ::spotify-library-playlists-card).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "limit": {
                         "type": "integer",
-                        "description": "Maximum number of playlists to return (1 to 100). Default is 50.",
+                        "description": "1-100 (default 50).",
                     },
                 },
                 "additionalProperties": False,
@@ -1310,17 +1266,13 @@ SPOTIFY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "spotify_play_playlist",
-            "description": (
-                "Dedicated tool for starting playback of a Spotify playlist using its ID, URI, or URL "
-                "(obtained from `spotify_search_playlists`, `spotify_search_my_playlists`, `spotify_list_my_playlists`, or direct request). "
-                "Automatically enables shuffle by default. Always prefer this tool over `spotify_play_item` when playing a playlist."
-            ),
+            "description": "Starts a Spotify playlist by ID/URI/URL (auto-enables shuffle). Prefer over spotify_play_item for playlists.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "playlist_id": {
                         "type": "string",
-                        "description": "The Spotify playlist ID, URI, or URL to start playing.",
+                        "description": "Playlist ID, URI, or URL.",
                     },
                 },
                 "required": ["playlist_id"],
@@ -1332,22 +1284,18 @@ SPOTIFY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "spotify_play_item",
-            "description": (
-                "Streams a specific track, album, or artist on Spotify using its ID or URI "
-                "(obtained from `spotify_search_tracks`, `spotify_search_albums`, `spotify_search_artists`, or direct request). "
-                "For playlists, prefer `spotify_play_playlist` (playlist type kept here only as fallback)."
-            ),
+            "description": "Streams a track, album, or artist by Spotify ID/URI (prefer spotify_play_playlist for playlists).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "spotify_id": {
                         "type": "string",
-                        "description": "The Spotify ID or URI of the track, album, or playlist to stream.",
+                        "description": "Spotify ID or URI.",
                     },
                     "item_type": {
                         "type": "string",
                         "enum": ["track", "album", "playlist", "artist"],
-                        "description": "Type of item being played. Default is 'track'.",
+                        "description": "Default 'track'.",
                     },
                 },
                 "required": ["spotify_id"],
@@ -1359,18 +1307,15 @@ SPOTIFY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "spotify_set_playback_mode",
-            "description": "Sets Spotify shuffle mode (on/off) or repeat mode ('track', 'context', or 'off').",
+            "description": "Sets Spotify shuffle and/or repeat mode.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "shuffle": {
-                        "type": "boolean",
-                        "description": "Enable (true) or disable (false) shuffle mode.",
-                    },
+                    "shuffle": {"type": "boolean"},
                     "repeat_mode": {
                         "type": "string",
                         "enum": ["track", "context", "off"],
-                        "description": "Repeat mode: 'track' to loop single song, 'context' to repeat album/playlist, 'off' to disable repeat.",
+                        "description": "'track' (song), 'context' (playlist/album), or 'off'.",
                     },
                 },
                 "additionalProperties": False,
@@ -1381,7 +1326,7 @@ SPOTIFY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "spotify_like_track",
-            "description": "Saves ('likes') the currently playing song into the user's Liked Songs library on Spotify.",
+            "description": "Saves current song to Liked Songs.",
             "parameters": {
                 "type": "object",
                 "properties": {},
@@ -1393,7 +1338,7 @@ SPOTIFY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "spotify_unlike_track",
-            "description": "Removes ('unlikes') the currently playing song from the user's Liked Songs library on Spotify.",
+            "description": "Removes current song from Liked Songs.",
             "parameters": {
                 "type": "object",
                 "properties": {},

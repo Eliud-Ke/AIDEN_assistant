@@ -1880,28 +1880,21 @@ ANTIGRAVITY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "agy_plan_task",
-            "description": (
-                "Stage 1: Spawns ONE persistent Antigravity CLI worker (`gemini-helium-low`) — or reuses "
-                "the warm one if already in the target folder — to inspect directories/files/dependencies "
-                "WITHOUT modifying anything yet and propose what it will do and how. Keeps the exact same "
-                "`agy.exe` process parked and warm for instant execution upon approval."
-            ),
+            "description": "Stage 1: Inspects files/deps WITHOUT modifying anything, parks worker warm, and auto-mounts an approval card. Summarize findings/plan/risks in 1-3 crisp sentences (no raw JSON).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "task": {
                         "type": "string",
-                        "description": (
-                            "Clear description of the full end goal the user wants Antigravity to do once approved."
-                        ),
+                        "description": "Full end goal to plan.",
                     },
                     "working_dir": {
                         "type": "string",
-                        "description": "Optional target folder path, shorthand ('Desktop', 'Downloads', 'C:/My Projects'), or folder/project name hint. If omitted or not an exact path, Antigravity will locate the right directory itself.",
+                        "description": "Path, shorthand, or folder/project hint (auto-located if omitted/approx).",
                     },
                     "project": {
                         "type": "string",
-                        "description": "Antigravity project context name. Defaults to 'System'.",
+                        "description": "Default 'System'.",
                     },
                 },
                 "required": ["task"],
@@ -1912,21 +1905,17 @@ ANTIGRAVITY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "agy_execute_task",
-            "description": (
-                "Stage 2: Executes the pending Antigravity proposal asynchronously on the SAME already-warm "
-                "`agy.exe` process (zero second spawn) ONLY AFTER the user explicitly approves. Accepts "
-                "optional `instructions` for inline tweaks. Keeps the worker warm in the background afterward."
-            ),
+            "description": "Stage 2: Runs the pending proposal asynchronously on the warm worker ONLY AFTER explicit user approval (button or text).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "job_id": {
                         "type": "string",
-                        "description": "Optional job ID from agy_plan_task (defaults to the most recent pending proposal).",
+                        "description": "Defaults to latest pending proposal.",
                     },
                     "instructions": {
                         "type": "string",
-                        "description": "Optional user tweaks or steering notes to apply immediately as Stage 2 executes.",
+                        "description": "Optional user tweaks.",
                     },
                 },
                 "required": [],
@@ -1937,21 +1926,14 @@ ANTIGRAVITY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "agy_followup_task",
-            "description": (
-                "Stage 3: Sends a follow-up instruction directly to the SAME warm background `agy.exe` "
-                "process & conversation after a previous task finished. Runs immediately by default "
-                "(`require_approval=False`), or proposes first if `require_approval=True`."
-            ),
+            "description": "Stage 3: Sends a follow-up to the warm [WARM IDLE] background worker after a task finishes (runs immediately by default).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "instruction": {
-                        "type": "string",
-                        "description": "The follow-up task or adjustment for Antigravity to perform in the same session.",
-                    },
+                    "instruction": {"type": "string"},
                     "require_approval": {
                         "type": "boolean",
-                        "description": "Set true only if the follow-up is major/risky and should be proposed before running. Defaults to false.",
+                        "description": "Propose first if major/risky (default false).",
                     },
                 },
                 "required": ["instruction"],
@@ -1962,13 +1944,13 @@ ANTIGRAVITY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "agy_check_status",
-            "description": "Instantly checks live progress, completion summary, or whether the persistent Antigravity worker is still warm and ready for follow-ups.",
+            "description": "Checks live progress, summary, or warm-idle state of Antigravity worker.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "job_id": {
                         "type": "string",
-                        "description": "Optional job ID (defaults to the latest job).",
+                        "description": "Defaults to latest.",
                     },
                 },
                 "required": [],
@@ -1979,13 +1961,13 @@ ANTIGRAVITY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "agy_cancel_task",
-            "description": "Cancels a pending proposal, stops a running background turn, or shuts down the warm persistent Antigravity worker.",
+            "description": "Cancels pending proposal, stops running task, or shuts down warm worker. Call immediately on stop/cancel/reject.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "job_id": {
                         "type": "string",
-                        "description": "Optional job ID (defaults to the latest pending or running job).",
+                        "description": "Defaults to latest.",
                     },
                 },
                 "required": [],
