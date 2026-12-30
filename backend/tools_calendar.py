@@ -483,22 +483,22 @@ def calendar_get_agenda(date: str = "today", time_range: str = "day") -> str:
             meet_part = " [Google Meet]" if meet_link else ""
             text_lines.append(f"• {time_str}: {summary}{loc_part}{meet_part}")
 
+        import card_queue
         card_data = {
             "mode": "agenda",
             "label": label,
             "count": len(events_for_card),
             "events": events_for_card,
         }
-        card_tag = f"::calendar-card[{json.dumps(card_data)}]::"
+        card_queue.enqueue_card("calendar", card_data, source_tool="calendar_get_agenda")
 
         if not text_lines:
-            return f"You have no events scheduled for {label}. Your schedule is completely clear! ✨\n\n{card_tag}"
+            return f"You have no events scheduled for {label}. Your schedule is completely clear!"
 
         events_summary = "\n".join(text_lines)
         return (
-            f"Here is your agenda for {label} ({len(text_lines)} event{'s' if len(text_lines) != 1 else ''}):\n\n"
-            f"{events_summary}\n\n"
-            f"{card_tag}"
+            f"Agenda for {label} ({len(text_lines)} event{'s' if len(text_lines) != 1 else ''}):\n"
+            f"{events_summary}"
         )
 
     except ValueError as e:
@@ -547,6 +547,7 @@ def calendar_create_event(
                 {"summary": c["summary"], "time": c["time"], "location": c.get("location", "")}
                 for c in conflicts
             ]
+            import card_queue
             card_data = {
                 "mode": "availability",
                 "timeWindow": time_window_str,
@@ -554,15 +555,14 @@ def calendar_create_event(
                 "conflicts": conflict_items,
                 "suggestedSlot": suggested_slot,
             }
-            card_tag = f"::calendar-card[{json.dumps(card_data)}]::"
+            card_queue.enqueue_card("calendar", card_data, source_tool="calendar_create_event")
 
             conflict_lines = "\n".join([f"• {c['summary']} ({c['time']})" for c in conflict_items])
-            slot_suggestion = f" You can book the free slot from {suggested_slot}." if suggested_slot else ""
+            slot_suggestion = f" Suggested free slot: {suggested_slot}." if suggested_slot else ""
             return (
-                f"⚠️ Scheduling conflict detected! You already have {len(conflicts)} event{'s' if len(conflicts) != 1 else ''} "
-                f"scheduled during {time_window_str}:\n{conflict_lines}\n\n"
-                f"I haven't added '{summary}' yet.{slot_suggestion} Would you like me to schedule it anyway or choose another time?\n\n"
-                f"{card_tag}"
+                f"Scheduling conflict detected ({len(conflicts)} overlapping during {time_window_str}):\n"
+                f"{conflict_lines}\n"
+                f"'{summary}' was NOT scheduled yet.{slot_suggestion} Ask user whether to book another slot or force schedule."
             )
 
         tz_name = _get_calendar_timezone()
@@ -634,16 +634,14 @@ def calendar_create_event(
                 "duration": duration_str,
             },
         }
-        card_tag = f"::calendar-card[{json.dumps(card_data)}]::"
+        import card_queue
+        card_queue.enqueue_card("calendar", card_data, source_tool="calendar_create_event")
 
         meet_note = f"\nGoogle Meet Link: {meet_link}" if meet_link else ""
         loc_note = f" at {location}" if location else ""
         conflict_note = " (conflict overridden)" if (force and conflicts) else ""
 
-        return (
-            f"✅ Scheduled{conflict_note}: '{summary}' on {date_str} from {time_str}{loc_note}.{meet_note}\n\n"
-            f"{card_tag}"
-        )
+        return f"Scheduled{conflict_note}: '{summary}' on {date_str} from {time_str}{loc_note}.{meet_note}"
 
     except ValueError as e:
         return str(e)
@@ -730,22 +728,22 @@ def calendar_search_events(query: str, max_results: int = 10) -> str:
             loc_part = f" ({location})" if location else ""
             text_lines.append(f"• {date_str} [{time_str}]: {summary}{loc_part}")
 
+        import card_queue
         card_data = {
             "mode": "search",
             "query": clean_q,
             "count": len(events_for_card),
             "events": events_for_card,
         }
-        card_tag = f"::calendar-card[{json.dumps(card_data)}]::"
+        card_queue.enqueue_card("calendar", card_data, source_tool="calendar_search_events")
 
         if not raw_items:
-            return f"No calendar events found matching '{clean_q}'.\n\n{card_tag}"
+            return f"No calendar events found matching '{clean_q}'."
 
         summary_text = "\n".join(text_lines)
         return (
-            f"Found {len(events_for_card)} event{'s' if len(events_for_card) != 1 else ''} matching '{clean_q}':\n\n"
-            f"{summary_text}\n\n"
-            f"{card_tag}"
+            f"Found {len(events_for_card)} event{'s' if len(events_for_card) != 1 else ''} matching '{clean_q}':\n"
+            f"{summary_text}"
         )
 
     except ValueError as e:
@@ -824,9 +822,10 @@ def calendar_update_event(
             "oldTime": old_time if old_time != time_str else "",
             "newTime": time_str,
         }
-        card_tag = f"::calendar-card[{json.dumps(card_data)}]::"
+        import card_queue
+        card_queue.enqueue_card("calendar", card_data, source_tool="calendar_update_event")
 
-        return f"✅ Updated '{final_summary}' to {date_str} at {time_str}.\n\n{card_tag}"
+        return f"Updated '{final_summary}' to {date_str} at {time_str}."
 
     except ValueError as e:
         return str(e)
@@ -903,9 +902,10 @@ def calendar_delete_event(event_id: str = "", query: str = "") -> str:
             "label": clean_title,
             "oldTime": deleted_time_str,
         }
-        card_tag = f"::calendar-card[{json.dumps(card_data)}]::"
+        import card_queue
+        card_queue.enqueue_card("calendar", card_data, source_tool="calendar_delete_event")
 
-        return f"🗑️ '{clean_title}' has been successfully deleted from your calendar.\n\n{card_tag}"
+        return f"Deleted '{clean_title}' from your calendar."
 
     except ValueError as e:
         return str(e)
@@ -992,6 +992,7 @@ def calendar_check_availability(
                         collision_lines.append(f"• {pair_title} ({pair_time})")
 
             has_conflicts = len(collision_items) > 0
+            import card_queue
             card_data = {
                 "mode": "availability",
                 "timeWindow": label,
@@ -999,19 +1000,15 @@ def calendar_check_availability(
                 "conflicts": collision_items,
                 "suggestedSlot": "",
             }
-            card_tag = f"::calendar-card[{json.dumps(card_data)}]::"
+            card_queue.enqueue_card("calendar", card_data, source_tool="calendar_check_availability")
 
             if not has_conflicts:
-                return (
-                    f"✅ Scanned schedule for {label}: No overlapping events found! Everything is clearly spaced.\n\n"
-                    f"{card_tag}"
-                )
+                return f"Scanned schedule for {label}: No overlapping events found."
 
             summary_text = "\n".join(collision_lines)
             return (
-                f"⚠️ Found {len(collision_items)} overlapping event conflict{'s' if len(collision_items) != 1 else ''} in {label}:\n"
-                f"{summary_text}\n\n"
-                f"{card_tag}"
+                f"Found {len(collision_items)} overlapping conflict{'s' if len(collision_items) != 1 else ''} in {label}:\n"
+                f"{summary_text}"
             )
 
         # Standard Single Window Check
@@ -1034,6 +1031,7 @@ def calendar_check_availability(
                 "location": c.get("location", ""),
             })
 
+        import card_queue
         card_data = {
             "mode": "availability",
             "timeWindow": time_window_str,
@@ -1041,17 +1039,16 @@ def calendar_check_availability(
             "conflicts": conflict_items,
             "suggestedSlot": suggested_slot,
         }
-        card_tag = f"::calendar-card[{json.dumps(card_data)}]::"
+        card_queue.enqueue_card("calendar", card_data, source_tool="calendar_check_availability")
 
         if not conflicts:
-            return f"✅ You are completely free during {time_window_str}. No conflicting events!\n\n{card_tag}"
+            return f"Completely free during {time_window_str} (no conflicts)."
 
         conflicts_formatted = "\n".join(conflict_lines)
         slot_note = f"\nSuggested slot: {suggested_slot}" if suggested_slot else ""
         return (
-            f"⚠️ You have {len(conflicts)} conflicting event{'s' if len(conflicts) != 1 else ''} during {time_window_str}:\n"
-            f"{conflicts_formatted}{slot_note}\n\n"
-            f"{card_tag}"
+            f"{len(conflicts)} conflicting event{'s' if len(conflicts) != 1 else ''} during {time_window_str}:\n"
+            f"{conflicts_formatted}{slot_note}"
         )
 
     except ValueError as e:
@@ -1079,7 +1076,7 @@ CALENDAR_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "calendar_get_agenda",
-            "description": "Lists events for a specific day or week (returns ::calendar-card). ALWAYS use this when inspecting or clearing a specific day.",
+            "description": "Lists events for a specific day or week. ALWAYS use this when inspecting or clearing a specific day.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1101,7 +1098,7 @@ CALENDAR_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "calendar_create_event",
-            "description": "Schedules a new event (returns ::calendar-card). Checks conflicts when force=false; if conflicting, present the conflict card and ask before forcing.",
+            "description": "Schedules a new event. Checks conflicts when force=false; if conflicting, ask before forcing.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1158,7 +1155,7 @@ CALENDAR_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "calendar_update_event",
-            "description": "Updates or reschedules an event by event_id (returns ::calendar-card).",
+            "description": "Updates or reschedules an event by event_id.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1177,7 +1174,7 @@ CALENDAR_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "calendar_delete_event",
-            "description": "Deletes an event by event_id or exact title/keyword (returns ::calendar-card).",
+            "description": "Deletes an event by event_id or exact title/keyword.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1194,7 +1191,7 @@ CALENDAR_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "calendar_check_availability",
-            "description": "Checks free/busy window OR scans a day/week for overlapping double-bookings (returns ::calendar-card).",
+            "description": "Checks free/busy window OR scans a day/week for overlapping double-bookings.",
             "parameters": {
                 "type": "object",
                 "properties": {

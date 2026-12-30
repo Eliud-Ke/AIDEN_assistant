@@ -186,14 +186,17 @@ def get_live_location() -> str:
             elif len(parts) == 1:
                 clean_title = parts[0]
 
-        card_tag = f"::location-card[lat={lat:.5f} | lon={lon:.5f} | title={clean_title}]::"
+        import card_queue
+        card_queue.enqueue_card(
+            "location",
+            {"lat": round(lat, 5), "lon": round(lon, 5), "title": clean_title},
+            source_tool="get_live_location",
+        )
 
         return (
             f"Live Location: {readable_address} | "
             f"Coordinates: {lat:.5f}, {lon:.5f} | "
-            f"Accuracy Radius: ~{accuracy:.1f} meters (Source: {source})\n"
-            f"Embed this card tag directly in your reply below your answer:\n"
-            f"{card_tag}"
+            f"Accuracy Radius: ~{accuracy:.1f} meters (Source: {source})"
         )
     except Exception as e:
         return f"System Error executing location flow: {str(e)}"
@@ -246,11 +249,13 @@ def set_system_brightness(level: str) -> str:
         target_pct = max(0, min(100, target_pct))
         sbc.set_brightness(target_pct, display=0)
 
-        slider_tag = f"::system-slider[type=brightness | level={target_pct}]::"
-        return (
-            f"System brightness successfully changed from {current_brightness}% to {target_pct}%.\n"
-            f"{slider_tag}"
+        import card_queue
+        card_queue.enqueue_card(
+            "system_slider",
+            {"type": "brightness", "level": target_pct},
+            source_tool="set_system_brightness",
         )
+        return f"System brightness changed from {current_brightness}% to {target_pct}%."
     except Exception as e:
         return f"System Error setting brightness: {str(e)}"
 
@@ -277,15 +282,24 @@ def set_system_volume(level: str) -> str:
         current_scalar = volume.GetMasterVolumeLevelScalar()
         current_pct = int(round(current_scalar * 100))
 
+        import card_queue
         level_clean = str(level).strip().lower()
         if level_clean == "mute":
             volume.SetMute(1, None)
-            slider_tag = f"::system-slider[type=volume | level={current_pct} | muted=true]::"
-            return f"System volume muted.\n{slider_tag}"
+            card_queue.enqueue_card(
+                "system_slider",
+                {"type": "volume", "level": current_pct, "muted": True},
+                source_tool="set_system_volume",
+            )
+            return "System volume muted."
         elif level_clean == "unmute":
             volume.SetMute(0, None)
-            slider_tag = f"::system-slider[type=volume | level={current_pct} | muted=false]::"
-            return f"System volume unmuted (current level: {current_pct}%).\n{slider_tag}"
+            card_queue.enqueue_card(
+                "system_slider",
+                {"type": "volume", "level": current_pct, "muted": False},
+                source_tool="set_system_volume",
+            )
+            return f"System volume unmuted (current level: {current_pct}%)."
 
         level_clean = level_clean.rstrip("%")
         if level_clean.startswith('+') or level_clean.startswith('-'):
@@ -303,11 +317,12 @@ def set_system_volume(level: str) -> str:
             volume.SetMute(1, None)
 
         is_muted = bool(volume.GetMute())
-        slider_tag = f"::system-slider[type=volume | level={target_pct} | muted={str(is_muted).lower()}]::"
-        return (
-            f"System volume successfully changed from {current_pct}% to {target_pct}%.\n"
-            f"{slider_tag}"
+        card_queue.enqueue_card(
+            "system_slider",
+            {"type": "volume", "level": target_pct, "muted": is_muted},
+            source_tool="set_system_volume",
         )
+        return f"System volume changed from {current_pct}% to {target_pct}%."
     except Exception as e:
         return f"System Error setting volume: {str(e)}"
 
@@ -1192,9 +1207,10 @@ def get_weather_forecast(location: str) -> str:
             "weatherCode": weather_code,
             "isDay": is_day
         }
-        card_tag = f"::weather-card[{json.dumps(weather_card_data)}]::"
+        import card_queue
+        card_queue.enqueue_card("weather", weather_card_data, source_tool="get_weather_forecast")
 
-        return f"{card_tag}\n\n" + "\n".join(output)
+        return "\n".join(output)
     except Exception as e:
         return f"❌ Weather API Error: {str(e)}"
 

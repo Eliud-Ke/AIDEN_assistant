@@ -402,14 +402,15 @@ def spotify_search_tracks(query: str, limit: int = 5) -> str:
             })
             results_lines.append(f"{idx}. '{t_name}' by {artists} (Album: '{album}', {dur_str}) [ID: {t_id}]")
 
+        import card_queue
         card_payload = {
             "query": clean_query,
             "tracks": track_items,
         }
-        card_tag = f"::spotify-tracks-card[{json.dumps(card_payload, ensure_ascii=False)}]::"
+        card_queue.enqueue_card("spotify_tracks", card_payload, source_tool="spotify_search_tracks")
 
         joined = "\n".join(results_lines)
-        return f"{card_tag}\n\nSpotify Track Results for '{query}':\n{joined}\n\nCall `spotify_play_item(spotify_id=ID, item_type='track')` to start playing."
+        return f"Spotify Track Results for '{query}':\n{joined}\nCall spotify_play_item(spotify_id=ID, item_type='track') to play."
 
     except Exception as e:
         return f"Error executing Spotify track search: {str(e)}"
@@ -497,6 +498,7 @@ def spotify_search_artists(query: str) -> str:
             pass
 
         # 3. Build Minimal Visual Card Payload
+        import card_queue
         card_payload = {
             "artistId": artist_id,
             "name": artist_name,
@@ -508,7 +510,7 @@ def spotify_search_artists(query: str) -> str:
             "popularity": popularity,
             "spotifyUrl": spotify_url,
         }
-        card_tag = f"::spotify-artist-card[{json.dumps(card_payload, ensure_ascii=False)}]::"
+        card_queue.enqueue_card("spotify_artist", card_payload, source_tool="spotify_search_artists")
 
         # 4. Alternates (if any)
         alternates = []
@@ -525,9 +527,9 @@ def spotify_search_artists(query: str) -> str:
         ]
         if alternates:
             output_parts.append(f"Other matches: {', '.join(alternates)}")
-        output_parts.append(f"To play: Call `spotify_play_item(spotify_id='{artist_id}', item_type='artist')` to stream artist radio.")
+        output_parts.append(f"Call spotify_play_item(spotify_id='{artist_id}', item_type='artist') to play.")
 
-        return f"{card_tag}\n\n" + "\n".join(output_parts)
+        return "\n".join(output_parts)
 
     except Exception as e:
         return f"Error executing Spotify artist search: {str(e)}"
@@ -588,14 +590,15 @@ def spotify_search_albums(query: str, limit: int = 5) -> str:
             })
             results_lines.append(f"{idx}. Album: '{a_name}' by {artists} ({total_trks} tracks, {rel_date}) [ID: {a_id}]")
 
+        import card_queue
         card_payload = {
             "query": clean_query,
             "albums": album_items,
         }
-        card_tag = f"::spotify-albums-card[{json.dumps(card_payload, ensure_ascii=False)}]::"
+        card_queue.enqueue_card("spotify_albums", card_payload, source_tool="spotify_search_albums")
 
         joined = "\n".join(results_lines)
-        return f"{card_tag}\n\nSpotify Album Results for '{query}':\n{joined}\n\nCall `spotify_play_item(spotify_id=ID, item_type='album')` to stream this album."
+        return f"Spotify Album Results for '{query}':\n{joined}\nCall spotify_play_item(spotify_id=ID, item_type='album') to play."
 
     except Exception as e:
         return f"Error executing Spotify album search: {str(e)}"
@@ -743,17 +746,15 @@ def spotify_search_playlists(query: str, limit: int = 5) -> str:
                 f"{idx}. Playlist: '{item['name']}' by {item['owner']} ({item['totalTracks']} tracks) [ID: {item['id']}]"
             )
 
+        import card_queue
         card_payload = {
             "query": clean_query,
             "playlists": playlist_items,
         }
-        card_tag = f"::spotify-playlists-card[{json.dumps(card_payload, ensure_ascii=False)}]::"
+        card_queue.enqueue_card("spotify_playlists", card_payload, source_tool="spotify_search_playlists")
 
         joined = "\n".join(results_lines)
-        return (
-            f"{card_tag}\n\nSpotify Playlist Results for '{query}':\n{joined}\n\n"
-            "Call `spotify_play_playlist(playlist_id=ID)` to start a playlist (shuffle enabled by default)."
-        )
+        return f"Spotify Playlist Results for '{query}':\n{joined}\nCall spotify_play_playlist(playlist_id=ID) to play."
 
     except Exception as e:
         return f"Error executing Spotify playlist search: {str(e)}"
@@ -789,12 +790,13 @@ def spotify_search_my_playlists(query: str) -> str:
         ordered = [entry[2] for entry in scored[:30]]
         top_score = scored[0][0]
 
+        import card_queue
         card_payload = {
             "mode": "search",
             "query": clean_query,
             "playlists": ordered,
         }
-        card_tag = f"::spotify-library-playlists-card[{json.dumps(card_payload, ensure_ascii=False)}]::"
+        card_queue.enqueue_card("spotify_library_playlists", card_payload, source_tool="spotify_search_my_playlists")
 
         results_lines = []
         for idx, item in enumerate(ordered[:10], 1):
@@ -806,12 +808,12 @@ def spotify_search_my_playlists(query: str) -> str:
         match_note = (
             f"Best library match for '{query}': '{ordered[0]['name']}'"
             if top_score >= 30.0
-            else f"No close exact name match for '{query}' in your library; closest playlist shown first alongside your library:"
+            else f"No close exact match for '{query}'; closest library playlists:"
         )
         return (
-            f"{card_tag}\n\n{match_note}\n"
+            f"{match_note}\n"
             + "\n".join(results_lines)
-            + "\n\nCall `spotify_play_playlist(playlist_id=ID)` to start playing any of these playlists (shuffle enabled by default)."
+            + "\nCall spotify_play_playlist(playlist_id=ID) to play."
         )
 
     except Exception as e:
@@ -834,24 +836,25 @@ def spotify_list_my_playlists(limit: int = 50) -> str:
         if not items:
             return "You don't have any saved or created playlists in your Spotify library yet."
 
+        import card_queue
         card_payload = {
             "mode": "list",
             "total": library_total,
             "playlists": items,
         }
-        card_tag = f"::spotify-library-playlists-card[{json.dumps(card_payload, ensure_ascii=False)}]::"
+        card_queue.enqueue_card("spotify_library_playlists", card_payload, source_tool="spotify_list_my_playlists")
 
         results_lines = []
-        for idx, item in enumerate(items, 1):
+        for idx, item in enumerate(items[:20], 1):
             role = "Made by you" if item.get("isOwner") else f"Saved • By {item['owner']}"
             results_lines.append(
                 f"{idx}. '{item['name']}' ({role}, {item['totalTracks']} tracks) [ID: {item['id']}]"
             )
 
         return (
-            f"{card_tag}\n\nYour Spotify Library Playlists ({library_total} total, showing {len(items)}):\n"
+            f"Spotify Library Playlists ({library_total} total, showing top {len(results_lines)} in text; full scrollable list on card):\n"
             + "\n".join(results_lines)
-            + "\n\nCall `spotify_play_playlist(playlist_id=ID)` to start any playlist (shuffle enabled by default)."
+            + "\nCall spotify_play_playlist(playlist_id=ID) to play."
         )
 
     except Exception as e:
@@ -1147,7 +1150,7 @@ SPOTIFY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "spotify_search_tracks",
-            "description": "Searches Spotify songs/tracks (returns ::spotify-tracks-card + IDs). Never recite raw IDs.",
+            "description": "Searches Spotify songs/tracks and returns IDs. Never recite raw IDs.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1169,7 +1172,7 @@ SPOTIFY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "spotify_search_artists",
-            "description": "Searches Spotify for an artist (returns ::spotify-artist-card + ID).",
+            "description": "Searches Spotify for an artist and returns ID.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1187,7 +1190,7 @@ SPOTIFY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "spotify_search_albums",
-            "description": "Searches Spotify albums (returns ::spotify-albums-card + IDs).",
+            "description": "Searches Spotify albums and returns IDs.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1209,7 +1212,7 @@ SPOTIFY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "spotify_search_playlists",
-            "description": "Searches public Spotify playlists (not user library; returns ::spotify-playlists-card + IDs).",
+            "description": "Searches public Spotify playlists (not user library) and returns IDs.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1231,7 +1234,7 @@ SPOTIFY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "spotify_search_my_playlists",
-            "description": "Searches ONLY user's saved/created library playlists by name/keyword (returns ::spotify-library-playlists-card).",
+            "description": "Searches ONLY user's saved/created library playlists by name/keyword.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1249,7 +1252,7 @@ SPOTIFY_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "spotify_list_my_playlists",
-            "description": "Lists all saved/created playlists in user's library (returns ::spotify-library-playlists-card).",
+            "description": "Lists all saved/created playlists in user's library.",
             "parameters": {
                 "type": "object",
                 "properties": {

@@ -551,19 +551,18 @@ def gmail_list_unread_emails(max_results: int = 5) -> str:
                 f"  Preview: {clean_snippet or '(No preview available)'}"
             )
 
+        import card_queue
         card_data = {
             "mode": "unread",
             "count": total_unread,
             "emails": card_emails,
             "subtitle": f"You have {total_unread} unread email{'s' if total_unread != 1 else ''}"
         }
-        card_tag = f"::gmail-card[{json.dumps(card_data)}]::"
+        card_queue.enqueue_card("gmail", card_data, source_tool="gmail_list_unread_emails")
 
         return (
             f"=== GMAIL: {total_unread} UNREAD EMAILS (Showing latest {len(summaries)}) ===\n"
             + "\n\n".join(summaries)
-            + "\n\n[AIDEN: Summarize these to the user. Offer to read, reply, archive, or mark as read by ID.]\n"
-            + f"Embed this card tag directly in your reply below your answer:\n{card_tag}"
         )
 
     except Exception as e:
@@ -648,6 +647,7 @@ def gmail_search_emails(query: str, max_results: int = 5) -> str:
                 f"  Preview: {clean_snippet or '(No preview available)'}"
             )
 
+        import card_queue
         card_data = {
             "mode": "search",
             "query": query,
@@ -655,13 +655,11 @@ def gmail_search_emails(query: str, max_results: int = 5) -> str:
             "emails": card_emails,
             "subtitle": f"{total_found} result{'s' if total_found != 1 else ''} matching \"{query}\""
         }
-        card_tag = f"::gmail-card[{json.dumps(card_data)}]::"
+        card_queue.enqueue_card("gmail", card_data, source_tool="gmail_search_emails")
 
         return (
             f"=== GMAIL SEARCH: \"{query}\" ({total_found} found, showing latest {len(summaries)}) ===\n"
             + "\n\n".join(summaries)
-            + "\n\n[AIDEN: Present these search results to the user and offer to read, archive, or reply to any specific ID.]\n"
-            + f"Embed this card tag directly in your reply below your answer:\n{card_tag}"
         )
 
     except Exception as e:
@@ -720,16 +718,22 @@ def gmail_read_email(email_id: str, mark_as_read: bool = False) -> str:
         _, sender_addr = parseaddr(sender)
         time_formatted = _format_email_timestamp(date)
 
-        card_template_payload = {
+        import card_queue
+        card_payload = {
             "mode": "read",
             "id": clean_id,
             "sender": sender_clean,
             "email": sender_addr or sender_clean,
             "date": time_formatted or date,
             "subject": subject,
-            "summary": "<INSERT_YOUR_1_TO_2_SENTENCE_HUMAN_SUMMARY_HERE>"
+            "summary": "",
         }
-        card_template_json = json.dumps(card_template_payload, ensure_ascii=False)
+        card_queue.enqueue_card(
+            "gmail",
+            card_payload,
+            source_tool="gmail_read_email",
+            inject_reply_field="summary",
+        )
 
         return (
             f"=== GMAIL MESSAGE [ID: {clean_id}] ===\n"
@@ -739,13 +743,7 @@ def gmail_read_email(email_id: str, mark_as_read: bool = False) -> str:
             f"Attachments: {att_str}\n"
             f"Message-ID: {message_id}\n\n"
             f"--- CONTENT ---\n"
-            f"{body}{truncated_note}\n\n"
-            f"[AIDEN READ CARD INSTRUCTION:\n"
-            f"1. Converse warmly and briefly with the user about this email in your signature charm.\n"
-            f"2. Synthesize an executive 1-2 sentence human language summary (conversational prose, no bullet points).\n"
-            f"3. Emit the card tag below in your final response, replacing <INSERT_YOUR_1_TO_2_SENTENCE_HUMAN_SUMMARY_HERE> with your natural language summary:\n"
-            f"::gmail-card[{card_template_json}]::\n"
-            f"4. Offer to reply or archive if appropriate.]"
+            f"{body}{truncated_note}"
         )
 
     except Exception as e:
@@ -1068,7 +1066,7 @@ GMAIL_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "gmail_list_unread_emails",
-            "description": "Lists recent unread emails with UIDs and ::gmail-card.",
+            "description": "Lists recent unread emails with UIDs.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1085,7 +1083,7 @@ GMAIL_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "gmail_search_emails",
-            "description": "Searches Gmail by keyword, sender ('from:...'), or subject ('subject:...'). Returns UIDs and ::gmail-card.",
+            "description": "Searches Gmail by keyword, sender ('from:...'), or subject ('subject:...'). Returns UIDs.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1107,7 +1105,7 @@ GMAIL_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "gmail_read_email",
-            "description": "Reads full body/metadata of an email by UID. Summarize warmly in 1-2 sentences and embed ::gmail-card if returned.",
+            "description": "Reads full body/metadata of an email by UID. Summarize warmly in 1-2 sentences.",
             "parameters": {
                 "type": "object",
                 "properties": {

@@ -60,6 +60,7 @@ from configuration import config, ENABLE_A2UI, ENABLE_UI_CARDS, ENABLE_INBUILT_B
 from ans import system_ans, run_ans
 from app_registry import update_registry, get_all_app_identifiers
 import memory_manager
+import card_queue
 from shortcut_detector import init_shortcut_detector, get_shortcut_detector
 import server
 
@@ -263,6 +264,7 @@ def execute_and_intercept(tc_id, func_name, arguments_str, namespace=""):
         args = {}
 
     print(f"   ⚙ [WORKER] Executing: {func_name}({args})")
+    card_queue.mark_turn_tool(func_name)
 
     conn_key = get_connector_for_tool(func_name, args, namespace=namespace)
     if conn_key:
@@ -717,6 +719,7 @@ async def main_loop():
             # --- STANDARD AI PROCESSING ---
             print("\n☁️ [OPENAI CLOUD] THINKING...")
             active_turn_connectors.clear()
+            card_queue.clear_pending_cards()
             try:
                 import tools_a2ui
                 tools_a2ui.clear_pending_surfaces()
@@ -1085,7 +1088,20 @@ async def main_loop():
                         native_a2ui_surfaces = []
 
                         if ENABLE_UI_CARDS:
-                            ui_full_msg, native_ui_cards = _extract_native_cards(ui_full_msg)
+                            ui_full_msg, inline_cards = _extract_native_cards(ui_full_msg)
+                            try:
+                                queued_cards = card_queue.pop_pending_cards(
+                                    reply_text=ui_full_msg,
+                                    user_text=command,
+                                )
+                                native_ui_cards.extend(queued_cards)
+                            except Exception as cq_err:
+                                print(f"⚠️ [CARD QUEUE] Pop error: {cq_err}")
+                            # Defensive fallback: include any inline card whose type wasn't already queued
+                            queued_types = {c.get("cardType") for c in native_ui_cards}
+                            for ic in inline_cards:
+                                if ic.get("cardType") not in queued_types:
+                                    native_ui_cards.append(ic)
                             try:
                                 import tools_youtube
                                 pending_yt = tools_youtube.pop_pending_youtube_cards()
@@ -1096,6 +1112,7 @@ async def main_loop():
                             except Exception as yt_err:
                                 print(f"⚠️ [YOUTUBE NATIVE] Card pop error: {yt_err}")
                         else:
+                            card_queue.clear_pending_cards()
                             try:
                                 import tools_youtube
                                 tools_youtube.clear_pending_youtube_cards()
