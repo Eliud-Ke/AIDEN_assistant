@@ -42,6 +42,7 @@ from openai import AsyncOpenAI
 import threading
 import time
 import asyncio
+from contextlib import aclosing
 import json
 import re
 import os
@@ -148,6 +149,147 @@ except ImportError:
 # 1. SETUP & AUTH
 SECURE_API_KEY = ensure_api_key()
 brain_client = AsyncOpenAI(api_key=SECURE_API_KEY or "missing-key")
+
+
+class OpenAIWebSocketSession:
+    """
+    Manages a persistent OpenAI Responses API WebSocket (`client.responses.connect()`).
+    - Pre-warms in the background the instant AIDEN wakes via shortcut so Turn 1 rides
+      an already-open socket (eliminating ~1.4s handshake latency).
+    - Closes cleanly on Sleep or Shutdown (zero idle sockets while dormant).
+    - Automatically falls back to HTTP+SSE (`client.responses.create`) if the socket
+      cannot connect or drops before emitting events.
+    """
+
+    def __init__(self) -> None:
+        self._cm = None
+        self._conn = None
+        self._client: AsyncOpenAI | None = None
+        self._connect_task: asyncio.Task | None = None
+
+    def prewarm(self, client: AsyncOpenAI) -> None:
+        """Non-blocking background handshake triggered on Wake shortcut."""
+        api_key = getattr(client, "api_key", "") or ""
+        if not api_key or api_key == "missing-key":
+            return
+        if self._conn is not None and self._client is client:
+            return
+        if self._connect_task is not None and not self._connect_task.done() and self._client is client:
+            return
+        self._client = client
+        self._connect_task = asyncio.create_task(self._connect_bg(client))
+
+    async def _connect_bg(self, client: AsyncOpenAI) -> None:
+        t0 = time.perf_counter()
+        try:
+            if self._cm is not None:
+                await self._close_internal()
+            cm = client.responses.connect()
+            conn = await cm.__aenter__()
+            self._cm = cm
+            self._conn = conn
+            self._client = client
+            print(f"🔌 [OPENAI WS] Persistent socket warm ({time.perf_counter() - t0:.2f}s)")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self._cm = None
+            self._conn = None
+            print(f"⚠️ [OPENAI WS] Pre-warm failed (will use HTTP fallback): {e}")
+
+    async def _close_internal(self) -> None:
+        cm = self._cm
+        self._cm = None
+        self._conn = None
+        if cm is not None:
+            try:
+                await cm.__aexit__(None, None, None)
+            except Exception:
+                pass
+
+    async def close(self) -> None:
+        """Cancels any pending handshake and closes the persistent WebSocket cleanly."""
+        task = self._connect_task
+        self._connect_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+        was_open = self._conn is not None or self._cm is not None
+        await self._close_internal()
+        if was_open:
+            print("🔌 [OPENAI WS] Persistent socket closed (sleep/shutdown).")
+
+    async def _get_connection(self, client: AsyncOpenAI, timeout: float = 3.0):
+        if self._client is not None and self._client is not client:
+            await self.close()
+
+        if self._conn is not None:
+            return self._conn
+
+        if self._connect_task is not None and not self._connect_task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(self._connect_task), timeout=timeout)
+            except Exception:
+                pass
+            if self._conn is not None:
+                return self._conn
+
+        # Socket wasn't pre-warmed or dropped earlier; try a quick on-demand connect
+        self.prewarm(client)
+        if self._connect_task is not None:
+            try:
+                await asyncio.wait_for(asyncio.shield(self._connect_task), timeout=timeout)
+            except Exception:
+                pass
+        return self._conn
+
+    async def stream_events(self, client: AsyncOpenAI, api_kwargs: dict):
+        """
+        Streams Responses API events over the persistent WebSocket, with automatic
+        HTTP+SSE fallback if the socket is unavailable or fails before first event.
+        """
+        conn = await self._get_connection(client)
+        if conn is not None:
+            yielded_any = False
+            finished_cleanly = False
+            try:
+                payload = {k: v for k, v in api_kwargs.items() if k != "stream"}
+                payload["type"] = "response.create"
+                await conn.send(payload)
+
+                async for event in conn:
+                    etype = getattr(event, "type", "")
+                    if etype == "error":
+                        raise RuntimeError(f"OpenAI WS error: {event}")
+                    yielded_any = True
+                    yield event
+                    if etype in ("response.completed", "response.failed", "response.incomplete"):
+                        finished_cleanly = True
+                        break
+                return
+            except Exception as ws_err:
+                await self.close()
+                if yielded_any:
+                    raise Exception(f"Brain WS Stream Failure: {ws_err}")
+                print(f"⚠️ [OPENAI WS] Falling back to HTTP SSE ({ws_err})")
+            finally:
+                if yielded_any and not finished_cleanly:
+                    # Caller aborted mid-stream (sleep/cancel/stop) — drop socket so unread frames never leak
+                    await self.close()
+
+        # Fallback: standard HTTP POST + SSE streaming
+        try:
+            http_stream = await client.responses.create(**api_kwargs)
+        except Exception as e_api:
+            raise Exception(f"Brain API Failure: {e_api}")
+        async for event in http_stream:
+            yield event
+
+
+openai_ws = OpenAIWebSocketSession()
 
 # ⚡ PER-TURN CONNECTOR ICON TRACKER ⚡
 active_turn_connectors = set()
@@ -624,6 +766,14 @@ async def main_loop():
         server.set_ui_pip_minimized(False)
         system_ans.set_awake(True)
 
+        # Ensure fresh API key & pre-warm persistent OpenAI WebSocket while user types Turn 1
+        latest_key = get_api_key()
+        if latest_key and latest_key != SECURE_API_KEY:
+            SECURE_API_KEY = latest_key
+            await openai_ws.close()
+            brain_client = AsyncOpenAI(api_key=SECURE_API_KEY)
+        openai_ws.prewarm(brain_client)
+
         if detector:
             detector.set_state("awake")
 
@@ -667,6 +817,7 @@ async def main_loop():
                 server.clear_pending_ui_commands()
                 server.clear_transient_system_turns_on_sleep()
                 await server.broadcast_state_async(is_awake=False)
+                await openai_ws.close()
                 if session_history:
                     print(">> [SYSTEM] Consolidating session memory before sleep...")
                     memory_manager.trigger_consolidation(session_history)
@@ -714,6 +865,7 @@ async def main_loop():
             latest_key = get_api_key()
             if latest_key and latest_key != SECURE_API_KEY:
                 SECURE_API_KEY = latest_key
+                await openai_ws.close()
                 brain_client = AsyncOpenAI(api_key=SECURE_API_KEY)
 
             # --- STANDARD AI PROCESSING ---
@@ -864,12 +1016,6 @@ async def main_loop():
 
                     t_api_start = time.perf_counter()
 
-                    try:
-                        response_stream = await brain_client.responses.create(
-                            **api_kwargs)
-                    except Exception as e_api:
-                        raise Exception(f"Brain API Failure: {e_api}")
-
                     first_token = True
                     last_chunk_emit_t = 0.0
                     tool_calls_buffer = {}
@@ -878,125 +1024,126 @@ async def main_loop():
                     live_tool_names = []
                     full_ai_msg = ""
 
-                    async for event in response_stream:
-                        if shortcut_sleep_event.is_set() or stop_event.is_set() or cancel_task_event.is_set():
-                            break
+                    async with aclosing(openai_ws.stream_events(brain_client, api_kwargs)) as response_stream:
+                        async for event in response_stream:
+                            if shortcut_sleep_event.is_set() or stop_event.is_set() or cancel_task_event.is_set():
+                                break
 
-                        event_type = getattr(event, "type", "")
+                            event_type = getattr(event, "type", "")
 
-                        if event_type == "response.created":
-                            resp_obj = getattr(event, "response", None)
-                            if resp_obj and getattr(resp_obj, "id", None):
-                                last_response_id = resp_obj.id
-
-                        elif event_type == "response.output_item.added":
-                            item = getattr(event, "item", None)
-                            if item and getattr(item, "type", None) == "function_call":
-                                is_tool_call = True
-                                allowed_identifiers = get_all_valid_tool_identifiers()
-                                item_key = getattr(item, "id", None) or getattr(item, "call_id", "unknown")
-                                call_id = getattr(item, "call_id", None) or item_key
-                                func_name = getattr(item, "name", None) or "unknown"
-                                func_ns = getattr(item, "namespace", None) or ""
-                                init_args = getattr(item, "arguments", "") or ""
-
-                                if func_name != "unknown" and func_name not in allowed_identifiers:
-                                    print(
-                                        f"\n🛑 [ROUTER] Prevented hallucinated tool/app call: '{func_name}'")
-                                    full_ai_msg += f"\n[SYSTEM ALERT: Prevented invalid tool call '{func_name}'.]"
-                                    tool_calls_buffer[item_key] = {"invalid": True}
-                                    continue
-
-                                tool_calls_buffer[item_key] = {
-                                    "id": call_id,
-                                    "name": func_name,
-                                    "namespace": func_ns,
-                                    "arguments": init_args,
-                                }
-
-                                if func_name == "render_a2ui_surface":
-                                    # Treat A2UI generation as organic polishing cycles rather than a robotic tool call
-                                    if not live_tool_names:
-                                        print("\n✨ [STATUS]: Polishing response (A2UI)")
-                                        await server.broadcast_stream_start()
-                                elif func_name != "unknown" and func_name not in live_tool_names:
-                                    live_tool_names.append(func_name)
-                                    status_payload = pick_tool_status_tag(
-                                        live_tool_names[0],
-                                        is_multi_tool=(len(live_tool_names) > 1),
-                                    )
-                                    print(f"\n⚡ [STATUS]: {status_payload}")
-                                    tool_conn = get_connector_for_tool(func_name, namespace=func_ns)
-                                    if tool_conn:
-                                        active_turn_connectors.add(tool_conn)
-                                        await server.broadcast_ui_tag_async(status_payload, connector=tool_conn)
-                                    else:
-                                        await server.broadcast_ui_tag_async(status_payload)
-
-                        elif event_type == "response.function_call_arguments.delta":
-                            item_key = getattr(event, "item_id", None)
-                            if item_key in tool_calls_buffer and not tool_calls_buffer[item_key].get("invalid"):
-                                tool_calls_buffer[item_key]["arguments"] += getattr(event, "delta", "") or ""
-
-                        elif event_type == "response.output_item.done":
-                            item = getattr(event, "item", None)
-                            item_type = getattr(item, "type", None) if item else None
-                            if item_type in ("tool_search_call", "tool_search_output"):
-                                if hasattr(item, "model_dump"):
-                                    step_server_items.append(item.model_dump(exclude_none=True))
-                            elif item_type == "function_call":
-                                item_key = getattr(item, "id", None) or getattr(item, "call_id", "unknown")
-                                if item_key in tool_calls_buffer and not tool_calls_buffer[item_key].get("invalid"):
-                                    final_args = getattr(item, "arguments", None)
-                                    if final_args:
-                                        tool_calls_buffer[item_key]["arguments"] = final_args
-                                    final_ns = getattr(item, "namespace", None)
-                                    if final_ns:
-                                        tool_calls_buffer[item_key]["namespace"] = final_ns
-
-                        elif event_type == "response.output_text.delta":
-                            token = getattr(event, "delta", "")
-                            if token:
-                                if first_token:
-                                    print(
-                                        f"   ⏱️ [TIMER] Brain TTFT: {time.perf_counter() - t_api_start:.3f}s\n")
-                                    print("✨ [AIDEN]: ", end="", flush=True)
-                                    await server.broadcast_stream_start()
-                                    first_token = False
-
-                                full_ai_msg += token
-                                print(token, end="", flush=True)
-                                now_chunk_t = time.perf_counter()
-                                if (now_chunk_t - last_chunk_emit_t) >= 0.08:
-                                    last_chunk_emit_t = now_chunk_t
-                                    ui_stream_text = re.sub(
-                                        r"::[a-z0-9_-]+\[[\s\S]*?(?:\]::|$)",
-                                        "",
-                                        full_ai_msg,
-                                        flags=re.IGNORECASE,
-                                    ).strip()
-                                    await server.broadcast_stream_chunk(token, ui_stream_text)
-                                    await asyncio.sleep(0)
-
-                        elif event_type == "response.completed":
-                            resp_obj = getattr(event, "response", None)
-                            if resp_obj:
-                                if getattr(resp_obj, "id", None):
+                            if event_type == "response.created":
+                                resp_obj = getattr(event, "response", None)
+                                if resp_obj and getattr(resp_obj, "id", None):
                                     last_response_id = resp_obj.id
-                                usage = getattr(resp_obj, "usage", None)
-                                if usage is not None:
-                                    try:
-                                        prompt_tokens = getattr(usage, "input_tokens", 0)
-                                        details = getattr(usage, "input_tokens_details", None)
-                                        cached_tokens = getattr(details, "cached_tokens", 0) if details else 0
 
-                                        if prompt_tokens > 0:
-                                            savings = (cached_tokens / prompt_tokens) * 100
-                                            status = "🟢 CACHE HIT" if cached_tokens > 0 else "🔴 CACHE MISS"
-                                            print(
-                                                f"\n   🧊 [{status}] Total Prompt: {prompt_tokens:,} | Cached: {cached_tokens:,} ({savings:.1f}% of payload was free!)")
-                                    except Exception:
-                                        pass
+                            elif event_type == "response.output_item.added":
+                                item = getattr(event, "item", None)
+                                if item and getattr(item, "type", None) == "function_call":
+                                    is_tool_call = True
+                                    allowed_identifiers = get_all_valid_tool_identifiers()
+                                    item_key = getattr(item, "id", None) or getattr(item, "call_id", "unknown")
+                                    call_id = getattr(item, "call_id", None) or item_key
+                                    func_name = getattr(item, "name", None) or "unknown"
+                                    func_ns = getattr(item, "namespace", None) or ""
+                                    init_args = getattr(item, "arguments", "") or ""
+
+                                    if func_name != "unknown" and func_name not in allowed_identifiers:
+                                        print(
+                                            f"\n🛑 [ROUTER] Prevented hallucinated tool/app call: '{func_name}'")
+                                        full_ai_msg += f"\n[SYSTEM ALERT: Prevented invalid tool call '{func_name}'.]"
+                                        tool_calls_buffer[item_key] = {"invalid": True}
+                                        continue
+
+                                    tool_calls_buffer[item_key] = {
+                                        "id": call_id,
+                                        "name": func_name,
+                                        "namespace": func_ns,
+                                        "arguments": init_args,
+                                    }
+
+                                    if func_name == "render_a2ui_surface":
+                                        # Treat A2UI generation as organic polishing cycles rather than a robotic tool call
+                                        if not live_tool_names:
+                                            print("\n✨ [STATUS]: Polishing response (A2UI)")
+                                            await server.broadcast_stream_start()
+                                    elif func_name != "unknown" and func_name not in live_tool_names:
+                                        live_tool_names.append(func_name)
+                                        status_payload = pick_tool_status_tag(
+                                            live_tool_names[0],
+                                            is_multi_tool=(len(live_tool_names) > 1),
+                                        )
+                                        print(f"\n⚡ [STATUS]: {status_payload}")
+                                        tool_conn = get_connector_for_tool(func_name, namespace=func_ns)
+                                        if tool_conn:
+                                            active_turn_connectors.add(tool_conn)
+                                            await server.broadcast_ui_tag_async(status_payload, connector=tool_conn)
+                                        else:
+                                            await server.broadcast_ui_tag_async(status_payload)
+
+                            elif event_type == "response.function_call_arguments.delta":
+                                item_key = getattr(event, "item_id", None)
+                                if item_key in tool_calls_buffer and not tool_calls_buffer[item_key].get("invalid"):
+                                    tool_calls_buffer[item_key]["arguments"] += getattr(event, "delta", "") or ""
+
+                            elif event_type == "response.output_item.done":
+                                item = getattr(event, "item", None)
+                                item_type = getattr(item, "type", None) if item else None
+                                if item_type in ("tool_search_call", "tool_search_output"):
+                                    if hasattr(item, "model_dump"):
+                                        step_server_items.append(item.model_dump(exclude_none=True))
+                                elif item_type == "function_call":
+                                    item_key = getattr(item, "id", None) or getattr(item, "call_id", "unknown")
+                                    if item_key in tool_calls_buffer and not tool_calls_buffer[item_key].get("invalid"):
+                                        final_args = getattr(item, "arguments", None)
+                                        if final_args:
+                                            tool_calls_buffer[item_key]["arguments"] = final_args
+                                        final_ns = getattr(item, "namespace", None)
+                                        if final_ns:
+                                            tool_calls_buffer[item_key]["namespace"] = final_ns
+
+                            elif event_type == "response.output_text.delta":
+                                token = getattr(event, "delta", "")
+                                if token:
+                                    if first_token:
+                                        print(
+                                            f"   ⏱️ [TIMER] Brain TTFT: {time.perf_counter() - t_api_start:.3f}s\n")
+                                        print("✨ [AIDEN]: ", end="", flush=True)
+                                        await server.broadcast_stream_start()
+                                        first_token = False
+
+                                    full_ai_msg += token
+                                    print(token, end="", flush=True)
+                                    now_chunk_t = time.perf_counter()
+                                    if (now_chunk_t - last_chunk_emit_t) >= 0.08:
+                                        last_chunk_emit_t = now_chunk_t
+                                        ui_stream_text = re.sub(
+                                            r"::[a-z0-9_-]+\[[\s\S]*?(?:\]::|$)",
+                                            "",
+                                            full_ai_msg,
+                                            flags=re.IGNORECASE,
+                                        ).strip()
+                                        await server.broadcast_stream_chunk(token, ui_stream_text)
+                                        await asyncio.sleep(0)
+
+                            elif event_type == "response.completed":
+                                resp_obj = getattr(event, "response", None)
+                                if resp_obj:
+                                    if getattr(resp_obj, "id", None):
+                                        last_response_id = resp_obj.id
+                                    usage = getattr(resp_obj, "usage", None)
+                                    if usage is not None:
+                                        try:
+                                            prompt_tokens = getattr(usage, "input_tokens", 0)
+                                            details = getattr(usage, "input_tokens_details", None)
+                                            cached_tokens = getattr(details, "cached_tokens", 0) if details else 0
+
+                                            if prompt_tokens > 0:
+                                                savings = (cached_tokens / prompt_tokens) * 100
+                                                status = "🟢 CACHE HIT" if cached_tokens > 0 else "🔴 CACHE MISS"
+                                                print(
+                                                    f"\n   🧊 [{status}] Total Prompt: {prompt_tokens:,} | Cached: {cached_tokens:,} ({savings:.1f}% of payload was free!)")
+                                        except Exception:
+                                            pass
 
                     # If Hard Sleep (Alt+Space), stop_task, or shutdown fired mid-stream, abort cleanly
                     # without executing half-parsed tool calls or emitting partial replies/cards.
@@ -1262,6 +1409,7 @@ async def main_loop():
                     )
                     delegate_resolved = True
 
+    await openai_ws.close()
     await server.stop_ws_server()
 
 
