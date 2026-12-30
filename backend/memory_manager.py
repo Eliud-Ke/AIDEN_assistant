@@ -214,9 +214,10 @@ def _consolidate_task(chat_history):
         If there are NO new permanent facts to extract, return an empty array for "new_facts". 
         Always provide a "session_summary" if the user actually requested something."""
 
-        # ⚡ Upgraded to GPT-6-Luna and removed the temperature parameter
+        # ⚡ GPT-6-Luna on flex tier (background sleep-time consolidation; lower cost, zero user latency impact)
         response = openai_client.chat.completions.create(
             model="gpt-6-luna",
+            service_tier="flex",
             response_format={"type": "json_object"},
             messages=[
                 {"role": "system", "content": system_prompt},

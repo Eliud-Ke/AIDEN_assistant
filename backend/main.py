@@ -150,7 +150,30 @@ except ImportError:
 # 1. SETUP & AUTH
 SECURE_API_KEY = ensure_api_key()
 brain_client = AsyncOpenAI(api_key=SECURE_API_KEY or "missing-key")
-BRAIN_MODEL = "gpt-5.6-luna"
+BRAIN_MODEL = "gpt-6-luna"
+COMPACTION_CONFIG = [{"type": "compaction", "compact_threshold": 16000}]
+
+
+async def _log_exact_baseline_tokens(
+    client: AsyncOpenAI,
+    model: str,
+    static_tools: list,
+    developer_msg: dict,
+) -> None:
+    """Queries OpenAI's official `responses.input_tokens.count()` asynchronously (0ms hot-path lag)."""
+    api_key = getattr(client, "api_key", "") or ""
+    if not api_key or api_key == "missing-key":
+        return
+    try:
+        res = await client.responses.input_tokens.count(
+            model=model,
+            tools=static_tools,
+            input=[developer_msg],
+        )
+        tok = int(getattr(res, "input_tokens", 0) or 0)
+        print(f"📊 [EXACT BASELINE] {model}: {tok:,} tokens (Core Tools + Deferred Namespaces + Developer Prompt)")
+    except Exception as e:
+        print(f"⚠️ [EXACT BASELINE] input_tokens.count() skipped: {e}")
 
 
 def build_prompt_cache_key() -> str:
@@ -255,6 +278,7 @@ class OpenAIWebSocketSession:
                     "model": BRAIN_MODEL,
                     "input": [developer_message],
                     "prompt_cache_options": {"prewarm": True},
+                    "context_management": COMPACTION_CONFIG,
                     "reasoning": {"effort": "none"},
                     "temperature": 0.8,
                 }
@@ -815,6 +839,7 @@ async def main_loop():
     fresh_memory = memory_manager.get_memory_context()
     recent_episodes = memory_manager.get_recent_episodes()
     static_developer_msg = build_developer_message(base_persona, fresh_memory, recent_episodes)
+    asyncio.create_task(_log_exact_baseline_tokens(brain_client, BRAIN_MODEL, static_tools, static_developer_msg))
 
     chat_history = []      # Legacy Memory: Keeps the last 20 messages
     working_memory = []    # Native Memory: Multi-step OpenAI context
@@ -928,6 +953,7 @@ async def main_loop():
                 fresh_memory = memory_manager.get_memory_context()
                 recent_episodes = memory_manager.get_recent_episodes()
                 static_developer_msg = build_developer_message(base_persona, fresh_memory, recent_episodes)
+                asyncio.create_task(_log_exact_baseline_tokens(brain_client, BRAIN_MODEL, static_tools, static_developer_msg))
                 print("🟢 [SYSTEM] Memory consolidated. Aiden is now asleep.")
                 is_awake = False
                 break
@@ -1070,6 +1096,7 @@ async def main_loop():
                             "model": BRAIN_MODEL,
                             "input": active_input,
                             "prompt_cache_key": prompt_cache_key,
+                            "context_management": COMPACTION_CONFIG,
                             "stream": True,
                             "reasoning": {"effort": "none"},
                             "temperature": 0.8,
@@ -1090,30 +1117,13 @@ async def main_loop():
                             "previous_response_id": last_response_id,
                             "input": active_input,
                             "prompt_cache_key": prompt_cache_key,
+                            "context_management": COMPACTION_CONFIG,
                             "stream": True,
                             "reasoning": {"effort": "none"},
                             "temperature": 0.8,
                         }
                         if static_tools:
                             api_kwargs["tools"] = static_tools
-
-                    # 📊 --- LIVE TOKENIZER AUDIT --- 📊
-                    try:
-                        msg_chars = len(json.dumps(_sanitize_for_token_audit(active_input)))
-                        eager_tools = [t for t in static_tools if t.get("type") == "function"]
-                        ns_count = sum(1 for t in static_tools if t.get("type") == "namespace")
-                        tool_chars = len(json.dumps(eager_tools)) if eager_tools else 0
-                        msg_tokens = msg_chars // 4
-                        tool_tokens = tool_chars // 4
-                        total_tokens = msg_tokens + tool_tokens
-
-                        mode_label = "STATEFUL CHAIN" if (current_turn > 1 and last_response_id) else "INITIAL TURN"
-                        print(
-                            f"   📊 [TOKEN AUDIT | {mode_label}] Sending ~{total_tokens:,} est tokens "
-                            f"(Input ~{msg_tokens:,} | Eager Tools ~{tool_tokens:,} + {ns_count} deferred namespaces)"
-                        )
-                    except Exception:
-                        pass
 
                     t_api_start = time.perf_counter()
 
@@ -1189,9 +1199,11 @@ async def main_loop():
                             elif event_type == "response.output_item.done":
                                 item = getattr(event, "item", None)
                                 item_type = getattr(item, "type", None) if item else None
-                                if item_type in ("tool_search_call", "tool_search_output"):
+                                if item_type in ("tool_search_call", "tool_search_output", "compaction", "configuration_update"):
                                     if hasattr(item, "model_dump"):
                                         step_server_items.append(item.model_dump(exclude_none=True))
+                                    if item_type == "compaction":
+                                        print("\n🗜️ [COMPACTION] Server compacted older session context cleanly.")
                                 elif item_type == "function_call":
                                     item_key = getattr(item, "id", None) or getattr(item, "call_id", "unknown")
                                     if item_key in tool_calls_buffer and not tool_calls_buffer[item_key].get("invalid"):
@@ -1234,15 +1246,20 @@ async def main_loop():
                                     usage = getattr(resp_obj, "usage", None)
                                     if usage is not None:
                                         try:
-                                            prompt_tokens = getattr(usage, "input_tokens", 0)
+                                            prompt_tokens = int(getattr(usage, "input_tokens", 0) or 0)
+                                            output_tokens = int(getattr(usage, "output_tokens", 0) or 0)
                                             details = getattr(usage, "input_tokens_details", None)
-                                            cached_tokens = getattr(details, "cached_tokens", 0) if details else 0
+                                            cached_tokens = int(getattr(details, "cached_tokens", 0) or 0) if details else 0
+                                            write_tokens = int(getattr(details, "cache_write_tokens", 0) or 0) if details else 0
+                                            uncached_tokens = max(0, prompt_tokens - cached_tokens)
 
                                             if prompt_tokens > 0:
                                                 savings = (cached_tokens / prompt_tokens) * 100
                                                 status = "🟢 CACHE HIT" if cached_tokens > 0 else "🔴 CACHE MISS"
                                                 print(
-                                                    f"\n   🧊 [{status}] Total Prompt: {prompt_tokens:,} | Cached: {cached_tokens:,} ({savings:.1f}% of payload was free!)")
+                                                    f"\n   🧊 [{status}] In: {prompt_tokens:,} | Cached: {cached_tokens:,} ({savings:.1f}%) "
+                                                    f"| Uncached: {uncached_tokens:,} | Write: {write_tokens:,} | Out: {output_tokens:,}"
+                                                )
                                         except Exception:
                                             pass
 
@@ -1437,13 +1454,25 @@ async def main_loop():
                         # ⚡ 3. THE SMART TRIMMER: Process this turn into Working Memory ⚡
                         # Preserve exact tool output strings in working_memory so OpenAI's
                         # prefix KV cache remains 100% intact across turns (strip Base64 screen vision images).
+                        # If server-side compaction ran during this turn, drop pre-compaction history and keep
+                        # from the latest `compaction` item forward so we never duplicate compressed turns.
                         new_turn_messages = messages[turn_start_index:]
-                        for msg in new_turn_messages:
+                        cleaned_turn = []
+                        last_compaction_idx = -1
+                        for idx, msg in enumerate(new_turn_messages):
                             if msg.get("type") == "function_call_output":
                                 msg.pop("_tool_name", None)
                                 msg["output"] = _strip_images_from_tool_output(msg.get("output", ""))
+                            if msg.get("type") == "compaction":
+                                last_compaction_idx = idx
+                            cleaned_turn.append(msg)
 
-                            working_memory.append(msg)
+                        if last_compaction_idx != -1:
+                            working_memory = cleaned_turn[last_compaction_idx:]
+                            system_ans.reset_prompt_delta()
+                            print(f"🗜️ [COMPACTION] Replaced old working_memory with compacted state ({len(working_memory)} items).")
+                        else:
+                            working_memory.extend(cleaned_turn)
 
                         break
 
@@ -1461,21 +1490,20 @@ async def main_loop():
                         )
                         delegate_resolved = True
 
-                # ⚡ --- WORKING MEMORY HYSTERESIS GUARDRAIL (CACHE-FRIENDLY) --- ⚡
-                # Allow append-only growth up to 32k chars (~8k tokens) for continuous KV cache hits,
-                # then prune cleanly ONCE down to <=12k chars on a user turn boundary (instead of
-                # slicing off the front on every turn and repeatedly busting the history cache).
+                # ⚡ --- EMERGENCY WORKING MEMORY BACKSTOP --- ⚡
+                # Server-side compaction handles normal long sessions cleanly at 16k tokens;
+                # this high-water guardrail (80k chars -> 20k chars) only acts as an emergency OOM safety net.
                 def _msg_char_len(m: dict) -> int:
                     if m.get("type") == "tool_search_output":
                         return len(json.dumps(m.get("tools", []), ensure_ascii=False))
-                    return len(str(m.get("content") or m.get("output") or m.get("arguments") or ""))
+                    return len(str(m.get("content") or m.get("output") or m.get("arguments") or m.get("encrypted_content") or ""))
 
-                WORKING_MEMORY_HIGH_CHARS = 32000
-                WORKING_MEMORY_LOW_CHARS = 12000
+                WORKING_MEMORY_HIGH_CHARS = 80000
+                WORKING_MEMORY_LOW_CHARS = 20000
                 total_chars = sum(_msg_char_len(msg) for msg in working_memory)
                 if total_chars > WORKING_MEMORY_HIGH_CHARS:
                     print(
-                        f"\n>> [SYSTEM] Working memory ceiling reached ({total_chars:,} chars). Pruning cleanly to <= {WORKING_MEMORY_LOW_CHARS:,} chars...")
+                        f"\n>> [SYSTEM] Emergency working memory ceiling reached ({total_chars:,} chars). Pruning cleanly to <= {WORKING_MEMORY_LOW_CHARS:,} chars...")
                     kept = []
                     kept_chars = 0
                     for msg in reversed(working_memory):
@@ -1485,7 +1513,7 @@ async def main_loop():
                         kept.append(msg)
                         kept_chars += c
                     kept.reverse()
-                    while kept and kept[0].get("role") != "user":
+                    while kept and kept[0].get("role") != "user" and kept[0].get("type") != "compaction":
                         kept.pop(0)
                     working_memory = kept
                     system_ans.reset_prompt_delta()

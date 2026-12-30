@@ -35,7 +35,7 @@ try:
 except ImportError:
     from backend.configuration import USER_DATA_DIR  # type: ignore
 
-SWARM_MODEL = "gpt-5.6-luna"
+SWARM_MODEL = "gpt-6-luna"
 MAX_CONCURRENT_AGENTS = 3
 MAX_LLM_CALLS = 12
 MAX_DEPTH = 5
