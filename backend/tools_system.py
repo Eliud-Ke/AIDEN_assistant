@@ -1274,6 +1274,37 @@ def get_bible_passage(reference: str, translation: str = "web") -> str:
 # 19. GROUNDED WEB SEARCH TOOL (OPENAI REAL-TIME RESPONSES)
 # ---------------------------------------------------------
 
+_WEB_SEARCH_CLIENT = None
+_WEB_SEARCH_CLIENT_KEY = ""
+
+
+def _get_web_search_client(api_key: str):
+    """Reuses a warm OpenAI client for grounded web searches (rebuilds if key changes)."""
+    global _WEB_SEARCH_CLIENT, _WEB_SEARCH_CLIENT_KEY
+    if _WEB_SEARCH_CLIENT is None or _WEB_SEARCH_CLIENT_KEY != api_key:
+        from openai import OpenAI
+        _WEB_SEARCH_CLIENT = OpenAI(api_key=api_key)
+        _WEB_SEARCH_CLIENT_KEY = api_key
+    return _WEB_SEARCH_CLIENT
+
+
+def _format_billing_payer(resp_obj) -> str:
+    b = getattr(resp_obj, "billing", None)
+    if b is None:
+        extra = getattr(resp_obj, "model_extra", None)
+        if isinstance(extra, dict):
+            b = extra.get("billing")
+    payer = b.get("payer") if isinstance(b, dict) else getattr(b, "payer", None)
+    if not payer:
+        return ""
+    p = str(payer).strip().lower()
+    if p == "openai":
+        return " | 🆓 FREE (OPENAI)"
+    if p == "developer":
+        return " | 💳 PAID (DEVELOPER)"
+    return f" | Billing: {p.upper()}"
+
+
 def grounded_web_search(query: str, search_context: str = "low") -> str:
     """
     Performs real-time, grounded web search using OpenAI's native Responses engine.
@@ -1281,29 +1312,44 @@ def grounded_web_search(query: str, search_context: str = "low") -> str:
     """
     try:
         from auth_manager import get_api_key
-        from openai import OpenAI
 
         api_key = get_api_key()
         if not api_key:
             return "Error: No OpenAI API key found for web search."
 
-        client = OpenAI(api_key=api_key)
+        client = _get_web_search_client(api_key)
 
         depth = search_context.lower() if search_context in [
             "low", "medium", "high"] else "low"
+        effort = "none" if depth == "low" else "low"
 
         print(
-            f"   [WEB SEARCH]: Querying live web via gpt-6-luna (Depth: {depth}): '{query}'")
+            f"   [WEB SEARCH]: Querying live web via gpt-6-luna (Depth: {depth}, Effort: {effort}): '{query}'")
 
+        t0 = time.perf_counter()
         resp = client.responses.create(
             model="gpt-6-luna",
             input=(
-                f"Search the live web for:\n"
-                f"\"{query}\"\n\n"
-                f"Perform a fast, targeted search. Extract verified facts, dates, context, and sources directly from search snippets without crawling extraneous full web pages. Focus on accuracy and concrete source attribution."
+                f'Query: "{query}"\n'
+                "Return a concise, fact-dense bullet brief (max 6 bullets) with exact dates, numbers, and source attributions "
+                "directly from search snippets. No preamble or filler."
             ),
-            tools=[{"type": "web_search", "search_context_size": depth}]
+            tools=[{"type": "web_search", "search_context_size": depth}],
+            reasoning={"effort": effort},
+            text={"verbosity": "low"},
         )
+        dt = time.perf_counter() - t0
+
+        usage = getattr(resp, "usage", None)
+        if usage is not None:
+            in_t = int(getattr(usage, "input_tokens", 0) or 0)
+            out_t = int(getattr(usage, "output_tokens", 0) or 0)
+            out_det = getattr(usage, "output_tokens_details", None)
+            reas_t = int(getattr(out_det, "reasoning_tokens", 0) or 0) if out_det else 0
+            payer_tag = _format_billing_payer(resp)
+            print(
+                f"   🌐 [WEB SEARCH DONE] {dt:.2f}s | In: {in_t:,} | Out: {out_t:,} (Reas: {reas_t:,}){payer_tag}"
+            )
 
         text_parts = []
         raw_citations = []
@@ -1336,7 +1382,7 @@ def grounded_web_search(query: str, search_context: str = "low") -> str:
 
         formatted_sources = (
             "\n".join(
-                [f"• [{s['title']}]({s['url']})" for s in unique_sources])
+                [f"- [{s['title']}]({s['url']})" for s in unique_sources])
             if unique_sources
             else "None explicitly provided."
         )
@@ -1346,9 +1392,8 @@ def grounded_web_search(query: str, search_context: str = "low") -> str:
             f"{full_grounded_text}\n\n"
             f"=== VERIFIED SOURCES ===\n"
             f"{formatted_sources}\n\n"
-            f"[SYSTEM DIRECTIVE: Synthesize the verified facts above conversationally for the user in your signature Aiden persona. Do not copy raw markdown headers like ## or ###; format sections using numbers or capitalized titles and bullets. "
-            f"Ground your answer entirely in these verified findings. At the end of your response, list the most relevant sources "
-            f"as clickable Markdown bullets: • [Source Title](URL). NEVER state you lack real-time information.]"
+            f"[Synthesize these verified findings naturally in Aiden's voice following your normal formatting rules; "
+            f"cite the most relevant sources as dash bullets: - [Source Title](URL).]"
         )
 
     except Exception as e:

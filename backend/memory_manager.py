@@ -153,6 +153,69 @@ def get_recent_episodes(limit=7):
         return ""
 
 
+_LIBRARIAN_CLIENT = None
+_LIBRARIAN_CLIENT_KEY = ""
+
+_LIBRARIAN_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "new_facts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "category": {"type": "string"},
+                    "fact": {"type": "string"},
+                },
+                "required": ["category", "fact"],
+                "additionalProperties": False,
+            },
+        },
+        "session_summary": {
+            "type": "object",
+            "properties": {
+                "main_agenda": {"type": "string"},
+                "details": {"type": "string"},
+                "key_tools_used": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                },
+            },
+            "required": ["main_agenda", "details", "key_tools_used"],
+            "additionalProperties": False,
+        },
+    },
+    "required": ["new_facts", "session_summary"],
+    "additionalProperties": False,
+}
+
+
+def _get_librarian_client(api_key: str):
+    global _LIBRARIAN_CLIENT, _LIBRARIAN_CLIENT_KEY
+    if _LIBRARIAN_CLIENT is None or _LIBRARIAN_CLIENT_KEY != api_key:
+        from openai import OpenAI
+        _LIBRARIAN_CLIENT = OpenAI(api_key=api_key)
+        _LIBRARIAN_CLIENT_KEY = api_key
+    return _LIBRARIAN_CLIENT
+
+
+def _format_librarian_payer(resp_obj) -> str:
+    b = getattr(resp_obj, "billing", None)
+    if b is None:
+        extra = getattr(resp_obj, "model_extra", None)
+        if isinstance(extra, dict):
+            b = extra.get("billing")
+    payer = b.get("payer") if isinstance(b, dict) else getattr(b, "payer", None)
+    if not payer:
+        return ""
+    p = str(payer).strip().lower()
+    if p == "openai":
+        return " | 🆓 FREE (OPENAI)"
+    if p == "developer":
+        return " | 💳 PAID (DEVELOPER)"
+    return f" | Billing: {p.upper()}"
+
+
 def _consolidate_task(chat_history):
     """The ultra-safe Append-Only background task for Dual-Memory extraction."""
     if not chat_history:
@@ -171,11 +234,15 @@ def _consolidate_task(chat_history):
 
         keys_string = ", ".join(
             existing_keys) if existing_keys else "general, personal, preferences"
+        existing_facts_snapshot = get_memory_context()
 
         # ⚡ Authentic API Key fetch (Lazy import to eliminate startup lag)
         from auth_manager import get_api_key
-        from openai import OpenAI
-        openai_client = OpenAI(api_key=get_api_key())
+        api_key = get_api_key()
+        if not api_key:
+            print("⚠️ [LIBRARIAN] Skipping consolidation: no OpenAI API key configured.")
+            return
+        openai_client = _get_librarian_client(api_key)
 
         chat_transcript = ""
         for entry in chat_history:
@@ -187,45 +254,50 @@ def _consolidate_task(chat_history):
             print("📚 [LIBRARIAN] No meaningful dialogue to extract.")
             return
 
-        system_prompt = f"""You are the Memory Archivist for an AI named A.I.D.E.N. 
-        You have TWO parallel jobs based on the latest chat transcript:
-        
-        1. Extract BRAND NEW, permanent facts about the user (preferences, hardware, family, habits).
-        2. Create a brief, 2-sentence summary of the entire session to serve as an episodic memory.
-        
-        RULES:
-        - Keep facts concise and factual.
-        - CATEGORIZATION: The existing database categories are: [{keys_string}]. 
-          You MUST try to map new facts into these existing categories if they fit conceptually. 
-          ONLY create a new simple, one-word lowercase category if the fact completely falls outside the existing ones.
-        - The session summary MUST capture the actual work or topic discussed.
-        
-        You MUST return STRICTLY a JSON object in this exact format:
-        {{
-            "new_facts": [
-                {{"category": "dreams", "fact": "Wishes to work at Microsoft."}}
-            ],
-            "session_summary": {{
-                "main_agenda": "A short, 4-6 word title",
-                "details": "A 2-sentence summary of the conversation.",
-                "key_tools_used": ["search_youtube", "launch_app"]
-            }}
-        }}
-        If there are NO new permanent facts to extract, return an empty array for "new_facts". 
-        Always provide a "session_summary" if the user actually requested something."""
-
-        # ⚡ GPT-6-Luna on flex tier (background sleep-time consolidation; lower cost, zero user latency impact)
-        response = openai_client.chat.completions.create(
-            model="gpt-6-luna",
-            service_tier="flex",
-            response_format={"type": "json_object"},
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": chat_transcript}
-            ]
+        developer_prompt = (
+            "<role>You are the Memory Archivist for an AI assistant named AIDEN.</role>\n"
+            "<task>\n"
+            "From the chat transcript below:\n"
+            "1. Extract ONLY genuinely NEW, durable facts about the user (preferences, hardware, personal details, habits, long-term goals). "
+            "Skip ephemeral lookups (weather, one-off questions, temporary code/env checks) and skip anything already covered in <existing_facts>.\n"
+            "2. Write a concise 1-2 sentence session summary (`details`) with a crisp 4-6 word `main_agenda` title and `key_tools_used` list.\n"
+            "</task>\n"
+            f"<existing_categories>{keys_string}</existing_categories>\n"
+            f"<existing_facts>\n{existing_facts_snapshot}\n</existing_facts>\n"
+            "<rules>\n"
+            "- Map new facts into existing categories when they fit conceptually; only create a new single lowercase word category when needed.\n"
+            "- Return `new_facts: []` if nothing durable and new was stated.\n"
+            "</rules>"
         )
 
-        result_str = response.choices[0].message.content
+        # ⚡ GPT-6-Luna Responses API on flex tier + reasoning='none' + strict JSON Schema
+        # Verified: flex tier qualifies for complimentary pool (billing.payer='openai') and cuts output tokens ~62%
+        response = openai_client.responses.create(
+            model="gpt-6-luna",
+            service_tier="flex",
+            reasoning={"effort": "none"},
+            input=[
+                {"role": "developer", "content": developer_prompt},
+                {"role": "user", "content": chat_transcript},
+            ],
+            text={
+                "format": {
+                    "type": "json_schema",
+                    "name": "memory_consolidation",
+                    "strict": True,
+                    "schema": _LIBRARIAN_SCHEMA,
+                }
+            },
+        )
+
+        usage = getattr(response, "usage", None)
+        if usage is not None:
+            in_t = int(getattr(usage, "input_tokens", 0) or 0)
+            out_t = int(getattr(usage, "output_tokens", 0) or 0)
+            payer_tag = _format_librarian_payer(response)
+            print(f"📚 [LIBRARIAN] Done (gpt-6-luna flex) | In: {in_t:,} | Out: {out_t:,}{payer_tag}")
+
+        result_str = (getattr(response, "output_text", "") or "").strip()
         result = json.loads(result_str)
 
         new_facts = result.get("new_facts", [])

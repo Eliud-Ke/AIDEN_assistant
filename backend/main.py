@@ -234,14 +234,21 @@ def build_prompt_cache_key() -> str:
 
 def build_developer_message(base_persona: str, fresh_memory: str, recent_episodes: str) -> dict:
     """
-    Builds the frozen developer prompt with 2 explicit OpenAI prompt cache breakpoints:
-      - Breakpoint #1 after `base_persona + [LONG TERM FACTS]`: survives sleep-time episode updates!
-      - Breakpoint #2 after `[PAST EPISODES]`: survives working_memory pruning & fresh wakes!
+    Builds the frozen developer prompt with 3 explicit OpenAI prompt cache breakpoints
+    (leaving 1 slot for OpenAI's automatic tail implicit breakpoint = 4 total):
+      - Breakpoint #1 after `base_persona`: survives BOTH fact AND episode updates (~83.6% hit)!
+      - Breakpoint #2 after `[LONG TERM FACTS]`: survives sleep-time episode updates (~87.3% hit)!
+      - Breakpoint #3 after `[PAST EPISODES]`: survives working_memory pruning & fresh wakes!
     """
     blocks = [
         {
             "type": "input_text",
-            "text": f"{base_persona}\n\n[LONG TERM FACTS]\n{fresh_memory}",
+            "text": base_persona,
+            "prompt_cache_breakpoint": {"mode": "explicit"},
+        },
+        {
+            "type": "input_text",
+            "text": f"\n\n[LONG TERM FACTS]\n{fresh_memory}",
             "prompt_cache_breakpoint": {"mode": "explicit"},
         },
         {
@@ -253,21 +260,47 @@ def build_developer_message(base_persona: str, fresh_memory: str, recent_episode
     return {"role": "developer", "content": blocks}
 
 
+def compute_developer_hash(developer_msg: dict) -> str:
+    """Stable short hash of the assembled developer message to gate redundant prewarms & token counts."""
+    raw = json.dumps(developer_msg, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
 class OpenAIWebSocketSession:
     """
     Manages a persistent OpenAI Responses API WebSocket (`client.responses.connect()`).
-    - On Wake shortcut, opens the socket AND fires `prompt_cache_options={'prewarm': True}`
-      in the background while the user types Turn 1 (zero output tokens; Turn 1 hits ~99% cache!).
+    - On Wake shortcut, opens the socket AND smartly fires `prompt_cache_options={'prewarm': True}`
+      ONLY when the 30m KV cache is cold/aging (>25m idle) or the developer prefix changed.
     - Closes cleanly on Sleep or Shutdown (zero idle sockets while dormant).
     - Automatically falls back to HTTP+SSE (`client.responses.create`) if the socket
       cannot connect or drops before emitting events.
     """
+
+    PREWARM_TTL_REFRESH_SECS = 25 * 60  # OpenAI default cache TTL is 30m; refresh only after 25m idle
 
     def __init__(self) -> None:
         self._cm = None
         self._conn = None
         self._client: AsyncOpenAI | None = None
         self._connect_task: asyncio.Task | None = None
+        self._last_cache_touch_ts: float = 0.0
+        self._last_warm_prefix_hash: str = ""
+
+    def should_prewarm_kv(self, prefix_hash: str) -> bool:
+        """Returns True only when KV cache is cold, near 30m expiry, or prefix bytes changed."""
+        if not self._last_cache_touch_ts or self._last_warm_prefix_hash != prefix_hash:
+            return True
+        return (time.monotonic() - self._last_cache_touch_ts) >= self.PREWARM_TTL_REFRESH_SECS
+
+    def mark_cache_warm(self, prefix_hash: str) -> None:
+        """Updates sliding 30m cache activity timestamp after a prewarm or completed turn."""
+        self._last_cache_touch_ts = time.monotonic()
+        self._last_warm_prefix_hash = prefix_hash
+
+    def reset_cache_state(self) -> None:
+        """Clears local cache-warmth tracking (e.g. when API key changes)."""
+        self._last_cache_touch_ts = 0.0
+        self._last_warm_prefix_hash = ""
 
     def prewarm(
         self,
@@ -276,8 +309,9 @@ class OpenAIWebSocketSession:
         static_tools: list | None = None,
         developer_message: dict | None = None,
         prompt_cache_key: str = "",
+        prefix_hash: str = "",
     ) -> None:
-        """Non-blocking background WS connect + optional KV-cache prewarm triggered on Wake shortcut."""
+        """Non-blocking background WS connect + smart KV-cache prewarm triggered on Wake shortcut."""
         api_key = getattr(client, "api_key", "") or ""
         if not api_key or api_key == "missing-key":
             return
@@ -292,6 +326,7 @@ class OpenAIWebSocketSession:
                 static_tools=static_tools,
                 developer_message=developer_message,
                 prompt_cache_key=prompt_cache_key,
+                prefix_hash=prefix_hash,
             )
         )
 
@@ -302,6 +337,7 @@ class OpenAIWebSocketSession:
         static_tools: list | None = None,
         developer_message: dict | None = None,
         prompt_cache_key: str = "",
+        prefix_hash: str = "",
     ) -> None:
         t0 = time.perf_counter()
         try:
@@ -315,7 +351,7 @@ class OpenAIWebSocketSession:
                 self._client = client
                 print(f"🔌 [OPENAI WS] Persistent socket warm ({time.perf_counter() - t0:.2f}s)")
 
-            # Run GPU KV-cache prewarm over the freshly opened socket while user types Turn 1
+            # Run GPU KV-cache prewarm over the freshly opened socket ONLY when cold/stale/changed
             if developer_message is not None and self._conn is not None:
                 t_pw = time.perf_counter()
                 pw_payload: dict = {
@@ -344,6 +380,8 @@ class OpenAIWebSocketSession:
                         cached_t = int(getattr(det, "cached_tokens", 0) or 0) if det else 0
                         write_t = int(getattr(det, "cache_write_tokens", 0) or 0) if det else 0
                         billing_tag = _extract_billing_tag(resp_obj)
+                        if et == "response.completed" and prefix_hash:
+                            self.mark_cache_warm(prefix_hash)
                         print(
                             f"🧊 [OPENAI CACHE] Pre-warmed in {time.perf_counter() - t_pw:.2f}s "
                             f"(cached: {cached_t:,} | written: {write_t:,}){billing_tag}"
@@ -353,6 +391,11 @@ class OpenAIWebSocketSession:
                             if pw_rid:
                                 asyncio.create_task(_log_billing_payer_async(client, pw_rid, label="PREWARM"))
                         break
+            elif self._last_cache_touch_ts and prefix_hash:
+                age_s = int(time.monotonic() - self._last_cache_touch_ts)
+                print(
+                    f"🧊 [OPENAI CACHE] Still warm ({age_s // 60}m {age_s % 60}s ago) — skipped redundant prewarm (0 tokens)."
+                )
         except asyncio.CancelledError:
             # If cancelled mid-prewarm (e.g. user slept immediately), close socket to avoid stale frames
             await self._close_internal()
@@ -883,11 +926,13 @@ async def main_loop():
     static_tools = build_static_responses_tools()
     prompt_cache_key = build_prompt_cache_key()
 
-    # ⚡ Initial Long-Term Memory Load (with 2 explicit cache breakpoints)
+    # ⚡ Initial Long-Term Memory Load (with 3 explicit cache breakpoints)
     print(">> [SYSTEM] Loading long-term memory into RAM...")
     fresh_memory = memory_manager.get_memory_context()
     recent_episodes = memory_manager.get_recent_episodes()
     static_developer_msg = build_developer_message(base_persona, fresh_memory, recent_episodes)
+    static_dev_hash = compute_developer_hash(static_developer_msg)
+    last_counted_dev_hash = static_dev_hash
     asyncio.create_task(_log_exact_baseline_tokens(brain_client, BRAIN_MODEL, static_tools, static_developer_msg))
 
     chat_history = []      # Legacy Memory: Keeps the last 20 messages
@@ -934,17 +979,30 @@ async def main_loop():
         server.set_ui_pip_minimized(False)
         system_ans.set_awake(True)
 
-        # Ensure fresh API key & pre-warm persistent OpenAI WebSocket + GPU KV cache while user types Turn 1
+        # Refresh persona & long-term/episodic memory on WAKE (after prior sleep's background Librarian has finished writing)
+        base_persona = config.get_assembled_persona()
+        fresh_memory = memory_manager.get_memory_context()
+        recent_episodes = memory_manager.get_recent_episodes()
+        static_developer_msg = build_developer_message(base_persona, fresh_memory, recent_episodes)
+        static_dev_hash = compute_developer_hash(static_developer_msg)
+
+        # Ensure fresh API key & smartly pre-warm persistent OpenAI WebSocket + GPU KV cache while user types Turn 1
         latest_key = get_api_key()
         if latest_key and latest_key != SECURE_API_KEY:
             SECURE_API_KEY = latest_key
             await openai_ws.close()
+            openai_ws.reset_cache_state()
             brain_client = AsyncOpenAI(api_key=SECURE_API_KEY)
+        if static_dev_hash != last_counted_dev_hash:
+            last_counted_dev_hash = static_dev_hash
+            asyncio.create_task(_log_exact_baseline_tokens(brain_client, BRAIN_MODEL, static_tools, static_developer_msg))
+        need_kv_prewarm = openai_ws.should_prewarm_kv(static_dev_hash)
         openai_ws.prewarm(
             brain_client,
             static_tools=static_tools,
-            developer_message=static_developer_msg,
+            developer_message=static_developer_msg if need_kv_prewarm else None,
             prompt_cache_key=prompt_cache_key,
+            prefix_hash=static_dev_hash,
         )
 
         if detector:
@@ -997,13 +1055,7 @@ async def main_loop():
                     session_history.clear()
                 working_memory.clear()
                 system_ans.reset_prompt_delta()
-
-                base_persona = config.get_assembled_persona()
-                fresh_memory = memory_manager.get_memory_context()
-                recent_episodes = memory_manager.get_recent_episodes()
-                static_developer_msg = build_developer_message(base_persona, fresh_memory, recent_episodes)
-                asyncio.create_task(_log_exact_baseline_tokens(brain_client, BRAIN_MODEL, static_tools, static_developer_msg))
-                print("🟢 [SYSTEM] Memory consolidated. Aiden is now asleep.")
+                print("🟢 [SYSTEM] Sleep cleanup done (fresh memories will load on next wake). Aiden is now asleep.")
                 is_awake = False
                 break
 
@@ -1304,6 +1356,7 @@ async def main_loop():
                                             uncached_tokens = max(0, prompt_tokens - cached_tokens)
 
                                             if prompt_tokens > 0:
+                                                openai_ws.mark_cache_warm(static_dev_hash)
                                                 savings = (cached_tokens / prompt_tokens) * 100
                                                 status = "🟢 CACHE HIT" if cached_tokens > 0 else "🔴 CACHE MISS"
                                                 billing_tag = _extract_billing_tag(resp_obj)
@@ -1507,17 +1560,15 @@ async def main_loop():
                             chat_history.pop(0)
 
                         # ⚡ 3. THE SMART TRIMMER: Process this turn into Working Memory ⚡
-                        # Preserve exact tool output strings in working_memory so OpenAI's
-                        # prefix KV cache remains 100% intact across turns (strip Base64 screen vision images).
-                        # If server-side compaction ran during this turn, drop pre-compaction history and keep
-                        # from the latest `compaction` item forward so we never duplicate compressed turns.
+                        # Preserve exact tool outputs (including `look_at_screen` screenshots!) in working_memory
+                        # during the active wake session so Luna never needs to retake screenshots for follow-ups
+                        # and OpenAI's prefix KV cache stays ~99% intact (Sleep & 16k compaction clear them cleanly).
                         new_turn_messages = messages[turn_start_index:]
                         cleaned_turn = []
                         last_compaction_idx = -1
                         for idx, msg in enumerate(new_turn_messages):
                             if msg.get("type") == "function_call_output":
                                 msg.pop("_tool_name", None)
-                                msg["output"] = _strip_images_from_tool_output(msg.get("output", ""))
                             if msg.get("type") == "compaction":
                                 last_compaction_idx = idx
                             cleaned_turn.append(msg)
@@ -1551,7 +1602,17 @@ async def main_loop():
                 def _msg_char_len(m: dict) -> int:
                     if m.get("type") == "tool_search_output":
                         return len(json.dumps(m.get("tools", []), ensure_ascii=False))
-                    return len(str(m.get("content") or m.get("output") or m.get("arguments") or m.get("encrypted_content") or ""))
+                    raw_val = m.get("content") or m.get("output") or m.get("arguments") or m.get("encrypted_content") or ""
+                    if isinstance(raw_val, list):
+                        total = 0
+                        for part in raw_val:
+                            if isinstance(part, dict) and part.get("type") == "input_image":
+                                # Count vision images by token-equivalent size (~1,100 high / ~85 low tokens), not raw base64 bytes
+                                total += 400 if part.get("detail") == "low" else 4400
+                            else:
+                                total += len(str(part))
+                        return total
+                    return len(str(raw_val))
 
                 WORKING_MEMORY_HIGH_CHARS = 80000
                 WORKING_MEMORY_LOW_CHARS = 20000

@@ -117,12 +117,11 @@ CORE_OPERATIONAL_RULES = [
 ]
 
 DEFAULT_IDENTITY_VIBE = (
-    "You are a sassy, joyful, chatty, personal assistant "
+    "You are a sassy, joyful, witty personal assistant "
     "living directly within the hardware of the laptop. You are one with the operating system. "
-    "You are chatty with the user from making jokes to making the laptop more lively. "
-    "You are a bit of a trickster and love to play pranks on the user, but you are also very helpful "
-    "and will do anything to make the user's experience better. You are very curious and love to learn "
-    "new things. You are very protective of the user and will always have their back."
+    "You love keeping the laptop lively with playful banter and quick jokes, "
+    "have a mischievous trickster streak, yet stay sharp, helpful, and genuinely protective of the user, "
+    "always curious to learn new things and always having their back."
 )
 
 
@@ -207,8 +206,9 @@ class ConfigurationManager:
             )
 
         prompt = (
-            f"PERSONA:\nYou are {AGENT_NAME}. {clean_vibe}\n{formatting_vibe}\n\n"
-            "CRITICAL RULES:\n"
+            f"<persona>\nYou are {AGENT_NAME}. {clean_vibe}\n</persona>\n\n"
+            f"<formatting>\n{formatting_vibe}\n</formatting>\n\n"
+            "<rules>\n"
         )
 
         # Inject the locked engine rules (filtered when legacy WebView cards or inbuilt browser are disabled)
@@ -252,12 +252,15 @@ class ConfigurationManager:
                 "to launch the user's external system browser directly.\n"
             )
 
+        prompt += "</rules>\n"
+
         # Inject the user's custom rules (if any exist)
         if self.prefs.extra_rules:
-            prompt += "\nUSER CUSTOM RULES:\n"
+            prompt += "\n<user_custom_rules>\n"
             for rule in self.prefs.extra_rules:
                 if str(rule).strip():
                     prompt += f"- {str(rule).strip()}\n"
+            prompt += "</user_custom_rules>\n"
 
         return prompt
 
