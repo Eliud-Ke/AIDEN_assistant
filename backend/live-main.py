@@ -107,27 +107,6 @@ LIVE_TOOLS = types.Tool(
             behavior=types.Behavior.NON_BLOCKING,
         ),
         types.FunctionDeclaration(
-            name="steer_task",
-            description=(
-                "Redirects, tweaks, or adds an instruction to the CURRENTLY RUNNING delegated task "
-                "in-flight WITHOUT cancelling it (e.g., 'actually make it Friday instead', "
-                "'don't open it, just give me the path', 'also check Saturday'). "
-                "Use whenever a delegated task is already active and the user clarifies, corrects, "
-                "or adjusts what they want. Only works while a task is running; otherwise use delegate_task."
-            ),
-            parameters=types.Schema(
-                type=types.Type.OBJECT,
-                properties={
-                    "instruction": types.Schema(
-                        type=types.Type.STRING,
-                        description="Clear mid-flight steering tweak or updated constraint for the running task.",
-                    )
-                },
-                required=["instruction"],
-            ),
-            behavior=types.Behavior.NON_BLOCKING,
-        ),
-        types.FunctionDeclaration(
             name="check_task_progress",
             description=(
                 "Checks whether a delegated task is currently active, what step it is on, "
@@ -235,7 +214,7 @@ def build_voice_system_instruction(proactive_video: bool = False) -> str:
         "VOICE STYLE: You are currently in a live real-time audio-to-audio voice conversation. Keep responses natural, conversational, punchy, and concise. Strictly NEVER use markdown, code fences, LaTeX, emojis, URLs, bullet symbols, em dashes, or special card tags because your reply is spoken aloud.",
         "LIVE REAL-TIME 1080p SCREEN VISION: You continuously see the user's full 1080p desktop screen in real time every second! Answer visual questions about what is on their screen (code, errors, layouts, websites, apps, designs) directly yourself from your live video feed without delegating `look_at_screen`.",
         "CONSCIOUSNESS TOOL: Use `get_consciousness_state` whenever you need the current time or date, want to understand the user's PC environment (focused app, open windows, system vitals, playing media, or mood/vibe), or before planning/delegating a task where live context is relevant. Never guess the time, open apps, or what's playing.",
-        "DELEGATION & TASK MANAGEMENT (`delegate_task`, `steer_task`, `check_task_progress`, `stop_task`): For casual conversation, jokes, ideas, explanations, visual screen questions, or memory recall, answer directly yourself without delegating. Whenever the user asks to perform ANY PC action or external lookup listed under [SUPPORTING AGENT CAPABILITIES] (such as opening an app or website, searching local files/folders, checking weather/news/email/calendar/Spotify, adjusting volume/brightness, or running Antigravity work), call `delegate_task(request=...)` immediately, preserving every user constraint verbatim (e.g., 'don't open it, just find it'). ONLY ONE delegated task can run at a time: if a task is already running and the user clarifies, tweaks, or changes part of it (e.g., 'actually make it Friday', 'don't open it', 'also check X'), call `steer_task(instruction=...)` immediately to redirect the running task live without cancelling it! If `delegate_task` returns `busy: true` for a completely unrelated request, either use `steer_task` if it can fold into the active task or ask if they want to stop the current task first. While a task runs, you may receive `[TASK PROGRESS]` updates and will always receive a `[TASK COMPLETED]` or `[TASK FAILED]` signal once finished — whenever `[TASK COMPLETED]` or `[TASK FAILED]` arrives, immediately tell the user the outcome concisely in natural speech (and mention if a visual card is on screen when relevant). Use `check_task_progress` whenever the user asks how a task is going or if anything is still running, and call `stop_task` immediately whenever the user asks to stop, cancel, or abort the active task. Never claim a task succeeded before `[TASK COMPLETED]` arrives.",
+        "DELEGATION & TASK MANAGEMENT (`delegate_task`, `check_task_progress`, `stop_task`): For casual conversation, jokes, ideas, explanations, visual screen questions, or memory recall, answer directly yourself without delegating. Whenever the user asks to perform ANY PC action or external lookup listed under [SUPPORTING AGENT CAPABILITIES] (such as opening an app or website, searching local files/folders, checking weather/news/email/calendar/Spotify, adjusting volume/brightness, or running Antigravity work), call `delegate_task(request=...)` immediately, preserving every user constraint verbatim (e.g., 'don't open it, just find it'). ONLY ONE delegated task can run at a time: if `delegate_task` returns `busy: true`, tell the user you are still busy with the current task and cannot take another one until it finishes, and ask if they want to stop it first. While a task runs, you may receive `[TASK PROGRESS]` updates and will always receive a `[TASK COMPLETED]` or `[TASK FAILED]` signal once finished — whenever `[TASK COMPLETED]` or `[TASK FAILED]` arrives, immediately tell the user the outcome concisely in natural speech (and mention if a visual card is on screen when relevant). Use `check_task_progress` whenever the user asks how a task is going or if anything is still running, and call `stop_task` immediately whenever the user asks to stop, cancel, or abort the active task. Never claim a task succeeded before `[TASK COMPLETED]` arrives.",
         "CLARITY & MEMORY: Rely on [LONG TERM FACTS] and [PAST EPISODES] below and organically reference past topics when relevant. If a request is ambiguous, ask before delegating or guessing.",
         "IDENTITY & NAME: Any name recorded in [LONG TERM FACTS] ALWAYS supersedes generic, device-generated, or OEM profile names (e.g., 'User', 'Admin', 'Owner', 'PC', 'Desktop', 'HP'). If you don't know their real name yet, teasingly ask for it.",
     ]
@@ -373,18 +352,6 @@ def execute_delegated_task(request_text: str) -> dict:
     return _server_mod.delegate_live_task(clean_req)
 
 
-def execute_steer_task(instruction: str) -> dict:
-    """Sends a mid-flight steering tweak to main.py's active delegated task via server.py."""
-    clean_instr = (instruction or "").strip()
-    if not clean_instr:
-        return {"ok": False, "error": "Steering instruction cannot be empty."}
-    try:
-        import server as _server_mod
-    except Exception as e:
-        return {"ok": False, "error": f"Supporting Aiden backend is unavailable ({e})."}
-    return _server_mod.steer_active_live_task(clean_instr)
-
-
 def execute_check_task_progress() -> dict:
     """Reads the current delegated task status/progress from server.py."""
     try:
@@ -416,7 +383,6 @@ async def _run_single_tool_call(
         if tool_rpc is not None and fc.name in (
             "get_consciousness_state",
             "delegate_task",
-            "steer_task",
             "check_task_progress",
             "stop_task",
         ):
@@ -431,11 +397,6 @@ async def _run_single_tool_call(
             payload = execute_delegated_task(req_text)
             tag = "busy" if payload.get("busy") else ("started" if payload.get("ok") else "failed")
             print(f"\n[TOOL] delegate_task({req_text[:80]!r}) -> {tag}", flush=True)
-        elif fc.name == "steer_task":
-            instr_text = str(args.get("instruction") or "").strip()
-            payload = execute_steer_task(instr_text)
-            tag = "steered" if payload.get("steered") else ("idle" if payload.get("active") is False else "failed")
-            print(f"\n[TOOL] steer_task({instr_text[:80]!r}) -> {tag}", flush=True)
         elif fc.name == "check_task_progress":
             payload = execute_check_task_progress()
             print(f"\n[TOOL] check_task_progress() -> {payload.get('status', 'unknown')}", flush=True)
@@ -1366,9 +1327,22 @@ def run_daemon_mode(model: str, voice: Optional[str], proactive_video: bool = Fa
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    # Redirect normal print() calls to stderr so stdout stays 100% pure NDJSON protocol frames
+    # Capture raw stdout for 100% pure NDJSON protocol frames BEFORE wiring stderr file logging
     proto_out = sys.stdout
+    try:
+        from app_logger import setup_process_logging as _setup_process_logging
+        _live_log_path = _setup_process_logging(
+            "aiden_live.log",
+            tee_stdout=False,
+            tee_stderr=True,
+            banner="AIDEN LIVE DAEMON",
+        )
+    except Exception:
+        _live_log_path = None
+    # Redirect normal print() calls to teed stderr so logs go to aiden_live.log + stderr while proto_out stays pure NDJSON
     sys.stdout = sys.stderr
+    if _live_log_path is not None:
+        print(f"[AIDEN Live] File logging active: {_live_log_path}", flush=True)
     proto_lock = threading.Lock()
 
     def send_frame(obj: dict) -> None:
@@ -1517,6 +1491,18 @@ def main() -> None:
     if args.list_devices:
         print(sd.query_devices())
         return
+
+    try:
+        from app_logger import setup_process_logging as _setup_process_logging
+        _live_log_path = _setup_process_logging(
+            "aiden_live.log",
+            tee_stdout=True,
+            tee_stderr=True,
+            banner="AIDEN LIVE CLI",
+        )
+        print(f"[AIDEN Live] File logging active: {_live_log_path}", flush=True)
+    except Exception:
+        pass
 
     try:
         asyncio.run(

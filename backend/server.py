@@ -30,9 +30,6 @@ _ws_server: Optional[Any] = None
 # Thread-safe command queue from UI -> main.py (str or structured dict with text)
 ui_command_queue: "queue.Queue[Any]" = queue.Queue()
 
-# Thread-safe mid-flight steering queue from Gemini Live -> main.py (during an active delegated task)
-live_steer_queue: "queue.Queue[str]" = queue.Queue()
-
 # In-process pre-warmed Gemini Live controller (backend/live-main.py)
 _live_controller: Optional[Any] = None
 _live_lock = threading.Lock()
@@ -110,8 +107,8 @@ def delegate_live_task(request_text: str) -> Dict[str, Any]:
                 "message": (
                     f"Already busy with another task ('{_active_task['request']}', "
                     f"currently: {_active_task['current_step'] or 'Working'}). "
-                    "Use `steer_task(instruction=...)` to adjust or add to the running task in-flight, "
-                    "or `stop_task()` to cancel it completely."
+                    "Only one task can run at a time; tell the user you are still busy until it finishes, "
+                    "and ask if they want to stop it first."
                 ),
             }
 
@@ -132,7 +129,6 @@ def delegate_live_task(request_text: str) -> Dict[str, Any]:
 
     if _cancel_task_event is not None:
         _cancel_task_event.clear()
-    clear_pending_live_steers()
 
     ui_command_queue.put({
         "text": clean_req,
@@ -267,62 +263,6 @@ def notify_live_background_completion(
     push_live_context_message(msg, turn_complete=True)
 
 
-def clear_pending_live_steers() -> None:
-    """Drains any queued mid-flight live steering instructions."""
-    while not live_steer_queue.empty():
-        try:
-            live_steer_queue.get_nowait()
-        except queue.Empty:
-            break
-
-
-def pop_pending_live_steers() -> list[str]:
-    """Non-blocking pop of all queued mid-flight live steering instructions in FIFO order."""
-    items: list[str] = []
-    while not live_steer_queue.empty():
-        try:
-            val = live_steer_queue.get_nowait()
-            if val:
-                items.append(val)
-        except queue.Empty:
-            break
-    return items
-
-
-def steer_active_live_task(instruction: str) -> Dict[str, Any]:
-    """
-    Queues a live mid-flight steering tweak for the currently running delegated task in main.py
-    (sent via OpenAI `response.steer` over Persistent WebSocket or injected before the next tool step).
-    """
-    clean_instr = (instruction or "").strip()
-    if not clean_instr:
-        return {"ok": False, "error": "Steering instruction cannot be empty."}
-
-    with _active_task_lock:
-        is_running = (_active_task["status"] == "running")
-        active_req = _active_task["request"]
-        if is_running:
-            _active_task["current_step"] = "Adjusting task"
-
-    if not is_running:
-        return {
-            "ok": False,
-            "active": False,
-            "message": "No delegated task is currently running. Call delegate_task(request=...) to start a new task instead.",
-        }
-
-    live_steer_queue.put(clean_instr)
-    broadcast_ui_tag("Adjusting course")
-    print(f"🧭 [LIVE STEER] Queued mid-flight steer for '{active_req[:50]}': {clean_instr[:90]}")
-    return {
-        "ok": True,
-        "steered": True,
-        "active_task": active_req,
-        "instruction": clean_instr,
-        "message": "Steering update sent live to the supporting agent without cancelling the task.",
-    }
-
-
 def stop_active_live_task() -> Dict[str, Any]:
     """
     Aborts the currently running delegated task (plus any background Antigravity/File Agent jobs)
@@ -339,9 +279,8 @@ def stop_active_live_task() -> Dict[str, Any]:
     if _cancel_task_event is not None:
         _cancel_task_event.set()
 
-    # Clear any queued delegated commands or pending steers not yet picked up by main.py
+    # Clear any queued delegated commands not yet picked up by main.py
     clear_pending_ui_commands()
-    clear_pending_live_steers()
 
     # Also cancel any active background Antigravity or File Agent jobs
     bg_cancelled = False
@@ -515,8 +454,6 @@ class _LiveSidecarProxy:
                 payload = _read_filtered_ans_state()
             elif name == "delegate_task":
                 payload = delegate_live_task(str(args.get("request") or ""))
-            elif name == "steer_task":
-                payload = steer_active_live_task(str(args.get("instruction") or ""))
             elif name == "check_task_progress":
                 payload = get_live_task_progress()
             elif name == "stop_task":

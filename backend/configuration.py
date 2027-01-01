@@ -16,6 +16,7 @@ APP_ROOT_DIR = _app_dirs.user_data_path
 USER_DATA_DIR = APP_ROOT_DIR / "data"
 USER_CACHE_DIR = APP_ROOT_DIR / "cache"
 USER_WEBVIEW_DIR = APP_ROOT_DIR / "webview"
+USER_LOGS_DIR = APP_ROOT_DIR / "logs"
 LEGACY_USER_DATA_DIR = PlatformDirs("AidenAssistant", appauthor=False).user_data_path
 
 
@@ -27,10 +28,12 @@ def migrate_legacy_user_data(
     data_dir = app_root / "data"
     cache_dir = app_root / "cache"
     webview_dir = app_root / "webview"
+    logs_dir = app_root / "logs"
 
     data_dir.mkdir(parents=True, exist_ok=True)
     cache_dir.mkdir(parents=True, exist_ok=True)
     webview_dir.mkdir(parents=True, exist_ok=True)
+    logs_dir.mkdir(parents=True, exist_ok=True)
 
     if not legacy_dir.exists() or not legacy_dir.is_dir():
         return False
