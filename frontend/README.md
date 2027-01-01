@@ -1,7 +1,13 @@
-# Tauri + React + Typescript
+# AIDEN Frontend (Tauri v2 Control Launcher & Rust Supervisor)
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
+This directory contains AIDEN's **Tauri v2 + Rust** desktop shell and **React 19 + TypeScript** Control Launcher (`880×580` Settings, Authentication, Integrations, and Memory Manager window).
 
-## Recommended IDE Setup
+- The floating Liquid Glass HUD (`aiden-hud.exe`) lives separately in [`../native_ui/`](../native_ui/) (Native C++17 Direct3D 11 / Direct2D).
+- The Python AI engine (`main.py` / `live-main.py`) lives in [`../backend/`](../backend/).
 
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+## Quick Dev Run
+
+```powershell
+npm install
+npm run tauri dev
+```

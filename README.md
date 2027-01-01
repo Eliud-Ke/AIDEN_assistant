@@ -2,25 +2,19 @@
 
 # AIDEN Assistant
 
-**A fast, zero-idle-overhead, shortcut-summoned Windows desktop agent with a floating Liquid Glass command pill, rich interactive glass cards, a single-view inbuilt browser, privacy-first local file hunting, native Windows toast notifications, and background Antigravity Work delegation.**
+**A fast, zero-idle-overhead, shortcut-summoned Windows desktop agent powered by a Native C++17 Direct3D 11 Liquid Glass HUD, real-time Gemini Live voice + always-on 1080p screen vision, a Persistent WebSocket OpenAI brain, native Direct2D interactive cards & A2UI surfaces, privacy-first local file hunting, and background Antigravity Work delegation.**
 
-Built with **Tauri v2 + Rust**, **React 19 + TypeScript**, and an autonomous **Python AI engine**.
+Built with **C++17 + Direct3D 11 / Direct2D**, **Tauri v2 + Rust**, **React 19 + TypeScript**, and an autonomous **Python 3.12+ AI engine**.
 
 [![Latest Release](https://img.shields.io/github/v/release/Eliud-Ke/AIDEN_assistant?style=flat-square&color=258292&label=Release)](https://github.com/Eliud-Ke/AIDEN_assistant/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-0078D6?style=flat-square&logo=windows)](https://github.com/Eliud-Ke/AIDEN_assistant/releases/latest)
-[![Tauri v2](https://img.shields.io/badge/Core-Tauri%20v2%20%2B%20Rust-FFC131?style=flat-square&logo=tauri&logoColor=111)](https://v2.tauri.app/)
-[![React 19](https://img.shields.io/badge/UI-React%2019%20%2B%20TypeScript-61DAFB?style=flat-square&logo=react&logoColor=111)](https://react.dev/)
+[![Native HUD](https://img.shields.io/badge/HUD-C%2B%2B17%20Direct3D%2011%20%2F%20D2D-00599C?style=flat-square&logo=cplusplus&logoColor=fff)](native_ui/)
+[![Tauri v2](https://img.shields.io/badge/Launcher-Tauri%20v2%20%2B%20Rust-FFC131?style=flat-square&logo=tauri&logoColor=111)](https://v2.tauri.app/)
 [![Python 3.12+](https://img.shields.io/badge/Engine-Python%203.12%2B-3776AB?style=flat-square&logo=python&logoColor=fff)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
-[**Download Latest Installer (.exe / .msi)**](https://github.com/Eliud-Ke/AIDEN_assistant/releases/latest) · [**Shortcuts**](#-usage--keyboard-shortcuts) · [**Architecture**](#-system-architecture) · [**Build from Source**](#-developer-setup)
+[**Download Latest Installer (.exe)**](https://github.com/Eliud-Ke/AIDEN_assistant/releases/latest) · [**Shortcuts**](#-usage--keyboard-shortcuts) · [**Architecture**](#-system-architecture) · [**Build from Source**](#-developer-setup)
 
-</div>
-
----
-
-<div align="center">
-  <img src="docs/media/01-hero-spotlight-chat.gif" alt="AIDEN Alt+Space Spotlight Launcher & Live Chat Demo" width="860" />
 </div>
 
 ---
@@ -29,93 +23,78 @@ Built with **Tauri v2 + Rust**, **React 19 + TypeScript**, and an autonomous **P
 
 No build tools required for end users:
 
-1. Download the latest **`AIDEN Assistant_<version>_x64-setup.exe`** (or `.msi`) from [**GitHub Releases**](https://github.com/Eliud-Ke/AIDEN_assistant/releases/latest).
-2. Run the installer and launch **AIDEN Assistant** — the bundled Python engine (`aiden-engine.exe`) boots automatically in the background.
-3. Open **Authentication** in the Launcher and add your **OpenAI API Key** (stored encrypted in **Windows Credential Manager**, never in plaintext).
-4. *(Optional)* Connect **Gmail**, **Google Calendar**, and **Spotify** inside the **Integrations** tab.
-5. *(Optional)* Install Google **Antigravity CLI (`agy.exe`)** to unlock headless background **Antigravity Work** task delegation.
+1. Download the latest **`AIDEN Assistant_<version>_x64-setup.exe`** from [**GitHub Releases**](https://github.com/Eliud-Ke/AIDEN_assistant/releases/latest).
+2. Run the per-user installer and launch **AIDEN Assistant** — the bundled Python AI engine (`aiden-engine.exe`) and native C++ Direct3D HUD (`aiden-hud.exe`) boot automatically in the background.
+3. Open **Authentication** in the Launcher and add your **OpenAI API Key** (encrypted in **Windows Credential Manager**, never stored in plaintext).
+4. *(Optional)* Add your **Gemini API Key** in **Authentication** to unlock **Gemini Live Mode v2** (real-time audio-to-audio voice + always-on 1080p screen vision).
+5. *(Optional)* Connect **Gmail**, **Google Calendar**, and **Spotify** (OAuth 2.0 PKCE — no client secret required) inside **Integrations**.
+6. *(Optional)* Install Google **Antigravity CLI (`agy.exe`)** to unlock headless background **Antigravity Work** delegation.
 
 ---
 
 ## ✨ What AIDEN Actually Does
 
-### 🪟 Upper-Third Liquid Glass Command Pill
+### 🪟 Native C++17 Direct3D 11 / Direct2D Liquid Glass HUD (`native_ui/aiden-hud.exe`)
 Summoned instantly via **`Alt + Space`** (native Win32 `WH_KEYBOARD_LL` hook that leaves solo `Alt` and every other `Alt + *` system shortcut untouched) or **`Ctrl + Shift + Space`**:
-* **Native Windows 11 Acrylic Chrome (`native_window.rs`)**: Borderless, DWM-blurred floating pill in the upper third of your monitor with custom spring morphing (`WindowMorpher`), smooth orb bloom/collapse animations, and live Windows Accent Color adaptation.
-* **Zero-Keystroke-Overhead Command Bar**: Pure, lag-free prompt input (`Enter` sends to AIDEN, `Shift + Enter` inserts a newline) with drag-and-drop / clipboard image attachments and one-click Deep Reason toggle.
-* **Zero-Idle-CPU Architecture**: While asleep or hidden in the tray, AIDEN keeps **0 visible overlay windows** and **0 background polling wakeups/sec** (`ans.py` and `wait_for_wake_signal()` stay completely parked until summoned).
+* **Zero WebView2 Overhead for the Floating Pill**: Rendered natively in C++17 with Direct3D 11, Direct2D, DirectWrite, and DirectComposition — eliminating Chromium RAM footprint and compositor-vs-DWM blur desync.
+* **Apple Liquid Glass Visuals**: 3-level **Dual-Kawase** backdrop blur pyramid, direct sub-rect DXGI dirty-rect desktop capture, glossy obsidian vignette, top-down blur-to-sharp curtain reveal, balanced `480px` response / `428px` input widths, and spring-driven **Liquid Squash** minimize animations.
+* **Adaptive 3-Tier Frame Pacing & Zero-Idle CPU**: Runs 60 Hz motion bursts during springs/streaming and parks cleanly when asleep or hidden (**0 visible overlay windows**, **0 ANS polling wakeups/sec**).
+* **Two-Mode Dismissal, Tray Activity Badge & Clickable Windows Toasts**:
+  * **Soft-Hide (`Esc`, `Ctrl + M`, or minimize button)**: Squashes and hides the HUD while keeping your session awake and any background Antigravity or File Agent jobs running. Windows pops a clickable **native Toast notification** (`toast_notify.rs`) the moment a reply or background job finishes.
+  * **Full Sleep (`Alt + Space` while visible, or `×`)**: Triggers background memory consolidation, cancels active jobs, clears session working memory, closes the OpenAI WebSocket, and parks ANS at **0 wakeups/sec**.
+  * **Live System Tray Badge**: Displays an emerald working indicator and **`● AIDEN is working — <task>`** status while streaming or running background jobs.
 
-### 🔔 Two-Mode Dismissal, Tray Activity Badge & Native Windows Toasts
-AIDEN separates **hiding the window** from **ending a session**, so background work never gets interrupted by accident:
-* **Soft-Hide (`Esc`, `Ctrl + M`, or top-right minimize button)**: Smoothly collapses and hides the Chat Pill while keeping AIDEN awake, your chat history intact, and any active Antigravity or File Agent tasks running quietly in the background. Press **`Alt + Space`** anytime to bloom the same session right back.
-* **Full Sleep (`Alt + Space` while visible, or top-left `×`)**: Consolidates session memory, cancels any running background agent tasks, clears the session, and parks ANS at **0 wakeups/sec**.
-* **Live System Tray Indicator (`lib.rs`)**: Whenever AIDEN is streaming or running a background agent, the tray icon displays an **emerald green activity dot** and updates its menu status to **`● AIDEN is working — <task>`** (click to restore chat immediately).
-* **Clickable Native Windows Toast Notifications (`toast_notify.rs`)**: If you soft-hide AIDEN (`Esc`) while she is replying or running a background task, Windows pops a native toast notification the moment she finishes — clicking the notification blooms the Chat Pill right back open to your results.
+### 🎙️ Gemini Live Mode v2 (Real-Time Voice + Always-On 1080p Screen Vision)
+Flip the **Live / Keyboard toggle** right inside the HUD to talk naturally with AIDEN hands-free:
+* **Isolated Warm Sidecar (`backend/live-main.py`)**: Runs in its own OS process and Python GIL communicating over pure NDJSON IPC so heavy PC tools or OpenAI streams can never stutter PortAudio or real-time voice audio.
+* **Always-On 1080p Screen Vision (`live_screen.py`)**: Streams continuous 1080p desktop context directly to Gemini Live so AIDEN answers visual questions about code, tracebacks, designs, and apps instantly without taking separate screenshots.
+* **Volumetric HLSL Audio Glow**: The command bar melts into a full-bottom Liquid Glass Gemini Live glow rendered via custom Direct3D HLSL shaders reacting smoothly to both user and AI audio RMS.
+* **Resilient Voice Sessions & Single-Task Delegation**: Includes session resumption, context compression, echo guard, non-blocking live ANS consciousness lookup, and clean single-task delegation (`delegate_task`, `check_task_progress`, `stop_task`) to AIDEN's main PC agent.
+
+### 🚀 High-Efficiency OpenAI Brain & Prompt-Cache Architecture
+Engineered for sub-second responsiveness and minimal token burn across long desktop sessions:
+* **Persistent OpenAI WebSocket (`OpenAIWebSocketSession`)**: Opens on Wake and closes cleanly on Sleep (with automatic HTTP+SSE fallback), eliminating per-turn TCP/TLS handshakes.
+* **3 Explicit KV-Cache Breakpoints + Smart Wake Prewarm Gate**:
+  * Separates `base_persona` → `[LONG TERM FACTS]` → `[PAST EPISODES]` with explicit OpenAI prompt-cache breakpoints, sustaining **`~96–99%` cache hits** across active turns and **`~82–87%`** even after sleep updates both facts and episodes.
+  * Pre-warms the KV cache in the background on Wake *only* when cold, near the 30-minute TTL (`>25m` idle), or when the developer prompt hash changes — skipping redundant wakes at **0 tokens**.
+* **Server-Side `tool_search` & Deferred Connector Namespaces (`connectors.py`)**: Keeps the `tools` payload 100% immutable across every turn (zero mid-session cache invalidation and zero `connect_service` hops) while preserving custom per-connector HUD status icons.
+* **Hybrid Model Routing & Billing Telemetry**: Runs Main Brain on **`gpt-5.6-luna`** (with server-side context compaction at 16k tokens and preserved in-session vision screenshots) while routing fast grounded web search (`effort="none"/"low"`, `verbosity="low"`), parallel File Swarm nodes, and `service_tier="flex"` background sleep memory consolidation to **`gpt-6-luna`**, logging exact token counts and live `billing.payer` (`FREE (OPENAI)` vs `PAID (DEVELOPER)`).
+
+### 🧩 Native Direct2D Interactive Cards & A2UI Express DSL
+AIDEN pairs concise natural replies with rich native Direct2D cards rendered inside the glass HUD via a zero-output-token **side-channel RAM queue (`card_queue.py`)** — the model never wastes tokens printing raw card tags or JSON:
+* **A2UI Express DSL (`tools_a2ui.py` + `a2ui_renderer.cpp`)**: Zero-`eval` reactive UI engine supporting live checkable lists, 60fps sliders/calculators, `Tabs` comparisons, `ChoiceChips`, `TextField` with clipboard support, `visibleWhen`, `if()` formulas, local `reset`/`set`, and interactive Antigravity Plan Gate cards.
+* **Redesigned Native Glass Cards (`cards_renderer.cpp`)**:
+  * **Weather** — Live conditions, hourly/daily forecasts, and dynamic visuals.
+  * **Live Location** — Current location details and quick map links.
+  * **Google Calendar** — Clean timeline agenda pill, quick scheduling, updates, cancellation, and pre-flight conflict detection.
+  * **Gmail** — Spacious unread inbox & search cards backed by a warm persistent IMAP session (`~350–730ms`), plus reading, drafting, sending, replying, and archiving.
+  * **Spotify (OAuth PKCE)** — Dedicated Tracks, Artist, Albums, Public Playlists, and Personal Library Playlists cards with direct playback, shuffle/repeat, and Liked Songs control.
+  * **YouTube** — Zero-config Hero Video Card carousel (`search_youtube`) and quiet walkthrough suggestions (`video_suggestion`) opening cleanly in your system browser.
+  * **Hardware Glass Sliders** — Interactive volume and display brightness controls right inside the HUD.
+  * **Rich Markdown (`markdown_renderer.cpp`)** — Native DirectWrite GFM headings, lists, bold/italic styling, code blocks, and clickable links.
 
 ### ⚙️ Antigravity Work Mode (Headless CLI Agent Delegation)
-For complex multi-step coding, refactoring, file organization, or PC automation tasks, AIDEN delegates work asynchronously to the local **Google Antigravity CLI (`agy.exe`)** without blocking your chat:
-* **Human-in-the-Loop Plan Gate (`agy_plan_task` / `agy_revise_plan`)**: Runs `agy.exe --mode plan` first to inspect your workspace read-only, summarizes the execution plan, affected paths, and any serious risks, and waits for your explicit approval before modifying anything.
-* **Live Inline Chat Card (`AntigravityWorkCard.tsx`)**: Once approved, `agy_execute_task` launches Full Turbo mode asynchronously and streams real step-by-step CLI procedures right inside the chat stream with the official Google Antigravity icon, a rotating metallic grey gear, a bare monospace elapsed timer, and a direct **`■ Stop`** process-tree kill button (`taskkill /F /T /PID`).
-* **Hover-Minimize to Background**: Hover over the inline card to reveal its springy **Minimize** button — collapsing the card tells AIDEN you've seen it and want to keep chatting normally while Antigravity keeps working quietly in the background.
-* **Collision-Safe Turn-Barrier Mailbox (`server.py` + `main.py`)**: Background completions queue cleanly between active LLM turns (never clobbering an active stream or erasing your unsent draft in `Ask Aiden`), hold silently while soft-hidden until you restore AIDEN, and fire a clickable Windows Toast notification when ready.
-
-### 🧩 Dynamic Google A2UI v0.9 Generative Surfaces (`A2UISurface.tsx`)
-Beyond static markdown and fixed cards, AIDEN runs a custom **Google A2UI v0.9** renderer (`tools_a2ui.py` + `A2UISurface.tsx`) backed by a zero-latency side-channel auto-mounter and safe zero-`eval` reactive formulas (`aiden.glass.v1` catalog):
-* **Live Checklists & Progress Tracking**: Packing lists, onboarding checklists, and multi-step routines with live checkable items, strikethrough completion, and automatic `pctTrue(...)` / `countTrue(...)` progress bars.
-* **60fps Interactive Calculators**: Dinner bill splitters, loan/budget sliders, and unit converters that recalculate locally in real time as you drag sliders — zero network round-trips or card flicker.
-* **Decision Matrices, Quizzes & Plan Gates**: Switchable `Tabs` comparisons, `ChoiceChips` selectors, inline mini-forms, PC diagnostics dashboards, and interactive Antigravity **Plan Gate** cards (`Approve & Run` / `Revise` / `Cancel`).
-
-<div align="center">
-  <img src="docs/media/03-a2ui-generative-surfaces.gif" alt="AIDEN Dynamic Google A2UI v0.9 Interactive Surfaces Demo" width="860" />
-</div>
-
-### 🃏 Zero-Yapping Interactive Glass Cards
-Instead of dumping walls of text, AIDEN answers with one crisp conversational line paired with a rich interactive card inside the pill:
-* **Weather (`WeatherCard`)** — Live conditions, hourly/daily breakdowns, and dynamic visuals.
-* **Live Location (`LocationCard`)** — Interactive Leaflet map card on demand.
-* **Google Calendar (`CalendarCard`)** — Agenda view, quick scheduling, cancellation, and automatic overlap/conflict detection cards.
-* **Gmail (`GmailCard`)** — Unread inbox & search cards powered by a warm persistent IMAP session with batched `UID FETCH` (~350–730ms tool latency), plus reading, drafting, sending, replying, and archiving.
-* **Spotify (`Spotify*Card`)** — Dedicated interactive cards for Tracks, Artists, Albums, Public Playlists, and your Personal Library Playlists, plus direct playback, shuffle/repeat, and Liked Songs control.
-* **YouTube (`YouTubeCard`)** — Zero-config Hero Video Card with a 4-dot morphing carousel (`search_youtube`) and quiet single-video walkthrough suggestions (`video_suggestion`), complete with one-click browser playback and link copy.
-* **Hardware Glass Sliders (`SystemSlider`)** — Interactive volume and display brightness controls right inside the reply.
-* **Rich Markdown (`MarkdownContent`)** — GitHub Flavored Markdown, comparison tables, syntax-highlighted code blocks (`highlight.js`), and inline/display LaTeX math (`KaTeX`).
-
-<div align="center">
-  <img src="docs/media/04-glass-cards-collage.gif" alt="AIDEN Interactive Glass Cards Showcase (Weather, Calendar, Gmail, Spotify, System Sliders)" width="860" />
-</div>
-
-### 🌐 Aiden Browser (`960×600` Single-View Inbuilt WebView2)
-Instead of scattering links across external tabs when you only want a quick view or watch, AIDEN morphs smoothly from her chat pill into a distraction-free, native **WebView2** browser right inside her Liquid Glass window:
-* **Single-View Simplicity (Zero Tab Clutter)**: Strictly one active view per link — no `+` new-tab bar, no bookmark strips, and invisible scrollbars. Clicking **`← Return to chat`** (or pressing `Esc` / sleeping AIDEN) **destroys** the `aiden_browser` child WebView immediately with zero lingering background memory or zombie audio.
-* **Seamless `44px` Top Bar & Concave Corner Bleed**: Houses a clean monochrome globe brand pill, `Back` / `Forward` / `Reload`, a frosted URL pill, `External ↗` launch, and `Return to chat`, paired with subtle `12px` concave inner-corner SVG fillets bleeding directly into the edge-to-edge viewport below.
-* **Siri Aurora Horizon Loading Curtain**: While a page initializes off-screen behind the themed WebView2 surface, AIDEN plays a smooth dark/light **Siri Aurora Horizon** glow with spinning Constellation dots (**`Just a sec...`**) and reveals the page cleanly on first paint — eliminating cold white flashes.
-* **True Fullscreen & Persistent Session**: Cookies and sign-ins persist cleanly in `%LOCALAPPDATA%\AidenAssistant\browser_profile`, and HTML5 fullscreen video (like YouTube) expands `aiden_browser` cleanly across the full display while hiding the corner fillets until exit.
-* **Smart App-vs-Browser Routing & Escape Hatch**: Desktop/Store/PWA apps (`Spotify`, `VS Code`, `Obsidian`, `WhatsApp`, `Calculator`) still launch natively via `launch_app`, while websites, Gmail/Calendar browser opens, direct YouTube URLs, and links inside chat cards (`YouTubeCard`, `GmailCard`, `CalendarCard`, `LocationCard`, `MarkdownContent`) prioritize **Aiden Browser** (`browser_navigate`, `browser_scroll`, `browser_close`). Hold **`Shift + Click`** or ask to *"open in Chrome/Edge"* anytime to launch your external browser instead.
-
-<div align="center">
-  <img src="docs/media/06-aiden-browser.gif" alt="Aiden Browser 960x600 Single-View Inbuilt WebView2, Siri Aurora Loading & Return to Chat Demo" width="860" />
-</div>
+For multi-step coding, refactoring, scripting, or deep workspace tasks, AIDEN delegates asynchronously to Google **Antigravity CLI (`agy.exe`)** without blocking chat:
+* **Human-in-the-Loop Plan Gate (`agy_plan_task` / `agy_revise_plan`)**: Inspects your workspace read-only first, summarizes the plan and affected paths, and waits for your explicit approval before editing files.
+* **Persistent Worker & Native HUD Card**: Executes approved plans asynchronously using a persistent `gemini-helium-low` worker with live step progress, a warm HUD chip, direct process-tree cancel, and collision-safe **Turn-Barrier Mailbox** completion notifications.
+* **Process Hygiene (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`)**: Tauri binds `aiden-hud.exe`, `aiden-engine.exe`, and any spawned workers to a Windows Job Object so exiting AIDEN leaves zero orphaned processes.
 
 ### 🗂️ AI File Agent (`file_system` — Zero-Read Privacy Connector)
-Everyday file hunting, inspecting, organizing, and cleanup without ever opening or reading personal file contents:
-* **Tier 1 Instant Index (`file_search`)**: Queries local **Everything (`es.exe`)** in milliseconds to return top matching files and folders (no read content, noise paths excluded).
-* **Tier 2 Async Parallel Hive-Mind Swarm (`file_agent_search` + `FileAgentCard.tsx`)**: When Tier 1 misses or is offline, dispatches a live branching visual swarm across your user directories (and wakes you automatically via the Turn-Barrier Mailbox to finish any chained move/copy/open action).
-* **Native Win32 File Operations**: Highlights items directly inside File Explorer using native `SHOpenFolderAndSelectItems` PIDLs (`file_open`), resolves shorthand destinations cleanly (`Desktop`, `Downloads`, `Documents`, `Pictures`, `Videos`, `Music`), copies with 2 GB guardrails (`file_copy`), and moves deleted items safely to the Windows **Recycle Bin** via `SHFileOperationW` (`file_trash`) — never permanent deletion.
+Finds, inspects, organizes, and cleans local files **without ever opening or reading file contents**:
+* **Tier 1 Instant Index (`file_search`)**: Queries local **Everything (`es.exe`)** in milliseconds.
+* **Tier 2 Async Parallel Hive-Mind Swarm (`file_agent.py`)**: Dispatches parallel metadata-only directory scouts when Tier 1 misses, reporting results via the Turn-Barrier Mailbox to finish any chained move/copy/open action.
+* **Safe Native Win32 Operations**: Reveals items directly in File Explorer (`SHOpenFolderAndSelectItems`), resolves shorthand folders (`Desktop`, `Downloads`, `Documents`, etc.), copies with 2 GB guardrails, and deletes strictly to the Windows **Recycle Bin** (`SHFileOperationW`).
 
-<div align="center">
-  <img src="docs/media/07-ai-file-agent.gif" alt="AIDEN AI File Agent Hive-Mind Swarm & Zero-Read Local File Explorer Demo" width="860" />
-</div>
-
-### 👁️ Screen Vision, Live Web Grounding & Hardware Awareness
-* **Screen Vision (`look_at_screen`)**: Inspects your full screen, active window, or a specific background window by name to read errors, explain code, or summarize what you're looking at.
-* **Live Grounded Web Search (`grounded_web_search`)**: Searches live web sources for current events, docs, and real-time facts with clean clickable citations.
-* **Autonomic Nervous System (`ans.py`)**: Feeds real-time system vitals (battery, CPU, RAM, active focus, open windows, currently playing media, active Antigravity jobs, notification counts) directly into AIDEN's context while awake, and parks completely (`0 wakeups/sec`) when asleep.
-
-### 🎛️ Control Launcher, Dual Theme & Long-Term Memory
-* **Dual-Theme Circular Wipe**: Instant origin-aware circular ripple transition between **Dark Velvet** and **Warm Biscuit Cream**.
-* **Visual Long-Term Memory Manager**: Browse, add, inline-edit, and delete categorized memories in `%LOCALAPPDATA%\AidenAssistant\memory.json`, backed by automatic conversation summarization in `episodic_ledger.json`.
-* **Personality & Rules Editor**: Customize AIDEN's identity vibe and custom operational rules in `user_preferences.json`.
-* **System Tray & Process Supervision**: One-click **Boot up**, **Restart**, **Shutdown**, and **Exit** from the Launcher or Windows System Tray, with all secrets encrypted in **Windows Credential Manager**.
+### 🎛️ Control Launcher, Unified Data & Rotating Logs
+* **Dual-Theme Control Launcher (`880×580` React 19 + Tauri v2)**: Instant circular-wipe theme switching (**Dark Velvet** ↔ **Warm Biscuit Cream**), Authentication (OpenAI + Gemini keys), Integrations (Gmail, Calendar, Spotify PKCE), Visual Long-Term Memory Manager, and Personality/Rules editor.
+* **Unified User Data & Rotating Logs (`%LOCALAPPDATA%\AIDEN\`)**:
+  * `data/` — `memory.json`, `episodic_memory.json`, `user_preferences.json`, `file_landmarks.json`
+  * `cache/` & `webview/` — Icon caches & Launcher WebView2 storage
+  * `logs/` — Automatic rotating logs (**5 MB × 3 backups**) for both **`aiden_backend.log`** and **`aiden_live.log`** whenever the app runs:
+    ```powershell
+    Get-Content "$env:LOCALAPPDATA\AIDEN\logs\aiden_backend.log" -Wait -Tail 50
+    Get-Content "$env:LOCALAPPDATA\AIDEN\logs\aiden_live.log" -Wait -Tail 50
+    ```
 
 <div align="center">
   <img src="docs/media/05-launcher-theme-memory.gif" alt="AIDEN Control Launcher Dual-Theme Circular Wipe, Integrations & Memory Manager" width="860" />
@@ -123,23 +102,19 @@ Everyday file hunting, inspecting, organizing, and cleanup without ever opening 
 
 ---
 
-## 🔌 Built-In Tools & On-Demand Connectors
+## 🔌 Core Tools & Deferred Connector Namespaces
 
-AIDEN uses an MCP-style dynamic connector registry (`backend/connectors.py`) that mounts specialized tool stacks into RAM only when needed to keep latency and token overhead low:
-
-| Category | Status | Capabilities |
+| Category | Loading Mode | Capabilities |
 | :--- | :---: | :--- |
-| **Core OS & Media** | ✅ Active | App launching, active window inspection & closing, Windows Settings deep-links, Recycle Bin, volume & brightness sliders, universal media playback (`play/pause/next/prev/restart`), power management, Bible passages |
-| **Aiden Browser (Core)** | ✅ Active | Single-view `960×600` inbuilt WebView2 browser (`open_in_browser`, `browser_navigate`, `browser_scroll`, `browser_close`) with Siri Aurora loading curtain, persistent profile, fullscreen video sync, and instant destruction on return |
-| **YouTube (Core)** | ✅ Active | Zero-config direct tools (`search_youtube` 4-dot Hero Carousel + selective `video_suggestion` Hero Walkthrough) with optional `YOUTUBE_API_KEY` override — opens directly into Aiden Browser |
-| **Dynamic UI (`A2UI v0.9`)** | ✅ Active | Generative interactive glass surfaces (`render_a2ui_surface`): live progress checklists, 60fps reactive calculators, tabbed comparisons, forms, quizzes, and Antigravity Plan Gate cards |
-| **Vision & Web** | ✅ Active | Screen Vision (`look_at_screen`: whole screen / active / background window), Live Grounded Web Search, Weather Forecast, Live Location |
-| **Gmail** | ✅ Active | Persistent warm IMAP + SMTP: unread inbox, fast search, read, draft, send, reply, mark read, archive |
-| **Google Calendar** | ✅ Active | OAuth 2.0: daily/weekly agenda, availability & conflict detection, event creation, update, cancellation |
-| **Spotify** | ✅ Active | OAuth 2.0: search tracks/artists/albums/playlists, browse personal library playlists, play items/playlists, shuffle/repeat, like/unlike tracks, active device check |
-| **Notes Vault (Obsidian)** | ✅ Active | Auto-discover local Obsidian vaults, scan folders, full-text note search, read/create/edit Markdown notes (`overwrite`/`append`/`insert_after_text`/`replace_text`), `obsidian://` deep-link open, and `[[wikilink]]` graph mapping |
-| **Antigravity Work** | ✅ Active | Headless `agy.exe` delegation: read-only Plan Gate (`agy_plan_task` / `agy_revise_plan`), async Full Turbo execution (`agy_execute_task`) with live inline CLI streaming & hover-minimize, status checks (`agy_check_status`), and process-tree cancel (`agy_cancel_task`) |
-| **AI File Agent** | ✅ Active | Zero-read privacy connector (`file_system`): Tier 1 Everything (`es.exe`) search + Tier 2 async Hive-Mind Swarm (`file_agent_search` / `file_agent_stop`), directory listing, folder/file creation, smart moves/copies, native Explorer reveal (`SHOpenFolderAndSelectItems`), and Recycle-Bin-only trash |
+| **Core OS & Media** | Eager | App launching (`launch_app`, `list_installed_apps`), window inspection & closing, Windows Settings deep-links, Recycle Bin, volume & brightness sliders, universal media playback, power controls, external browser links, Bible passages |
+| **Vision, Web & Weather** | Eager | Screen Vision (`look_at_screen`: whole screen / active / background window, kept in wake working memory), Live Grounded Web Search (`gpt-6-luna`), Weather Forecast, Live Location |
+| **YouTube & A2UI** | Eager | Zero-config YouTube search & walkthrough cards (`search_youtube`, `video_suggestion`), Native Direct2D **A2UI Express DSL** (`render_a2ui_surface`) |
+| **Gmail** | Deferred (`tool_search`) | Persistent warm IMAP + SMTP: unread inbox, fast search, read, draft, send, reply, mark read, archive |
+| **Google Calendar** | Deferred (`tool_search`) | OAuth 2.0: daily/weekly agenda, availability & conflict checks, event create/update/cancel |
+| **Spotify** | Deferred (`tool_search`) | OAuth 2.0 PKCE: search tracks/artists/albums/playlists, personal library playlists, playback, shuffle/repeat, like/unlike, device checks |
+| **Notes Vault (Obsidian)** | Deferred (`tool_search`) | Auto-discover vaults, folder scan, full-text search, read/create/edit Markdown notes, `obsidian://` deep-links, `[[wikilink]]` graph |
+| **Antigravity Work** | Deferred (`tool_search`) | Headless `agy.exe` Plan Gate (`agy_plan_task` / `agy_revise_plan`), async Turbo execution (`agy_execute_task`), status checks, process-tree cancel |
+| **AI File Agent** | Deferred (`tool_search`) | Zero-read privacy (`file_system`): Everything (`es.exe`) search, async Hive-Mind Swarm (`file_agent_search`), directory listing, create/move/copy, Explorer reveal, Recycle-Bin trash |
 
 ---
 
@@ -147,45 +122,44 @@ AIDEN uses an MCP-style dynamic connector registry (`backend/connectors.py`) tha
 
 ```mermaid
 flowchart TD
-    subgraph UI ["Desktop UI (Tauri v2 + React 19)"]
-        Main["Launcher & Settings Hub (main)"]
-        ChatPill["Liquid Glass Spotlight Pill (chat_pill)"]
-        InbuiltBrowser["Aiden Browser Child WebView2 (aiden_browser)"]
-        Tray["Windows System Tray + Green Working Badge"]
-        Toast["Native Windows Toast Notifications"]
+    subgraph NativeHUD ["Native C++17 Direct3D 11 / Direct2D HUD (native_ui/aiden-hud.exe)"]
+        Pill["Liquid Glass Pill (Dual-Kawase Blur + DXGI Capture)"]
+        LiveGlow["Volumetric HLSL Gemini Live Audio Glow"]
+        Cards["Native Direct2D Cards & A2UI Express DSL Renderer"]
     end
 
-    subgraph RustCore ["Native Rust Core (frontend/src-tauri)"]
-        ProcMgr["Backend Supervisor, Multi-Webview & Tray (lib.rs)"]
-        NativeWin["DWM Acrylic & WindowMorpher (native_window.rs)"]
+    subgraph TauriShell ["Tauri v2 + Rust Supervisor & Launcher (frontend/src-tauri)"]
+        Launcher["Control Launcher & Settings Hub (React 19, 880x580)"]
+        ProcMgr["Process Supervisor, Windows Job Object & Tray Badge (lib.rs)"]
         WinHook["Win32 Low-Level Alt+Space & Esc Hook (win_hotkey.rs)"]
-        ToastMod["WinRT Toast Notifier (toast_notify.rs)"]
+        ToastMod["WinRT Clickable Windows Toasts (toast_notify.rs)"]
     end
 
-    subgraph PythonEngine ["AIDEN AI Engine (Python 3.12+ / PyInstaller Sidecar)"]
+    subgraph PythonEngine ["AIDEN AI Engine (Python 3.12+ / aiden-engine.exe)"]
         WSServer["Async WebSocket Server & Turn-Barrier Mailbox (Port 8765)"]
-        ANS["Event-Gated ANS Telemetry (ans.py)"]
-        Brain["OpenAI Responses API Core (gpt-5.6-luna / gpt-6-luna)"]
-        Connectors["Dynamic Connectors (Gmail, Calendar, Spotify, Obsidian, Antigravity Work, File Agent)"]
-        AgyWorker["Headless Antigravity CLI & Swarm Workers (agy.exe / file_agent.py)"]
-        Memory["Semantic & Episodic Memory Manager"]
-        SysTools["OS, Inbuilt Browser, Vision, Weather, Web, YouTube & A2UI Tools"]
+        ANS["Event-Gated Delta ANS Telemetry (ans.py)"]
+        Brain["OpenAI Persistent WS Brain (gpt-5.6-luna + 3-BP KV Cache)"]
+        CardQ["Side-Channel Card RAM Queue (card_queue.py)"]
+        Tools["Core Tools + Deferred Namespaces (tool_search)"]
+        Helpers["gpt-6-luna Helpers (Web Search, File Swarm, Flex Librarian)"]
+        LiveWorker["Isolated Gemini Live v2 Sidecar (live-main.py + 1080p Vision)"]
+        Logger["Rotating File Logger (%LOCALAPPDATA%\\AIDEN\\logs\\)"]
     end
 
-    ChatPill <--> |WebSocket JSON & Token Stream| WSServer
-    Main <--> |Async Tauri IPC| ProcMgr
-    ChatPill <--> |Tauri IPC & Events| NativeWin
-    ChatPill --- |Child WebView2 Host| InbuiltBrowser
-    WinHook --> |Wake / Restore / Sleep / Esc Standby| ChatPill
-    ToastMod --> |Show / Click to Restore| Toast
-    ProcMgr --> |Spawn / Supervise| PythonEngine
-    ProcMgr --> |Working Dot & Status| Tray
-    ANS --> |Live Context| Brain
-    Brain --> SysTools
-    Brain --> Connectors
-    Connectors --> AgyWorker
-    AgyWorker --> |Live Steps & Done Mailbox| WSServer
-    Brain --> Memory
+    NativeHUD <--> |WebSocket Stream & Native Card Events| WSServer
+    Launcher <--> |Tauri IPC| ProcMgr
+    WinHook --> |Wake / Soft-Hide / Sleep| ProcMgr
+    ProcMgr --> |Supervise & Kill-on-Close Job| NativeHUD
+    ProcMgr --> |Supervise & Kill-on-Close Job| PythonEngine
+    ProcMgr --> ToastMod
+    WSServer <--> |NDJSON IPC| LiveWorker
+    LiveWorker --> |Audio RMS & Live Status| NativeHUD
+    ANS --> Brain
+    Brain --> Tools
+    Brain --> Helpers
+    Tools --> CardQ
+    CardQ --> WSServer
+    PythonEngine --> Logger
 ```
 
 ---
@@ -195,58 +169,60 @@ flowchart TD
 ```text
 AIDEN_assistant/
 ├── backend/
-│   ├── main.py                   # Master Sleep <-> Awake loop, Turn-Barrier & Responses API core
-│   ├── server.py                 # Async WebSocket server (port 8765) & proactive Turn-Barrier Mailbox
-│   ├── ans.py                    # Event-gated Autonomic Nervous System telemetry (0 wakeups asleep)
-│   ├── shortcut_detector.py      # Configurable keyboard shortcut fallback (Ctrl+Shift+Space)
-│   ├── connectors.py             # Dynamic on-demand connector registry
+│   ├── main.py                   # Master Sleep <-> Awake loop, Persistent OpenAI WS, 3-BP KV cache
+│   ├── server.py                 # Async WebSocket server (port 8765), Turn-Barrier Mailbox, Live proxy
+│   ├── live-main.py              # Isolated Gemini Live v2 sidecar (audio-to-audio + 1080p vision)
+│   ├── live_screen.py            # Continuous 1080p screen frame capture for Gemini Live
+│   ├── ans.py                    # Event-gated delta Autonomic Nervous System (0 wakeups asleep)
+│   ├── app_logger.py             # Rotating stdout/stderr file logger (%LOCALAPPDATA%\AIDEN\logs\)
+│   ├── card_queue.py             # Per-turn side-channel RAM queue for native Direct2D HUD cards
+│   ├── core_schema.py            # Eager core OpenAI Responses API tool schemas
+│   ├── connectors.py             # Immutable deferred connector namespaces (server-side tool_search)
 │   ├── tool_registry.py          # Unified tool dispatch map
-│   ├── tools_system.py           # OS controls, look_at_screen, web search, weather, media
-│   ├── tools_browser.py          # Single-view Aiden Browser open, navigate, scroll & close tools
+│   ├── tools_system.py           # OS controls, look_at_screen, gpt-6-luna web search, weather, media
+│   ├── tools_browser.py          # External browser URL launching
 │   ├── tools_gmail.py            # Persistent warm IMAP/SMTP Gmail tools
 │   ├── tools_calendar.py         # Google Calendar OAuth & conflict-aware scheduling tools
-│   ├── tools_spotify.py          # Spotify Web API search, library & playback tools
-│   ├── tools_obsidian.py         # Obsidian vault discovery, search, CRUD, deep-link & wikilink graph
+│   ├── tools_spotify.py          # Spotify PKCE search, library & playback tools
+│   ├── tools_obsidian.py         # Obsidian vault discovery, search, CRUD & wikilink graph
 │   ├── tools_files.py            # Zero-read local file search, Explorer reveal, move/copy & Recycle Bin
-│   ├── file_agent.py             # Tier 2 async parallel Hive-Mind File Explorer swarm engine
-│   ├── tools_youtube.py          # Zero-config YouTube search & silent walkthrough side-channel tools
-│   ├── tools_a2ui.py             # Google A2UI v0.9 validator & side-channel surface queue
-│   ├── tools_antigravity.py      # Headless Antigravity CLI Plan Gate & async Turbo worker
-│   ├── status_tags.py            # Shuffled-bag organic tool status variations (10 phrases/tool)
-│   ├── memory_manager.py         # Semantic facts (memory.json) & episodic ledger
-│   ├── configuration.py          # Identity vibe, operational rules & preferences
-│   ├── auth_manager.py           # Windows Credential Manager integration (keyring)
-│   ├── aiden-engine.spec         # PyInstaller standalone sidecar build specification
-│   └── requirements.txt          # Python dependencies
+│   ├── file_agent.py             # Tier 2 async parallel Hive-Mind File Explorer swarm (gpt-6-luna)
+│   ├── tools_youtube.py          # Zero-config YouTube search & silent walkthrough cards
+│   ├── tools_a2ui.py             # A2UI Express DSL compiler, validator & surface queue
+│   ├── tools_antigravity.py      # Headless agy.exe Plan Gate & persistent worker delegation
+│   ├── memory_manager.py         # Semantic facts & episodic ledger (gpt-6-luna flex Responses API)
+│   ├── configuration.py          # Persona, rules, preferences & unified %LOCALAPPDATA%\AIDEN paths
+│   ├── auth_manager.py           # Windows Credential Manager encryption (OpenAI, Gemini, OAuth)
+│   ├── status_tags.py            # Organic per-tool HUD status phrasing
+│   ├── app_registry.py           # Installed desktop/Store/PWA app discovery
+│   ├── shortcut_detector.py      # Configurable wake/sleep shortcut listener (Ctrl+Shift+Space)
+│   └── requirements.txt          # Python dependencies (openai==3.76.1, google-genai, etc.)
+├── native_ui/
+│   ├── CMakeLists.txt            # C++17 Direct3D 11 / Direct2D / DirectComposition build config
+│   └── src/
+│       ├── main.cpp              # Win32 HUD loop, adaptive 3-tier frame pacing & Liquid Squash
+│       ├── pill_renderer.cpp     # Dual-Kawase blur, obsidian vignette, volumetric Live glow
+│       ├── cards_renderer.cpp    # Native Direct2D Weather, Gmail, Calendar, Spotify, YouTube, Sliders
+│       ├── a2ui_renderer.cpp     # Native Direct2D A2UI Express DSL interactive renderer
+│       ├── markdown_renderer.cpp # DirectWrite GFM markdown & code block renderer
+│       ├── desktop_capture.cpp   # Direct sub-rect DXGI dirty-rect desktop capture
+│       ├── glass_shaders.h       # HLSL shaders (Dual-Kawase blur, curtain reveal, Gemini glow)
+│       ├── ws_client.cpp         # Native WinHTTP WebSocket client to backend port 8765
+│       └── icon_cache.cpp / image_loader.cpp  # Async WIC texture & icon loader
 ├── frontend/
 │   ├── src/
-│   │   ├── components/
-│   │   │   ├── ChatPill.tsx             # Upper-third Liquid Glass pill, search tray & Aiden Browser top bar
-│   │   │   ├── A2UISurface.tsx          # Google A2UI v0.9 renderer & zero-eval reactive engine
-│   │   │   ├── YouTubeCard.tsx          # Headerless Hero Video Card & 4-dot morphing carousel
-│   │   │   ├── AntigravityWorkCard.tsx  # Live inline Antigravity card with hover-minimize & stop
-│   │   │   ├── FileAgentCard.tsx        # Live parallel File Explorer Hive-Mind swarm visualizer
-│   │   │   ├── MarkdownContent.tsx      # GFM + highlight.js + KaTeX renderer
-│   │   │   ├── WeatherCard.tsx          # Interactive glass weather forecast card
-│   │   │   ├── LocationCard.tsx         # Interactive Leaflet map card
-│   │   │   ├── CalendarCard.tsx         # Agenda & conflict detection card
-│   │   │   ├── GmailCard.tsx            # Inbox & email search card
-│   │   │   ├── Spotify*Card.tsx         # Tracks, Artist, Albums, Playlists & Library cards
-│   │   │   └── SystemSlider.tsx         # Native-feel glass volume & brightness slider
-│   │   ├── utils/
-│   │   │   └── aidenBrowser.ts          # Card & Markdown link router into Aiden Browser
-│   │   ├── App.tsx                      # Control Launcher (Auth, Integrations, Memory, Prefs)
-│   │   └── main.tsx                     # Multi-window entrypoint router
+│   │   ├── App.tsx               # Control Launcher (Auth, Integrations, Memory, Preferences)
+│   │   ├── components/launcher/  # AmbientDotsCanvas, BrandIcons, MiniAidenCube
+│   │   └── main.tsx              # Launcher entrypoint
 │   └── src-tauri/
 │       ├── src/
-│       │   ├── lib.rs                   # Async Tauri IPC commands, multi-webview browser, tray badge
-│       │   ├── aiden_browser_hud.js     # Concave inner-corner bleed fillets & HTML5 fullscreen bridge
-│       │   ├── native_window.rs         # DWM Acrylic & WindowMorpher
-│       │   ├── toast_notify.rs          # WinRT clickable Windows Toast notifications
-│       │   └── win_hotkey.rs            # Native Win32 WH_KEYBOARD_LL hook (Alt + Space & Esc)
-│       ├── Cargo.toml                   # Rust dependencies
-│       └── tauri.conf.json              # 2-window config + bundled aiden-engine sidecar
-├── RELEASE_WORKFLOW.md           # Full PyInstaller + Tauri build & GitHub Release SOP
+│       │   ├── lib.rs            # Tauri IPC, Job Object supervisor, HUD/backend boot & Tray badge
+│       │   ├── native_window.rs  # Native window chrome helpers
+│       │   ├── toast_notify.rs   # WinRT clickable Windows Toast notifications
+│       │   └── win_hotkey.rs     # Native Win32 WH_KEYBOARD_LL hook (Alt + Space & Esc)
+│       ├── nsis/                 # Branded per-user NSIS installer script & assets
+│       ├── Cargo.toml            # Rust dependencies
+│       └── tauri.conf.json       # Launcher config & 3-runtime resource bundling
 └── README.md
 ```
 
@@ -256,36 +232,33 @@ AIDEN_assistant/
 
 | Action | Trigger | Behavior |
 | :--- | :--- | :--- |
-| **Wake / Restore / Sleep** | **`Alt + Space`** or `Ctrl + Shift + Space` | Blooms the Liquid Glass pill when asleep or in Standby; when visible, triggers **Full Sleep** (cancels active tasks & clears session) |
+| **Wake / Restore / Sleep** | **`Alt + Space`** or `Ctrl + Shift + Space` | Blooms the Native Liquid Glass HUD when asleep or soft-hidden; when visible, triggers **Full Sleep** (consolidates memory, cancels active tasks & clears session) |
 | **Send Prompt** | `Enter` | Sends your message to AIDEN |
-| **Insert Newline** | `Shift + Enter` | Inserts a newline while writing a multi-line prompt |
-| **Open Link in Aiden / External** | Click / **`Shift + Click`** on chat card links | Normal clicks open inside **Aiden Browser** (`960×600`); `Shift + Click` or the `↗` bar button opens your OS default browser |
-| **Return from Aiden Browser** | `← Return to chat` | Destroys the child `aiden_browser` WebView completely and morphs smoothly back to chat |
-| **Standby (Soft-Hide)** | `Esc` (works even unfocused), `Ctrl + M`, or top-right minimize button | Smoothly hides the pill while keeping AIDEN awake, session intact, and background tasks running (toast notifies on completion) |
-| **Close / Full Sleep** | Top-left `×` (or `Alt + Space` while visible) | Consolidates session memory, cancels active tasks, clears session, and parks AIDEN at 0 wakeups/sec |
+| **Insert Newline** | `Shift + Enter` | Inserts a newline in a multi-line prompt |
+| **Live Voice & 1080p Vision** | Live / Keyboard toggle button in HUD | Switches seamlessly into real-time Gemini Live voice + screen vision (or back to keyboard chat) |
+| **Standby (Soft-Hide)** | `Esc` (works even unfocused), `Ctrl + M`, or minimize | Liquid-squashes and hides the HUD while keeping AIDEN awake, session intact, and background tasks running (clickable Windows Toast notifies on completion) |
+| **Close / Full Sleep** | `×` (or `Alt + Space` while visible) | Triggers background sleep consolidation, closes OpenAI WS, clears session, and parks AIDEN at 0 wakeups/sec |
 | **Open Launcher** | Left-click System Tray icon | Opens Authentication, Integrations, Preferences, and Memory Manager |
-| **Tray Status / Engine Controls** | Right-click System Tray icon | Shows **`● AIDEN is working`** (click to restore chat), **Open Launcher**, **Boot up**, **Restart**, **Shutdown**, or **Exit** |
+| **Tray Status / Engine Controls** | Right-click System Tray icon | Shows **`● AIDEN is working`** (click to restore HUD), **Open Launcher**, **Boot up**, **Restart**, **Shutdown**, or **Exit** |
 
 ---
 
 ## 🪟 Tiling Window Managers (GlazeWM Setup)
 
-If you use [GlazeWM](https://github.com/glzr-io/glazewm), add an ignore rule in `~/.glzr/glazewm/config.yaml` so GlazeWM does not tile AIDEN's Launcher or Floating Pill windows (`AIDEN`, `AIDEN Chat`):
+If you use [GlazeWM](https://github.com/glzr-io/glazewm), add an ignore rule in `~/.glzr/glazewm/config.yaml` so GlazeWM never tiles AIDEN's Launcher or Native Direct3D HUD (`aiden-hud`):
 
 ```yaml
 window_rules:
   - commands: ["ignore"]
     match:
       - window_process: { equals: "AIDEN Assistant" }
+      - window_process: { equals: "aiden-hud" }
       - window_process: { equals: "frontend" }
         window_title: { regex: "(?i)^AIDEN" }
       - window_title: { regex: "(?i)^AIDEN" }
 ```
 
-Reload your config with `Alt + Shift + R` or:
-```powershell
-glazewm command wm-reload-config
-```
+Reload with `Alt + Shift + R` or `glazewm command wm-reload-config`.
 
 ---
 
@@ -294,12 +267,12 @@ glazewm command wm-reload-config
 ### Prerequisites
 * **OS**: Windows 10 / 11 (64-bit)
 * **Python**: `3.12+` (with `venv` & `pip`)
+* **CMake**: `3.20+` and **Visual Studio C++ Build Tools (MSVC)** (required for `native_ui/aiden-hud.exe` and Rust)
 * **Node.js**: `v20+` and `npm`
 * **Rust**: `1.85+` (Rust Edition 2024) via [rustup.rs](https://rustup.rs/)
-* **C++ Build Tools**: Visual Studio C++ Build Tools (required for Rust and bundled `rusqlite`)
 * **Optional**: Google **Antigravity CLI (`agy.exe`)** for background Work Mode delegation
 
-### 1. Clone & Set Up Backend
+### 1. Set Up the Python AI Engine
 ```powershell
 git clone https://github.com/Eliud-Ke/AIDEN_assistant.git
 cd AIDEN_assistant/backend
@@ -309,17 +282,26 @@ pip install -r requirements.txt
 cd ..
 ```
 
-### 2. Install Frontend & Run Dev Mode
+### 2. Compile the Native C++17 Direct3D HUD
+```powershell
+cmake -S native_ui -B native_ui/build
+cmake --build native_ui/build --config Release
+```
+
+### 3. Install Frontend & Run Dev Mode
 ```powershell
 cd frontend
 npm install
 npm run tauri dev
 ```
 
-This launches the Vite dev server (`http://localhost:1420/`), compiles the Rust/Tauri shell, auto-boots the Python AI engine on WebSocket port `8765`, and opens the Launcher.
+This starts Vite (`http://localhost:1420/`), compiles the Rust/Tauri supervisor, auto-boots `backend/main.py` on WebSocket port `8765`, launches `native_ui/build/Release/aiden-hud.exe`, and opens the Control Launcher.
 
-### 3. Production Installers & Releases
-Packaging a standalone `.exe` (NSIS) and `.msi` (WiX) requires compiling the frozen Python sidecar (`backend/aiden-engine.spec`) before running `npm run tauri build`. See [**RELEASE_WORKFLOW.md**](RELEASE_WORKFLOW.md) for the complete step-by-step build, archiving, and GitHub Release procedure.
+### 4. Production Installer Build
+Packaging the standalone NSIS `.exe` requires compiling all three runtimes in order:
+1. PyInstaller (`backend/aiden-engine.spec` → `backend/dist/aiden-engine/aiden-engine.exe`)
+2. CMake Release (`native_ui/` → `native_ui/build/Release/aiden-hud.exe`)
+3. Tauri Build (`cd frontend && npm run tauri build` → `AIDEN Assistant_<version>_x64-setup.exe`)
 
 ---
 
