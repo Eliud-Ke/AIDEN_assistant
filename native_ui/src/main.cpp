@@ -439,6 +439,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
 
+        case WM_AIDEN_SET_CAPTURE:
+            if (app) {
+                app->renderer.setAllowScreenCapture(wParam != 0);
+            }
+            return 0;
+
         case WM_AIDEN_SHUTDOWN:
             if (app && app->renderer.isLiveMode()) {
                 app->ws.sendLiveStop();
@@ -588,6 +594,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     bool managedByLauncher = false;
     bool showImmediately = false;
     bool playCaptureFx = false;
+    bool hasCaptureOverride = false;
+    bool allowCapture = false;
+
+    wchar_t envBuf[16] = {};
+    DWORD envLen = GetEnvironmentVariableW(L"AIDEN_ALLOW_CAPTURE", envBuf, 16);
+    if (envLen > 0 && (envBuf[0] == L'1' || envBuf[0] == L't' || envBuf[0] == L'T' || envBuf[0] == L'y' || envBuf[0] == L'Y')) {
+        allowCapture = true;
+    }
+
     if (lpCmdLine) {
         std::wstring args(lpCmdLine);
         if (args.find(L"--managed-by-launcher") != std::wstring::npos) {
@@ -599,6 +614,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
         if (args.find(L"--capture-fx") != std::wstring::npos) {
             playCaptureFx = true;
         }
+        if (args.find(L"--allow-capture") != std::wstring::npos) {
+            hasCaptureOverride = true;
+            allowCapture = true;
+        } else if (args.find(L"--exclude-capture") != std::wstring::npos) {
+            hasCaptureOverride = true;
+            allowCapture = false;
+        }
     }
 
     // Single-instance guard
@@ -606,6 +628,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
     if (hMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         HWND existing = FindWindowW(AIDEN_HUD_WINDOW_CLASS, AIDEN_HUD_WINDOW_TITLE);
         if (existing) {
+            if (hasCaptureOverride) {
+                PostMessageW(existing, WM_AIDEN_SET_CAPTURE, allowCapture ? 1 : 0, 0);
+            }
             if (showImmediately) {
                 PostMessageW(existing, WM_AIDEN_SHOW, 0, 0);
             }
@@ -660,6 +685,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
         if (hMutex) CloseHandle(hMutex);
         CoUninitialize();
         return 2;
+    }
+
+    if (allowCapture) {
+        app.renderer.setAllowScreenCapture(true);
     }
 
     app.ws.start(hwnd, L"127.0.0.1", 8765);

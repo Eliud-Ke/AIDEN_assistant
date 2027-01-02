@@ -38,16 +38,19 @@ public:
         bool& outOutsideDirty
     );
 
-    bool hasValidFrame() const { return m_hasValidFrame; }
-    HMONITOR currentMonitor() const { return m_monitor; }
-
-private:
+    // Immediate region-only GDI desktop snapshot (guaranteed real pixels on frame 0,
+    // zero DXGI warm-up black frame, ideal for pre-show capture in Recording Mode).
     bool captureRegionViaGDI(
         ID3D11DeviceContext* ctx,
         HMONITOR monitor,
         const RECT& canvasScreenRect,
         ID3D11Texture2D* destTex
     );
+
+    bool hasValidFrame() const { return m_hasValidFrame; }
+    HMONITOR currentMonitor() const { return m_monitor; }
+
+private:
     void releaseGdiResources();
     void copySubRectFromDesktop(
         ID3D11DeviceContext* ctx,

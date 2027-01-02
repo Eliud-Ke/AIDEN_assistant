@@ -53,6 +53,7 @@ token*.json
 release_binaries/
 RELEASE_WORKFLOW.md
 scratch/
+android/
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json

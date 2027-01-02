@@ -363,10 +363,16 @@ bool DesktopCapture::captureRegion(
         return m_hasValidFrame;
     }
 
-    // Pointer-only update (mouse cursor moved with zero desktop pixel changes): skip completely
-    if (!forceFullCanvas && m_hasValidFrame &&
-        frameInfo.LastPresentTime.QuadPart == 0 && frameInfo.AccumulatedFrames == 0) {
+    // Pointer-only or unpresented initial DXGI frame (LastPresentTime == 0):
+    // Right after DuplicateOutput(), DXGI often returns S_OK with an uninitialized all-black
+    // texture before DWM's next present. Never copy that blank surface; fall back to GDI if we need a frame.
+    if (frameInfo.LastPresentTime.QuadPart == 0 && frameInfo.AccumulatedFrames == 0) {
         m_duplication->ReleaseFrame();
+        if (!m_hasValidFrame || forceFullCanvas) {
+            if (captureRegionViaGDI(ctx, monitor, canvasScreenRect, destTex)) {
+                outUpdated = true;
+            }
+        }
         return m_hasValidFrame;
     }
 

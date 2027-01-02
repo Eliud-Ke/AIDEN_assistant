@@ -15,6 +15,10 @@ Built with **C++17 + Direct3D 11 / Direct2D**, **Tauri v2 + Rust**, **React 19 +
 
 [**Download Latest Installer (.exe)**](https://github.com/Eliud-Ke/AIDEN_assistant/releases/latest) · [**Shortcuts**](#-usage--keyboard-shortcuts) · [**Architecture**](#-system-architecture) · [**Build from Source**](#-developer-setup)
 
+<br />
+
+<img src="docs/media/01-hero-liquid-glass.gif" alt="AIDEN Native C++ Direct3D Liquid Glass HUD, Streaming Reply & Animated Weather Card" width="860" />
+
 </div>
 
 ---
@@ -51,6 +55,10 @@ Flip the **Live / Keyboard toggle** right inside the HUD to talk naturally with 
 * **Volumetric HLSL Audio Glow**: The command bar melts into a full-bottom Liquid Glass Gemini Live glow rendered via custom Direct3D HLSL shaders reacting smoothly to both user and AI audio RMS.
 * **Resilient Voice Sessions & Single-Task Delegation**: Includes session resumption, context compression, echo guard, non-blocking live ANS consciousness lookup, and clean single-task delegation (`delegate_task`, `check_task_progress`, `stop_task`) to AIDEN's main PC agent.
 
+<div align="center">
+  <img src="docs/media/02-gemini-live-glow.gif" alt="AIDEN Gemini Live Mode v2 — Volumetric HLSL Audio-Reactive Bottom Glow" width="860" />
+</div>
+
 ### 🚀 High-Efficiency OpenAI Brain & Prompt-Cache Architecture
 Engineered for sub-second responsiveness and minimal token burn across long desktop sessions:
 * **Persistent OpenAI WebSocket (`OpenAIWebSocketSession`)**: Opens on Wake and closes cleanly on Sleep (with automatic HTTP+SSE fallback), eliminating per-turn TCP/TLS handshakes.
@@ -72,6 +80,10 @@ AIDEN pairs concise natural replies with rich native Direct2D cards rendered ins
   * **YouTube** — Zero-config Hero Video Card carousel (`search_youtube`) and quiet walkthrough suggestions (`video_suggestion`) opening cleanly in your system browser.
   * **Hardware Glass Sliders** — Interactive volume and display brightness controls right inside the HUD.
   * **Rich Markdown (`markdown_renderer.cpp`)** — Native DirectWrite GFM headings, lists, bold/italic styling, code blocks, and clickable links.
+
+<div align="center">
+  <img src="docs/media/03-a2ui-interactive-checklist.gif" alt="AIDEN Native Direct2D A2UI Interactive Checklist inside Frosted Liquid Glass" width="860" />
+</div>
 
 ### ⚙️ Antigravity Work Mode (Headless CLI Agent Delegation)
 For multi-step coding, refactoring, scripting, or deep workspace tasks, AIDEN delegates asynchronously to Google **Antigravity CLI (`agy.exe`)** without blocking chat:
@@ -97,7 +109,7 @@ Finds, inspects, organizes, and cleans local files **without ever opening or rea
     ```
 
 <div align="center">
-  <img src="docs/media/05-launcher-theme-memory.gif" alt="AIDEN Control Launcher Dual-Theme Circular Wipe, Integrations & Memory Manager" width="860" />
+  <img src="docs/media/05-control-launcher.gif" alt="AIDEN Control Launcher — System, Connections, Behavior, Memory & Dark/Cream Circular-Wipe Theme Switch" width="860" />
 </div>
 
 ---
@@ -115,6 +127,10 @@ Finds, inspects, organizes, and cleans local files **without ever opening or rea
 | **Notes Vault (Obsidian)** | Deferred (`tool_search`) | Auto-discover vaults, folder scan, full-text search, read/create/edit Markdown notes, `obsidian://` deep-links, `[[wikilink]]` graph |
 | **Antigravity Work** | Deferred (`tool_search`) | Headless `agy.exe` Plan Gate (`agy_plan_task` / `agy_revise_plan`), async Turbo execution (`agy_execute_task`), status checks, process-tree cancel |
 | **AI File Agent** | Deferred (`tool_search`) | Zero-read privacy (`file_system`): Everything (`es.exe`) search, async Hive-Mind Swarm (`file_agent_search`), directory listing, create/move/copy, Explorer reveal, Recycle-Bin trash |
+
+<div align="center">
+  <img src="docs/media/04-calendar-scheduling.gif" alt="AIDEN Deferred Google Calendar Connector — Conflict Checking & Native Direct2D Event Card" width="860" />
+</div>
 
 ---
 

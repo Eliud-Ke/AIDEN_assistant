@@ -166,7 +166,8 @@ bool PillRenderer::init(HWND hwnd) {
     QueryPerformanceCounter(&m_lastFrameQpc);
 
     // Exclude our own glass overlay from Desktop Duplication so it never refracts itself
-    SetWindowDisplayAffinity(m_hwnd, WDA_EXCLUDEFROMCAPTURE);
+    // (unless Screen-Capture / Recording Mode is explicitly enabled via --allow-capture / AIDEN_ALLOW_CAPTURE=1)
+    SetWindowDisplayAffinity(m_hwnd, m_allowScreenCapture ? WDA_NONE : WDA_EXCLUDEFROMCAPTURE);
 
     if (!createDeviceAndShaders()) return false;
     if (!createTextFormats()) return false;
@@ -198,6 +199,35 @@ bool PillRenderer::init(HWND hwnd) {
     rebuildInputLayout();
     rebuildThinkingLayout();
     return true;
+}
+
+void PillRenderer::setAllowScreenCapture(bool allow) {
+    if (m_allowScreenCapture == allow) return;
+
+    if (allow && m_hwnd && m_windowShown && m_backdropSharpTex) {
+        // While still excluded from capture (WDA_EXCLUDEFROMCAPTURE), grab one clean
+        // full-canvas desktop snapshot via GDI (instant real pixels, zero DXGI blank-frame risk)
+        // so glass refraction stays crystal clear and artifact-free after switching to WDA_NONE.
+        RECT captureRect = {
+            m_canvasScreenLeft,
+            m_canvasScreenTop,
+            m_canvasScreenLeft + (int)m_canvasPhysW,
+            m_canvasScreenTop + (int)m_canvasPhysH
+        };
+        if (m_capture.captureRegionViaGDI(m_d3dContext.Get(), m_monitor, captureRect, m_backdropSharpTex.Get())) {
+            m_validCanvasRect = { 0, 0, (LONG)m_canvasPhysW, (LONG)m_canvasPhysH };
+            m_blurredCanvasRect = {};
+            m_outsideActiveStale = false;
+            m_lastBackdropCaptureTime = m_elapsedTime;
+        }
+    }
+
+    m_allowScreenCapture = allow;
+    if (m_hwnd) {
+        SetWindowDisplayAffinity(m_hwnd, allow ? WDA_NONE : WDA_EXCLUDEFROMCAPTURE);
+    }
+    m_backdropDirty = true;
+    m_frameDirty = true;
 }
 
 void PillRenderer::shutdown() {
@@ -890,25 +920,35 @@ void PillRenderer::wakeToInput(HMONITOR targetMonitor, bool connectedToBackend) 
         m_prevRenderedPillH = 36.0f;
     }
 
-    // Prime one real desktop capture frame of the anchored HUD canvas before revealing
-    RECT captureRect = {
-        m_canvasScreenLeft,
-        m_canvasScreenTop,
-        m_canvasScreenLeft + (int)m_canvasPhysW,
-        m_canvasScreenTop + (int)m_canvasPhysH
-    };
-    bool updated = false;
-    bool outsideDirty = false;
-    m_capture.captureRegion(
-        m_d3dDevice.Get(), m_d3dContext.Get(), m_monitor,
-        captureRect, captureRect, m_backdropSharpTex.Get(), 32, true, updated, outsideDirty
-    );
-    if (updated) {
-        m_validCanvasRect = { 0, 0, (LONG)m_canvasPhysW, (LONG)m_canvasPhysH };
-        m_blurredCanvasRect = {};
-        m_outsideActiveStale = false;
-        m_backdropDirty = true;
-        m_lastBackdropCaptureTime = m_elapsedTime;
+    // Prime one real desktop capture frame of the anchored HUD canvas before revealing.
+    // In Recording Mode (WDA_NONE), use instant GDI snapshot before ShowWindow (guaranteed real
+    // pixels, zero DXGI blank-first-frame, zero OBS duplication contention) and skip if already shown.
+    if (!m_allowScreenCapture || !m_windowShown || !m_capture.hasValidFrame()) {
+        RECT captureRect = {
+            m_canvasScreenLeft,
+            m_canvasScreenTop,
+            m_canvasScreenLeft + (int)m_canvasPhysW,
+            m_canvasScreenTop + (int)m_canvasPhysH
+        };
+        bool updated = false;
+        bool outsideDirty = false;
+        if (m_allowScreenCapture) {
+            updated = m_capture.captureRegionViaGDI(
+                m_d3dContext.Get(), m_monitor, captureRect, m_backdropSharpTex.Get()
+            );
+        } else {
+            m_capture.captureRegion(
+                m_d3dDevice.Get(), m_d3dContext.Get(), m_monitor,
+                captureRect, captureRect, m_backdropSharpTex.Get(), 32, true, updated, outsideDirty
+            );
+        }
+        if (updated) {
+            m_validCanvasRect = { 0, 0, (LONG)m_canvasPhysW, (LONG)m_canvasPhysH };
+            m_blurredCanvasRect = {};
+            m_outsideActiveStale = false;
+            m_backdropDirty = true;
+            m_lastBackdropCaptureTime = m_elapsedTime;
+        }
     }
 
     updateWindowPlacement(m_pillW.value, m_pillH.value);
@@ -1004,24 +1044,32 @@ void PillRenderer::restoreFromSoftHide(HMONITOR targetMonitor, bool connectedToB
         m_prevRenderedPillH = 48.0f;
     }
 
-    RECT captureRect = {
-        m_canvasScreenLeft,
-        m_canvasScreenTop,
-        m_canvasScreenLeft + (int)m_canvasPhysW,
-        m_canvasScreenTop + (int)m_canvasPhysH
-    };
-    bool updated = false;
-    bool outsideDirty = false;
-    m_capture.captureRegion(
-        m_d3dDevice.Get(), m_d3dContext.Get(), m_monitor,
-        captureRect, captureRect, m_backdropSharpTex.Get(), 32, true, updated, outsideDirty
-    );
-    if (updated) {
-        m_validCanvasRect = { 0, 0, (LONG)m_canvasPhysW, (LONG)m_canvasPhysH };
-        m_blurredCanvasRect = {};
-        m_outsideActiveStale = false;
-        m_backdropDirty = true;
-        m_lastBackdropCaptureTime = m_elapsedTime;
+    if (!m_allowScreenCapture || !m_windowShown || !m_capture.hasValidFrame()) {
+        RECT captureRect = {
+            m_canvasScreenLeft,
+            m_canvasScreenTop,
+            m_canvasScreenLeft + (int)m_canvasPhysW,
+            m_canvasScreenTop + (int)m_canvasPhysH
+        };
+        bool updated = false;
+        bool outsideDirty = false;
+        if (m_allowScreenCapture) {
+            updated = m_capture.captureRegionViaGDI(
+                m_d3dContext.Get(), m_monitor, captureRect, m_backdropSharpTex.Get()
+            );
+        } else {
+            m_capture.captureRegion(
+                m_d3dDevice.Get(), m_d3dContext.Get(), m_monitor,
+                captureRect, captureRect, m_backdropSharpTex.Get(), 32, true, updated, outsideDirty
+            );
+        }
+        if (updated) {
+            m_validCanvasRect = { 0, 0, (LONG)m_canvasPhysW, (LONG)m_canvasPhysH };
+            m_blurredCanvasRect = {};
+            m_outsideActiveStale = false;
+            m_backdropDirty = true;
+            m_lastBackdropCaptureTime = m_elapsedTime;
+        }
     }
 
     updateWindowPlacement(m_pillW.value, m_pillH.value);
@@ -4447,7 +4495,12 @@ bool PillRenderer::tickAndRender(bool* outPresented) {
     bool backdropUpdated = false;
     bool outsideDirty = false;
     bool backdropChangedThisTick = false;
-    if (backdropDue) {
+    // In Screen-Capture / Recording Mode (WDA_NONE), freeze the clean pre-wake desktop backdrop
+    // while the HUD window is visible so DXGI/GDI never re-captures the glass pill onto itself.
+    bool skipLiveRecaptureForRecording = m_allowScreenCapture && m_windowShown && m_capture.hasValidFrame();
+    if (skipLiveRecaptureForRecording) {
+        m_positionDirty = false;
+    } else if (backdropDue) {
         m_lastBackdropCaptureTime = m_elapsedTime;
         m_capture.captureRegion(
             m_d3dDevice.Get(),

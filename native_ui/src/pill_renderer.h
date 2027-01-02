@@ -29,6 +29,8 @@ public:
 
     bool init(HWND hwnd);
     void shutdown();
+    void setAllowScreenCapture(bool allow);
+    bool isScreenCaptureAllowed() const { return m_allowScreenCapture; }
 
     // State transitions
     void wakeToInput(HMONITOR targetMonitor, bool connectedToBackend);
@@ -342,6 +344,7 @@ private:
     bool m_softHidden = false;
     PillPhase m_standbyPhase = PillPhase::Input;
     bool m_windowShown = false;
+    bool m_allowScreenCapture = false;
     bool m_backendConnected = false;
     bool m_backdropDirty = true;
     float m_lastBackdropCaptureTime = -1.0f;
